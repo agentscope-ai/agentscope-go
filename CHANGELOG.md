@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Bash output truncated by a custom backend's configured tool output limit
+  now starts with a notice giving the original combined stdout/stderr byte count.
+
 ## [v2.0.12] - 2026-11-26
 
 ### Fixed — turn statistics data race
