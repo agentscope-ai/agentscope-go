@@ -259,7 +259,7 @@ func (t *bashTool) runCommand(ctx context.Context, cmdStr string, timeoutMs int)
 			out += res.Stderr
 		}
 		if max := t.maxOutputBytes; max > 0 && len(out) > max {
-			out = out[:max] + "\n... [output truncated]"
+			out = fmt.Sprintf("[output truncated: %d bytes total]\n%s", len(out), out[:max])
 		}
 		resp := NewTextResponse(out)
 		if res.ExitCode != 0 {

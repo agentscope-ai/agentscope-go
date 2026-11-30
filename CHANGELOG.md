@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Bash output truncated by a custom backend's configured tool output limit
+  now starts with a notice giving the original combined stdout/stderr byte count.
+
 ### Fixed — Main Thread: a participant prompt that leaves out `transfer`
 
 - `participant.SystemPromptSection` always told the participant to hand the
