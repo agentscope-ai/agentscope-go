@@ -215,7 +215,8 @@ Coordinator appends the caller's visible text and the owner change in one
 guarded write and starts the target with the brief; the caller then ends
 its reply after the tool step (a `UnifiedAgent` does so with
 `agent.MarkHandedOff`, ending it with `types.ReplyHandedOff`). The
-Coordinator never waits for a summary fork.
+Transfer call never waits for a summary fork; an edge target's import waits
+for the summary the transfer calls for (see the clear rule).
 Unlike a sub-agent call, nothing returns to the caller: the other side
 continues with the user.
 
@@ -363,25 +364,37 @@ it writes.
   next activation still holds it, and notes that finish after the next
   activation built its master are offered to that master, which matches them
   by message ID.
-* **Clear rule (edge handover).** When the edge is about to run after another
-  participant held the foreground since the edge last acted, and the newest
-  peer summary covers entries past the edge's last activity (and is not the
-  one its last clear applied), the edge's context is
-  replaced in one update that goes with the activation: the peer summary and
-  the entries the summary does not cover, including the edge's own when the
-  summary excludes them. A clear whose activation fails is not recorded, and
-  the next handover clears again. An edge that kept the foreground (for
-  example while the cloud ran a background task for it) is not cleared; it
-  imports incrementally.
+* **Clear rule (edge handover).** Whenever the edge is about to run after
+  another participant held the foreground since the edge last acted, and a
+  peer summary written for it exists, the edge's context is reset to the
+  newest one: the peer summary and every entry the summary does not cover,
+  the edge's own included (the reset drops them from its context). A summary
+  still being written for the edge (the one a Transfer to the edge calls for,
+  or one a cloud reply that just ended started) is waited for first, at most
+  `ImportPolicy.SummaryWait` (default 2 minutes; a failover does not wait),
+  so the handover resets to it; after the wait it resets to the newest one
+  written. A summary covering entries past the handover's trigger (an input
+  written before the cloud's last reply) is not used; the handover resets to
+  the newest one before it. Background tasks and wakes of the edge after a
+  takeover reset and wait the same way. The summary rule keeps that load
+  under `SummaryPolicy.PeerRatio` of the edge's window, and within it the
+  reset is one update that goes with the activation; a clear whose
+  activation fails is not recorded, and the next handover clears again. An
+  edge that kept the foreground (for example while the cloud ran a
+  background task for it) is not cleared; it imports incrementally.
 * **Incremental import.** Otherwise the participant imports the entries past
   its cursor. A cloud participant imports them in full; an edge import stays
   within a share of its window (`ImportPolicy.EdgeShare`).
 * **Chunked import (edge fallback).** When an edge import does not fit (no
-  newer peer summary exists, for example because the cloud is unavailable),
-  the Coordinator imports in chunks and compacts between them with
-  `Participant.Compact` (a `UnifiedAgent` uses `CompactStrict`, which leaves
-  the state unchanged on any failure). After `ImportPolicy.MaxRounds` it moves
-  on and tells the participant which entries to read with `thread_read`.
+  peer summary exists yet, or a handover's reset outgrows the
+  `PeerRatio` share because no refreshed summary arrived, for example
+  because the cloud is unavailable), the Coordinator imports in chunks and
+  compacts between them with `Participant.Compact` (a `UnifiedAgent` uses
+  `CompactStrict`, which leaves the state unchanged on any failure). A reset
+  goes first, with what fits, and is recorded once that update is applied;
+  chunks that re-import entries behind the edge's cursor keep the cursor.
+  After `ImportPolicy.MaxRounds` it moves on and tells the participant which
+  entries to read with `thread_read`.
 
 * **Local summary budget.** The edge's own summary comes from its agent's
   synchronous compression in the reply loop; nothing forks on the edge.
@@ -522,8 +535,20 @@ and the inputs joined to it, the host's `Config.RecoveryNote` (why the
 process stopped, on one line), the failure before the restart if any, and
 the latest progress. The input also warns that work done before the restart
 may or may not have taken effect, so the owner checks the actual state
-before redoing anything. A request a Transfer handed to the owner is resumed
-there like any other, and the input quotes it. If the owner is gone, the
+before redoing anything. Tool calls the owner's agent left without a result
+(a confirmation it still awaited, or a call cut off mid-step) are closed as
+interrupted when that input arrives, before it: nothing runs or is asked
+again, each result says that a call awaiting approval did not run or that
+another call's outcome is unknown, and the activation does not count them
+as its tool calls. A confirmation request shown before the restart
+is void; if the owner still needs the call, it asks again in a new request.
+`SubmitUserConfirm` refuses an answer the host still submits for the void
+request when it names the reply before the restart, as it does when the host
+sets `ReplyID`, and the new request's own answer still gets through. An
+answer with an empty `ReplyID` matches by tool-call ID, so it answers a new
+request for a call with the same ID.
+A request a Transfer handed to the owner is resumed there like any other, and
+the input quotes it. If the owner is gone, the
 turn's routing never finished: its request is routed again behind a
 `restarted` marker whose dedup key starts with `requeue:` and counts the
 restart, the turn's other inputs that
