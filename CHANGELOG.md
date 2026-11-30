@@ -16,6 +16,122 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - Bash output truncated by a custom backend's configured tool output limit
   now starts with a notice giving the original combined stdout/stderr byte count.
 
+### Fixed — Main Thread: a participant prompt that leaves out `transfer`
+
+- `participant.SystemPromptSection` always told the participant to hand the
+  conversation over with `transfer`, including when the host's
+  `PrepareOptions.Tools` left that tool out. The new
+  `PrepareOptions.SystemPromptSection` method renders the same section for a
+  participant prepared with those options (by `Prepare` or
+  `TeamConfig.Prepare`) and drops the line when `transfer` is not installed.
+  With the default tools it returns the package section unchanged, and the
+  package function keeps its output.
+
+### Changed — Main Thread: every edge handover resets to the peer summary
+
+- An edge handover (the edge running after another participant held the
+  foreground) now resets the edge to the newest peer summary written for it
+  whenever one exists, and imports every entry the summary does not cover,
+  the edge's own included. Before, it reset only when that summary covered
+  entries past the edge's last activity and was not the one its last clear
+  applied, and otherwise imported incrementally on top of the edge's old
+  context. That happened after every cloud segment too short to refresh the
+  summary.
+- The handover first waits for a peer summary still being written for the
+  edge: the one a `Transfer` to the edge calls for, or one a cloud reply that
+  just ended started. It waits at most `ImportPolicy.SummaryWait` (new;
+  default 2 minutes, negative for no wait; a failover does not wait), so a
+  Transfer's edge no longer starts from an older summary. A summary that
+  lands after the handover's trigger is used when it covers nothing past it.
+- A reset that outgrows `SummaryPolicy.PeerRatio` of the edge's window (no
+  refreshed summary came) is applied with what fits, and the rest follows as
+  the chunked import with compactions. Before, a reset had no budget and was
+  left to the agent's own compression. With no summary written yet, a
+  handover still imports incrementally.
+
+### Changed — new input closes unanswered tool calls
+
+- **BREAKING (behavior)** A reply with new input now closes this agent's
+  tool calls that an earlier reply left without a result, instead of asking
+  about them again. Migration:
+  - To continue such calls after a restart, enable `WithReplyRecovery` and
+    continue the reply with `ResumeReplyStream` before sending new input; it
+    asks again under the checkpoint's reply ID. The option needs a
+    `StateSaver`, a failed save ends the reply, and concurrent replies are
+    rejected (see `docs/reply-recovery.md`).
+  - `ResumeReplyStream` needs the recovery snapshot that only a reply run with
+    `WithReplyRecovery` saves. A checkpoint without one (any v2.0.11
+    checkpoint, and a v2.0.12 checkpoint written without the option) cannot be
+    resumed: the next reply with input closes its parked calls, and the model
+    can make them again.
+  - When the reply closes a call, answers still queued for earlier requests
+    are dropped: a confirmation or external result sent between replies (as
+    `SubmitUserConfirmContext` and `SubmitExternalResultContext` allow) does
+    not answer the next reply's calls. A host resends nothing for a closed
+    call; the model asks again if it still needs it.
+  - A v2.0.12 recovery checkpoint saved at the start of a reply that a plain
+    restore continued holds the call before the input. `ResumeReplyStream`
+    continues it as v2.0.12 did: a call that awaited approval reaches the
+    model without a result, and a submitted call is requested again, with its
+    result recorded after the input. A history that already holds a result
+    after an input keeps that layout.
+- What changed (#207): in v2.0.12 and earlier, the first reply with new input
+  after a plain restore (`WithState`, then `Reply`, `ReplyStream` or a
+  `Conversation` turn) asked again about calls awaiting approval or an
+  external result, and recorded each result after the input. Anthropic
+  documents that no message may come between a tool use and its result, and
+  the layout misled compression (kept together since v2.0.12). Such calls come
+  from a checkpoint saved while a reply waited for an approval or an external
+  result; a thread participant activated with its agent restored hits the
+  same path.
+- A call is closed when no message holds a result for it and its state is not
+  finished, so results a host stores in messages of their own (as
+  `openaiserver` does) still answer their calls. Nothing runs and nothing is
+  asked. Each closed call gets a result with state `interrupted` in its
+  call's message, before the input, which tells the model:
+  - a call that awaited approval did not run and was not refused;
+  - a submitted external call may have run on the host, or may still be
+    running, and a result the host returns now is not recorded (a late result
+    naming the earlier reply is dropped; one with an empty `ReplyID` matches
+    by call ID, as any late answer does);
+  - a pending or allowed call cut off mid-step may or may not have taken
+    effect. Before, the next reply sent such a call to the model with no
+    result.
+- The texts follow the restored state. A reply blocked on an approval saves
+  nothing while it waits, so a call is restored as awaiting approval only
+  from a state saved during the wait, by the host or by an overlapping reply.
+  If the user approved it and the tool started before the process stopped,
+  the call's result tells the model it did not run; a save after delivering
+  the answer narrows that window, but cannot be ordered before the tool
+  starts.
+- Before its first model call the reply emits one custom event,
+  `agent.ToolCallsInterruptedEvent` (`tool_calls_interrupted`), listing each
+  closed call's ID, name, input, previous state and result text. It emits no
+  tool events for them, so a thread participant does not count them as calls
+  of its activation.
+- Also part of this break, rules from v2.0.12 that change:
+  - "Host answers matched by reply ID": no reply asks again after a plain
+    restore, so the rule that such a call also accepts the checkpoint's reply
+    ID is removed. `ResumeReplyStream` keeps the checkpoint's reply ID, so an
+    answer to the request seen before the restart still reaches the call.
+  - "Loop hooks around resumed tool calls": the hooks run around the submitted
+    calls `ResumeReplyStream` requests again, and no longer around calls a
+    plain restore asked about again.
+  - "Thread participant confirmation answers": a participant's confirmation
+    request shown before a restart is void. `SubmitUserConfirm` refuses an
+    answer to it that names the reply before the restart, and the owner asks
+    again in a new request if it still needs the call.
+- While another reply core of the agent has not returned (a canceled reply
+  whose tool ignores cancellation), the reply closes and drops nothing, and
+  overlapping replies stay unsafe as before: that core's results land after
+  the new input, and a submitted call it waits for is requested again. A call
+  that core awaits approval for is no longer asked about a second time; the
+  new reply ends with the waiting message.
+
+- Add opt-in output content-policy classification for OpenAI Chat, Anthropic and
+  Gemini. Check `ChatResponse.Error` for `*model.ContentPolicyError`; the agent
+  retry/failover policy and input-side provider mapping remain future work.
+
 ## [v2.0.12] - 2026-11-26
 
 ### Fixed — turn statistics data race
