@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — file memory append boundaries
+
+- `FileStore` keeps a successful memory append readable after reopening a
+  file whose last JSON record has no newline, including a torn record left
+  by an interrupted write. Reads still leave the backing file unchanged.
+
 ### Fixed
 
 - Bash output truncated by a custom backend's configured tool output limit

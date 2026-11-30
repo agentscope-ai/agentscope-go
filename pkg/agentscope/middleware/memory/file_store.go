@@ -39,10 +39,11 @@ var _ MemoryStore = (*FileStore)(nil)
 type FileStore struct {
 	path string
 
-	mu       sync.Mutex
-	memories []Memory
-	nextID   int
-	loaded   bool
+	mu             sync.Mutex
+	memories       []Memory
+	nextID         int
+	loaded         bool
+	needsSeparator bool
 }
 
 // NewFileStore creates a store backed by <dir>/memories.jsonl. The
@@ -87,8 +88,18 @@ func (s *FileStore) loadLocked() error {
 
 	var memories []Memory
 	nextID := 1
+	needsSeparator := false
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	// Preserve ScanLines' token and size rules while remembering a missing
+	// final separator. Reads must not repair the file; the next append does.
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		if atEOF && len(data) > 0 && advance == len(data) {
+			needsSeparator = data[len(data)-1] != '\n'
+		}
+		return advance, token, err
+	})
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -115,6 +126,7 @@ func (s *FileStore) loadLocked() error {
 	s.memories = memories
 	s.nextID = nextID
 	s.loaded = true
+	s.needsSeparator = needsSeparator
 	return nil
 }
 
@@ -153,7 +165,15 @@ func (s *FileStore) Add(_ context.Context, text string, userID string, agentID s
 	if err != nil {
 		return fmt.Errorf("memory: open store file: %w", err)
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	line = append(line, '\n')
+	if s.needsSeparator {
+		line = append([]byte{'\n'}, line...)
+	}
+	written, err := f.Write(line)
+	if written > 0 {
+		s.needsSeparator = line[written-1] != '\n'
+	}
+	if err != nil {
 		_ = f.Close()
 		return fmt.Errorf("memory: append record: %w", err)
 	}
@@ -253,5 +273,6 @@ func (s *FileStore) rewriteLocked(memories []Memory) error {
 	if err := fsutil.WriteFileAtomic(s.path, []byte(b.String()), 0o644); err != nil {
 		return fmt.Errorf("memory: rewrite store file: %w", err)
 	}
+	s.needsSeparator = false
 	return nil
 }
