@@ -376,6 +376,177 @@ func TestCoordinatorTransferWaitsPastAnEarlierPeerFork(t *testing.T) {
 	env.idle()
 }
 
+// gateForks holds the cloud's forks until the returned channel is closed,
+// and reports each fork's start on cloud.forked (see waitForked).
+func gateForks(cloud *fakeForker) chan struct{} {
+	gate := make(chan struct{})
+	cloud.fmu.Lock()
+	cloud.gate, cloud.forked = gate, make(chan ForkSpec, 4)
+	cloud.fmu.Unlock()
+	return gate
+}
+
+// waitForked waits until a fork of the cloud starts; it needs gateForks
+// first, which sets cloud.forked.
+func waitForked(t *testing.T, cloud *fakeForker) {
+	t.Helper()
+	select {
+	case <-cloud.forked:
+	case <-time.After(testTimeout):
+		t.Fatal("the cloud's reply started no peer fork")
+	}
+}
+
+// edgeTaskWhileSummaryHeld runs a cloud reply whose peer summary for the
+// edge is held at the returned gate, then a cloud reply that assigns the
+// edge a background task. It returns once the task is assigned:
+//
+//	#1 user, #2 owner_change to cloud, #3 cloud reply (the summary covers
+//	it), #4 user, #5 assign to edge, then the cloud's second reply
+func edgeTaskWhileSummaryHeld(t *testing.T, mutate func(*Config)) (env *coEnv, edge *fakePart, gate chan struct{}) {
+	t.Helper()
+	env, edge, cloud := forkEnv(t, nil, mutate)
+	gate = gateForks(cloud)
+	edge.started = make(chan Activation, 4)
+	cloud.push(grow(500, "plan ready"), func(r *fakeRun) *ActivationEnd {
+		if _, _, err := r.assign("edge", "count the photos", false); err != nil {
+			t.Errorf("assign: %v", err)
+		}
+		return r.reply("asked the edge")
+	})
+	edge.push(replyWith("42 photos"))
+	env.say("plan")
+	waitForked(t, cloud)
+	env.say("count the photos")
+	waitForEntry(t, env, "the task's assign", func(e *Entry) bool { return e.Kind == KindAssign })
+	return env, edge, gate
+}
+
+// The edge has written nothing yet and the cloud holds the foreground, so a
+// background task of the edge goes through the handover import: it waits
+// for the peer summary still being written and resets to it.
+func TestCoordinatorBackgroundTaskWaitsForThePeerSummary(t *testing.T) {
+	env, edge, gate := edgeTaskWhileSummaryHeld(t, nil)
+	select {
+	case a := <-edge.started:
+		t.Fatalf("the task started before the summary it waits for: %+v", a.Sync)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(gate)
+	a := waitStarted(t, edge)
+	if a.Foreground || a.Trigger.Kind != KindAssign {
+		t.Fatalf("want the edge's background task: %+v", a)
+	}
+	if a.Sync == nil || !a.Sync.Reset || a.Sync.PeerSummary == nil || a.Sync.PeerSummary.Coverage.Through != 3 {
+		t.Fatalf("the task must reset to the summary through the cloud's reply #3: %+v", a.Sync)
+	}
+	env.idle()
+}
+
+// The wait of a background task is bounded as well: past
+// Import.SummaryWait, or at once with a negative value, the task goes on
+// with the newest summary written, here none.
+func TestCoordinatorBackgroundTaskWaitIsBounded(t *testing.T) {
+	for _, wait := range []time.Duration{20 * time.Millisecond, -1} {
+		t.Run(wait.String(), func(t *testing.T) {
+			env, edge, gate := edgeTaskWhileSummaryHeld(t, func(cfg *Config) { cfg.Import.SummaryWait = wait })
+			a := waitStarted(t, edge)
+			if a.Foreground || a.Trigger.Kind != KindAssign {
+				t.Fatalf("want the edge's background task: %+v", a)
+			}
+			if a.Sync != nil && a.Sync.Reset {
+				t.Fatalf("with no summary written yet the task cannot reset: %+v", a.Sync)
+			}
+			close(gate)
+			env.idle()
+			var peer int
+			for _, s := range findEntries(env.log(), KindSummary, "") {
+				if s.Summary != nil && s.Summary.Target == "edge" {
+					peer++
+				}
+			}
+			if peer != 1 {
+				t.Fatalf("the late summary must still be written: %d peer summaries", peer)
+			}
+		})
+	}
+}
+
+// A wake of the edge goes through the handover import too. Here the edge
+// last wrote, its task's report, while the cloud held the foreground. A
+// query then gives the edge the foreground and is interrupted before its
+// reply starts, so the edge is the idle owner and the report of the scan it
+// assigned is still undelivered. That report wakes the edge: the wake waits
+// for the peer summary still being written and resets to it.
+func TestCoordinatorWakeWaitsForThePeerSummary(t *testing.T) {
+	env, edge, cloud := forkEnv(t, nil, nil)
+	gate := gateForks(cloud)
+	edge.started = make(chan Activation, 4)
+	scanAssigned := make(chan struct{})
+	cloud.push(func(r *fakeRun) *ActivationEnd {
+		if _, _, err := r.assign("edge", "prepare the scan", false); err != nil {
+			t.Errorf("assign the preparation: %v", err)
+		}
+		// The edge's task imports before this reply ends, so it does not
+		// wait for the summary this reply calls for; the scan it assigns is
+		// queued behind this reply.
+		select {
+		case <-scanAssigned:
+		case <-r.ctx.Done():
+		}
+		return grow(500, "plan ready")(r)
+	}, replyWith("SCAN-RESULT"))
+	edge.push(func(r *fakeRun) *ActivationEnd {
+		if _, _, err := r.assign("cloud", "scan", true); err != nil {
+			t.Errorf("assign the scan: %v", err)
+		}
+		close(scanAssigned)
+		return r.reply("prepared")
+	}, replyWith("the scan found 42 photos"))
+	env.say("plan")
+	if a := waitStarted(t, edge); a.Foreground {
+		t.Fatalf("want the edge's preparation task: %+v", a)
+	}
+	waitForked(t, cloud)
+	reportFrom := func(who string) func(*Entry) bool {
+		return func(e *Entry) bool { return e.Kind == KindReport && e.Origin.Participant == who }
+	}
+	waitForEntry(t, env, "the preparation's report", reportFrom("edge"))
+	waitForEntry(t, env, "the scan's report", reportFrom("cloud"))
+	var planReply uint64
+	for _, e := range findEntries(env.log(), KindReply, "") {
+		if e.Text() == "plan ready" {
+			planReply = e.Seq
+		}
+	}
+	if planReply == 0 {
+		t.Fatal("no cloud reply")
+	}
+
+	env.submit(Query{Text: "lamp", Explicit: "edge"})
+	waitForEntry(t, env, "the owner change to the edge", func(e *Entry) bool {
+		return e.Kind == KindOwnerChange && e.Owner != nil && e.Owner.To == "edge"
+	})
+	env.c.Interrupt()
+	waitForEntry(t, env, "interrupted marker", func(e *Entry) bool {
+		return e.Kind == KindMarker && e.Marker != nil && e.Marker.Kind == MarkerInterrupted
+	})
+	select {
+	case a := <-edge.started:
+		t.Fatalf("the edge started before the summary it waits for: %+v", a)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(gate)
+	a := waitStarted(t, edge)
+	if !a.Foreground || a.Trigger.Kind != KindReport || a.Trigger.Origin.Participant != "cloud" {
+		t.Fatalf("want the wake for the scan's report: %+v", a)
+	}
+	if a.Sync == nil || !a.Sync.Reset || a.Sync.PeerSummary == nil || a.Sync.PeerSummary.Coverage.Through != planReply {
+		t.Fatalf("the wake must reset to the summary through the cloud's reply #%d: %+v", planReply, a.Sync)
+	}
+	env.idle()
+}
+
 // bigEdgeEraStore is a log where the edge wrote eight long replies after the
 // summary for it was written, then the cloud took over: a reset to that
 // summary re-imports them and outgrows smallEdge's budget.
