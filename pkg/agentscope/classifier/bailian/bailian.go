@@ -43,16 +43,33 @@ type Config struct {
 // Client is safe for concurrent calls when its transport is. Construct with New.
 type Client struct {
 	key, model, endpoint        string
-	http                        http.Client
+	http                        *http.Client
+	modelOverride               *string
 	requestLimit, responseLimit int64
 }
 
 var _ c.DispatchClassifier = (*Client)(nil)
 
+// WithModel returns a client view that uses model for ordinary Classify calls.
+// The view shares the HTTP client and keeps the configured Target.
+// ClassifyWithDispatch rejects any override that differs from that target.
+func (cl *Client) WithModel(model string) *Client {
+	if cl == nil {
+		return nil
+	}
+	view := *cl
+	view.modelOverride = &model
+	return &view
+}
+
+func validModel(model string) bool {
+	return strings.TrimSpace(model) != "" && utf8.ValidString(model)
+}
+
 // New validates configuration without making a request. It never reads keys
 // from the environment. The default HTTP transport has no whole-call timeout.
 func New(cfg Config) (*Client, error) {
-	if strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.Model) == "" || !utf8.ValidString(cfg.Model) {
+	if strings.TrimSpace(cfg.APIKey) == "" || !validModel(cfg.Model) {
 		return nil, invalidRequest("API key and model are required")
 	}
 	for _, v := range []byte(cfg.APIKey) {
@@ -82,7 +99,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	hc.Jar = nil
-	return &Client{key: cfg.APIKey, model: cfg.Model, endpoint: cfg.Endpoint, http: hc, requestLimit: cfg.MaxRequestBytes, responseLimit: cfg.MaxResponseBytes}, nil
+	return &Client{key: cfg.APIKey, model: cfg.Model, endpoint: cfg.Endpoint, http: &hc, requestLimit: cfg.MaxRequestBytes, responseLimit: cfg.MaxResponseBytes}, nil
 }
 
 // HTTPError exposes only the status, never the provider's raw error body.
@@ -109,7 +126,7 @@ func failed(s string) *ae.AgentError {
 // DNS/connection failures therefore retain an attempt with unknown usage.
 // No request/response bodies, credentials or raw transport errors are logged.
 func (cl *Client) Classify(ctx context.Context, r c.Request) (out *c.Response, err error) {
-	return cl.ClassifyWithDispatch(ctx, r, c.DispatchLimits{}, nil)
+	return cl.classify(ctx, r, c.DispatchLimits{}, nil, false)
 }
 
 // Target returns the actual endpoint and configured requested version.
@@ -118,6 +135,10 @@ func (cl *Client) Target() (endpoint, model string) { return cl.endpoint, cl.mod
 // ClassifyWithDispatch guards the HTTP dispatch after request construction.
 // A guard failure preserves its error identity and records no attempt.
 func (cl *Client) ClassifyWithDispatch(ctx context.Context, r c.Request, limits c.DispatchLimits, begin func(c.AttemptKind) error) (out *c.Response, err error) {
+	return cl.classify(ctx, r, limits, begin, true)
+}
+
+func (cl *Client) classify(ctx context.Context, r c.Request, limits c.DispatchLimits, begin func(c.AttemptKind) error, managed bool) (out *c.Response, err error) {
 	out = &c.Response{OperationID: r.OperationID}
 	if cl == nil || cl.endpoint == "" {
 		return out, invalidRequest("client must be constructed with New")
@@ -135,10 +156,19 @@ func (cl *Client) ClassifyWithDispatch(ctx context.Context, r c.Request, limits 
 	if limits.MaxResponseBytes > 0 && limits.MaxResponseBytes < copyClient.responseLimit {
 		copyClient.responseLimit = limits.MaxResponseBytes
 	}
-	cl = &copyClient
 	if e := ctx.Err(); e != nil {
 		return out, canceled(e, "before dispatch")
 	}
+	if override := cl.modelOverride; override != nil {
+		if !validModel(*override) {
+			return out, invalidRequest("override model must be nonblank UTF-8")
+		}
+		if managed && *override != cl.model {
+			return out, invalidRequest("override model differs from managed target")
+		}
+		copyClient.model = *override
+	}
+	cl = &copyClient
 	if e := c.ValidateRequest(r); e != nil {
 		return out, e
 	}
