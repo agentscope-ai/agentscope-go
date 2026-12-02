@@ -68,9 +68,10 @@ func checkReport(t *testing.T, r c.Request, out *c.Response, err error, attempts
 }
 
 func TestProtocol(t *testing.T) {
+	const alternate = "alternate-model"
 	var calls atomic.Int32
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
+		call := calls.Add(1)
 		if r.Method != http.MethodPost || r.URL.Path != "/compatible-mode/v1/systemone" || r.Header.Get("Authorization") != "Bearer fixture-secret" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Accept") != "application/json" {
 			t.Error("incorrect HTTP method/path/auth/headers")
 		}
@@ -86,7 +87,14 @@ func TestProtocol(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Error(err)
 		}
-		if got.Model != "decision-model-preview" || got.State["text"] != "支付失败" || len(got.Questions) != 3 {
+		wantModel := "decision-model-preview"
+		if call == 1 {
+			wantModel = alternate
+		}
+		if got.Model != wantModel {
+			t.Errorf("request %d model = %q, want %q", call, got.Model, wantModel)
+		}
+		if got.State["text"] != "支付失败" || len(got.Questions) != 3 {
 			t.Error("incorrect request envelope")
 		}
 		for id, expected := range map[string]string{"binary": "noul", "choice": "choice", "score": "score"} {
@@ -104,18 +112,44 @@ func TestProtocol(t *testing.T) {
 	defer s.Close()
 	r := request()
 	before, _ := json.Marshal(r)
-	cl := client(t, config(s.URL+"/compatible-mode/v1/systemone"))
-	out, err := cl.Classify(context.Background(), r)
+	cfg := config(s.URL + "/compatible-mode/v1/systemone")
+	cl := client(t, cfg)
+	view := cl.WithModel(alternate)
+	if endpoint, model := view.Target(); endpoint != cfg.Endpoint || model != cfg.Model {
+		t.Fatalf("override target = (%q, %q), want (%q, %q)", endpoint, model, cfg.Endpoint, cfg.Model)
+	}
+	ctx := t.Context()
+	overridden, err := view.Classify(ctx, r)
+	if err != nil || overridden == nil || len(overridden.Attempts) != 1 || calls.Load() != 1 {
+		t.Fatalf("override report = %+v, err = %v, requests = %d", overridden, err, calls.Load())
+	}
+	attempt := overridden.Attempts[0]
+	if attempt.Kind != c.PhysicalAttempt || attempt.RequestedModel != alternate || overridden.Model != "decision-model-preview" || attempt.Model != overridden.Model {
+		t.Fatalf("incorrect override accounting: response model = %q, attempt = %+v", overridden.Model, attempt)
+	}
+	out, err := cl.Classify(ctx, r)
 	checkReport(t, r, out, err, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	after, _ := json.Marshal(r)
-	if !bytes.Equal(before, after) || calls.Load() != 1 || out.Model != "decision-model-preview" || out.Attempts[0].Model != out.Model || *out.Attempts[0].Usage.InputTokens != 12 || out.Attempts[0].Usage.OutputTokens != nil {
+	if !bytes.Equal(before, after) || calls.Load() != 2 || out.Model != "decision-model-preview" || out.Attempts[0].Model != out.Model || *out.Attempts[0].Usage.InputTokens != 12 || out.Attempts[0].Usage.OutputTokens != nil {
 		t.Fatal("lost accounting or mutated request")
 	}
 	if out.Answers["binary"].(*c.BinaryAnswer).Probability != 0.8 || out.Answers["choice"].(*c.ChoiceAnswer).Confidence != 0.6 || out.Answers["score"].(*c.ScoreAnswer).Probabilities[1] != 0.75 {
 		t.Fatal("lost typed answers")
+	}
+	guardCalls := 0
+	out, err = cl.WithModel(cfg.Model).ClassifyWithDispatch(ctx, r, c.DispatchLimits{}, func(kind c.AttemptKind) error {
+		guardCalls++
+		if kind != c.PhysicalAttempt || calls.Load() != 2 {
+			t.Error("guard must run before the managed request")
+		}
+		return nil
+	})
+	checkReport(t, r, out, err, 1)
+	if err != nil || guardCalls != 1 || calls.Load() != 3 || out.Model != "decision-model-preview" || out.Attempts[0].Model != out.Model {
+		t.Fatalf("matching override: err = %v, guard calls = %d, requests = %d", err, guardCalls, calls.Load())
 	}
 }
 
@@ -286,6 +320,35 @@ func TestManagedDispatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestModelOverrideRejectedBeforeDispatch(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("invalid override sent an HTTP request")
+		fmt.Fprint(w, fixture)
+	}))
+	defer s.Close()
+	cl := client(t, config(s.URL))
+	ctx, req := t.Context(), request()
+	checkRejected := func(out *c.Response, err error) {
+		t.Helper()
+		if !errors.Is(err, c.ErrInvalidRequest) {
+			t.Fatalf("expected invalid request, got %v", err)
+		}
+		checkReport(t, req, out, err, 0)
+	}
+
+	view := cl.WithModel("alternate-model")
+	checkRejected(view.ClassifyWithDispatch(ctx, req, c.DispatchLimits{}, nil))
+	checkRejected(view.ClassifyWithDispatch(ctx, req, c.DispatchLimits{}, func(c.AttemptKind) error {
+		t.Error("invalid override reached the guard")
+		return nil
+	}))
+	for _, model := range []string{"", " \t", "\xff"} {
+		checkRejected(cl.WithModel(model).Classify(ctx, req))
+	}
+	var nilClient *bailian.Client
+	checkRejected(nilClient.WithModel("alternate-model").Classify(ctx, req))
 }
 
 func TestMalformedResponsesAndUsage(t *testing.T) {
