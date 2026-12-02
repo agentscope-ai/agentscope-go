@@ -71,7 +71,27 @@ func isCanceled(ctx context.Context, err error) bool {
 	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func (f *FallbackChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...CallOption) (*ChatResponse, error) {
+func (f *FallbackChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...CallOption) (result *ChatResponse, resultErr error) {
+	var blockedUsage *ChatUsage
+	defer func() {
+		if blockedUsage == nil {
+			return
+		}
+		if result == nil {
+			result = &ChatResponse{}
+		} else {
+			copy := *result
+			result = &copy
+		}
+		lastInput := 0
+		if result.Usage != nil {
+			lastInput = result.Usage.EffectiveInputTokens()
+		}
+		result.Usage = sumPolicyUsage(blockedUsage, result.Usage)
+		if lastInput > 0 {
+			result.Usage.TotalInputTokens = lastInput
+		}
+	}()
 	models := f.effectiveModels()
 	var lastErr error
 	for idx, m := range models {
@@ -90,6 +110,12 @@ func (f *FallbackChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts 
 				}
 			}
 			resp, err := m.Chat(ctx, f.msgsFor(msgs, idx), opts...)
+			if err == nil && resp != nil {
+				var policy *ContentPolicyError
+				if errors.As(resp.Error, &policy) {
+					err = resp.Error
+				}
+			}
 			if err == nil {
 				if f.CanonicalReplay {
 					resp = markWriter(resp, idx)
@@ -100,6 +126,18 @@ func (f *FallbackChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts 
 				return nil, err
 			}
 			lastErr = err
+			var policy *ContentPolicyError
+			if errors.As(err, &policy) {
+				if !policy.AllowFailover() {
+					return resp, err
+				}
+				if resp != nil {
+					blockedUsage = sumPolicyUsage(blockedUsage, resp.Usage)
+				}
+				if !policy.RetrySamePayload() {
+					break
+				}
+			}
 		}
 		if idx < len(models)-1 {
 			logrus.WithError(lastErr).Warn("model failed, falling back to next in chain")
@@ -123,6 +161,10 @@ func (f *FallbackChatModel) ChatStream(ctx context.Context, msgs []*message.Msg,
 			return ch, nil
 		}
 		if isCanceled(ctx, err) {
+			return nil, err
+		}
+		var policy *ContentPolicyError
+		if errors.As(err, &policy) && !policy.AllowFailover() {
 			return nil, err
 		}
 		lastErr = err
@@ -170,4 +212,23 @@ func (f *FallbackChatModel) ModelName() string {
 		}
 	}
 	return ""
+}
+
+// sumPolicyUsage returns an owned sum without modifying provider responses.
+func sumPolicyUsage(a, b *ChatUsage) *ChatUsage {
+	if a == nil && b == nil {
+		return nil
+	}
+	result := &ChatUsage{}
+	for _, usage := range []*ChatUsage{a, b} {
+		if usage != nil {
+			result.InputTokens += usage.InputTokens
+			result.OutputTokens += usage.OutputTokens
+			result.CacheInputTokens += usage.CacheInputTokens
+			result.CacheCreationInputTokens += usage.CacheCreationInputTokens
+			result.Time += usage.Time
+			result.TotalInputTokens += usage.EffectiveInputTokens()
+		}
+	}
+	return result
 }

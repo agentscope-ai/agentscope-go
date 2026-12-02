@@ -437,6 +437,10 @@ var contextLimitExceededPatterns = []string{
 // the conversation and retrying; a false positive costs one unnecessary
 // compaction, a false negative costs a failed model call.
 func IsContextLimitExceeded(err error) bool {
+	var policy *ContentPolicyError
+	if errors.As(err, &policy) {
+		return false
+	}
 	if err == nil {
 		return false
 	}

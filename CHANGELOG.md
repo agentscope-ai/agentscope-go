@@ -11,6 +11,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — content policy handling
+
+- Agents and fallback chains honor typed content-policy errors before accepting
+  buffered replies. Partial-output and review-required blocks prevent automatic
+  retries and failover; established streams never replay a blocked response.
+  Compression and structured-output helpers preserve the error, and the OpenAI
+  server reports `400 content_filter`. Provider detection remains opt-in.
+
 ### Fixed — file memory append boundaries
 
 - `FileStore` keeps a successful memory append readable after reopening a

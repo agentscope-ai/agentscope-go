@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"strings"
 
@@ -114,6 +115,13 @@ func GenerateStructuredOutputWithUsage(ctx context.Context, model ChatModel, msg
 		resp, err := model.Chat(ctx, msgs, opts...)
 		if resp != nil {
 			addUsage(resp.Usage)
+		}
+		var policy *ContentPolicyError
+		if err == nil && resp != nil && stderrors.As(resp.Error, &policy) {
+			err = resp.Error
+		}
+		if stderrors.As(err, &policy) {
+			return nil, totalUsage, err
 		}
 		if err != nil {
 			if firstErr == nil {
