@@ -226,6 +226,17 @@ func (a *UnifiedAgent) callModelStreaming(ctx context.Context, msgs []*message.M
 			if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return resp, err
 			}
+			var policy *model.ContentPolicyError
+			if errors.As(err, &policy) {
+				if resp != nil {
+					a.recordModelCallUsage(resp.Usage)
+				}
+				if established || !policy.AllowFailover() {
+					return resp, err
+				}
+				lastErr = err
+				break
+			}
 			var tse *terminalStreamError
 			if errors.As(err, &tse) {
 				return resp, err

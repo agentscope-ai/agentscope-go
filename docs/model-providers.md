@@ -713,11 +713,21 @@ not turn a successful HTTP response into a returned Go error. Anthropic
 `refusal` remains a distinct stop reason.
 
 The error records the provider, original finish reason, and whether an earlier
-stream chunk was delivered. It does not infer a review requirement. This first
-stage does not map input-side policy codes or implement automatic retry and
-failover decisions; callers must inspect the response error themselves. In
-particular, enabling this option alone does not change the buffered agent's
-handling of a filtered response.
+stream chunk was delivered. It does not infer a review requirement. Input-side
+provider code mapping remains deferred.
+
+The buffered agent checks this error before saving assistant content. An output
+block with no partial output or review requirement may retry within the existing
+`ModelConfig.MaxRetries` attempt budget. Input and unknown-phase blocks skip
+same-model retries and may use the configured fallback. Partial-output and
+review-required blocks stop both retries and fallback. `FallbackChatModel`
+applies the same restrictions within its existing primary retry budget.
+
+A policy block from an established stream is terminal, including one that has
+not published content yet. It is never replayed or sent to a fallback model.
+Compression, fork summaries and structured generation preserve policy errors;
+compression leaves history intact when its summary is blocked. The OpenAI
+server maps them to HTTP 400 with code `content_filter`.
 
 Python AgentScope's [OpenAI adapter](https://github.com/agentscope-ai/agentscope/blob/main/src/agentscope/model/_openai_chat/_model.py)
 raises its opt-in content-block exception directly. Go retains the response and

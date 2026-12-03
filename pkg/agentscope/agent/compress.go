@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -468,6 +469,9 @@ func (a *UnifiedAgent) compressContextImpl(ctx context.Context, cfg *ContextConf
 	if a.contentBlockCompaction && ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if errors.Is(err, model.ErrModelContentPolicy) {
+		return err
+	}
 	if err != nil {
 		if contextOverflow {
 			logrus.WithField("agent", a.name).Warn("compression context overflow, removing oldest messages and retrying")
@@ -477,6 +481,9 @@ func (a *UnifiedAgent) compressContextImpl(ctx context.Context, cfg *ContextConf
 		}
 		if a.contentBlockCompaction && ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, model.ErrModelContentPolicy) {
+			return err
 		}
 		if err != nil {
 			// Upstream #2140: a failed summary must not leave the context
