@@ -2,10 +2,9 @@ package model
 
 import "encoding/json"
 
-// SanitizeSchemaForGemini recursively sanitizes a JSON schema for Gemini API
-// compatibility. Gemini does not support: const, $ref, $schema,
-// additionalProperties, and {"type":"null"}. These are converted to
-// Gemini-compatible equivalents or removed.
+// SanitizeSchemaForGemini prepares a copy of a JSON schema for Gemini's
+// function declaration parameters. It removes unsupported keywords and
+// approximates constructs such as positional tuple items and exclusive unions.
 func SanitizeSchemaForGemini(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return raw
@@ -31,10 +30,14 @@ func sanitizeGeminiSchemaMap(s map[string]any) {
 		}
 	}
 
-	// Remove unsupported keys
-	delete(s, "$ref")
-	delete(s, "$schema")
-	delete(s, "additionalProperties")
+	// Remove unsupported keys at schema nodes, preserving property names.
+	for _, key := range []string{
+		"$ref", "$schema", "additionalProperties", "discriminator",
+		"exclusiveMinimum", "exclusiveMaximum", "multipleOf", "uniqueItems",
+		"examples", "deprecated", "patternProperties",
+	} {
+		delete(s, key)
+	}
 
 	// Rewrite null-only schemas to {"type":"object"} and simplify nullable
 	// type arrays (upstream #2437): ["string","null"] -> "string"; multiple
@@ -79,8 +82,26 @@ func sanitizeGeminiSchemaMap(s map[string]any) {
 		}
 	}
 
-	// Simplify anyOf with null entries
-	if anyOf, ok := s["anyOf"].([]any); ok {
+	// A sibling anyOf is a separate constraint. Leave the collision visible
+	// to Gemini, as with a multi-type array and an existing anyOf.
+	oneOf, hasOneOf := s["oneOf"].([]any)
+	_, hasAnyOf := s["anyOf"]
+	unionCollision := hasOneOf && hasAnyOf
+	// The oneOf rewrite covers object-shaped Schema alternatives.
+	for _, branch := range oneOf {
+		if _, ok := branch.(map[string]any); !ok {
+			oneOf = nil
+			break
+		}
+	}
+	convertedOneOf := len(oneOf) > 0 && !unionCollision
+	if convertedOneOf {
+		s["anyOf"] = oneOf
+		delete(s, "oneOf")
+	}
+
+	// Simplify anyOf with null entries.
+	if anyOf, ok := s["anyOf"].([]any); ok && !unionCollision {
 		var filtered []any
 		for _, item := range anyOf {
 			if m, ok := item.(map[string]any); ok {
@@ -91,12 +112,14 @@ func sanitizeGeminiSchemaMap(s map[string]any) {
 				filtered = append(filtered, m)
 			}
 		}
-		if len(filtered) == 1 {
+		// Inlining a converted oneOf could overwrite sibling constraints.
+		if len(filtered) == 1 && !convertedOneOf {
 			if m, ok := filtered[0].(map[string]any); ok {
+				// Remove the wrapper before copying a branch with its own anyOf.
+				delete(s, "anyOf")
 				for k, v := range m {
 					s[k] = v
 				}
-				delete(s, "anyOf")
 			}
 		} else if len(filtered) > 0 {
 			s["anyOf"] = filtered
@@ -114,13 +137,16 @@ func sanitizeGeminiSchemaMap(s map[string]any) {
 		}
 	}
 
-	// Recurse into items
+	sanitizeGeminiTupleItems(s)
 	if items, ok := s["items"].(map[string]any); ok {
 		sanitizeGeminiSchemaMap(items)
 	}
 
-	// Recurse into allOf/oneOf arrays
-	for _, key := range []string{"allOf", "oneOf"} {
+	// Recurse into composition branches that were not handled above.
+	for _, key := range []string{"allOf", "oneOf", "anyOf"} {
+		if key == "anyOf" && !unionCollision {
+			continue
+		}
 		if arr, ok := s[key].([]any); ok {
 			for _, item := range arr {
 				if m, ok := item.(map[string]any); ok {
@@ -128,6 +154,59 @@ func sanitizeGeminiSchemaMap(s map[string]any) {
 				}
 			}
 		}
+	}
+}
+
+// sanitizeGeminiTupleItems approximates position-specific schemas with a
+// single item schema that allows the values from any permitted position.
+func sanitizeGeminiTupleItems(s map[string]any) {
+	prefixItems, ok := s["prefixItems"].([]any)
+	if !ok || len(prefixItems) == 0 {
+		return
+	}
+	delete(s, "prefixItems")
+
+	tail := s["items"]
+	maxItems, hasMax := s["maxItems"].(float64)
+	prefixLength := float64(len(prefixItems))
+	if tail == false && (!hasMax || maxItems > prefixLength) {
+		maxItems, hasMax = prefixLength, true
+		s["maxItems"] = maxItems
+	}
+	var candidates []any
+	allowsAnyItem := false
+	for index, prefix := range prefixItems {
+		position := float64(index)
+		if hasMax && position >= maxItems {
+			break
+		}
+		if prefix == false {
+			// No array can extend as far as an impossible position.
+			maxItems, hasMax = position, true
+			s["maxItems"] = maxItems
+			break
+		}
+		if prefix == true {
+			allowsAnyItem = true
+		} else {
+			candidates = append(candidates, prefix)
+		}
+	}
+	if !hasMax || maxItems > prefixLength {
+		if tailSchema, ok := tail.(map[string]any); ok && len(tailSchema) > 0 {
+			candidates = append(candidates, tailSchema)
+		} else {
+			allowsAnyItem = true
+		}
+	}
+
+	switch {
+	case allowsAnyItem || len(candidates) == 0:
+		s["items"] = map[string]any{}
+	case len(candidates) == 1:
+		s["items"] = candidates[0]
+	default:
+		s["items"] = map[string]any{"anyOf": candidates}
 	}
 }
 

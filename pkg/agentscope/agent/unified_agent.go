@@ -1167,6 +1167,10 @@ reactLoop:
 			prevCompaction := a.compactionVersion
 			a.mu.Unlock()
 			if err := a.compressContext(ctx); err != nil {
+				if errors.Is(err, model.ErrModelContentPolicy) {
+					info := classifyReplyError(err)
+					return types.ReplyError, madeProgress, &info
+				}
 				logrus.WithError(err).WithField("agent", a.name).Warn("context compression failed")
 			}
 			a.mu.Lock()
@@ -1198,6 +1202,10 @@ reactLoop:
 			})
 			if err == nil && resp == nil {
 				err = fmt.Errorf("agent: model returned no response")
+			}
+			if err == nil && resp != nil && errors.Is(resp.Error, model.ErrModelContentPolicy) {
+				err = resp.Error
+				a.recordModelCallUsage(resp.Usage)
 			}
 			if err != nil {
 				hooks.AfterModelCall(curState, iter, err)
@@ -2087,6 +2095,23 @@ func (a *UnifiedAgent) callModel(ctx context.Context, msgs []*message.Msg, opts 
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
+		var policy *model.ContentPolicyError
+		if err == nil && resp != nil && errors.As(resp.Error, &policy) {
+			err = resp.Error
+		}
+		if errors.As(err, &policy) {
+			if resp != nil {
+				a.recordModelCallUsage(resp.Usage)
+			}
+			if !policy.AllowFailover() {
+				return resp, err
+			}
+			lastErr = err
+			if !policy.RetrySamePayload() {
+				break
+			}
+			continue
+		}
 		if err == nil {
 			return resp, nil
 		}
@@ -2108,6 +2133,19 @@ func (a *UnifiedAgent) callModel(ctx context.Context, msgs []*message.Msg, opts 
 		resp, err := a.modelCfg.FallbackModel.Chat(ctx, msgs, opts...)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		var policy *model.ContentPolicyError
+		if err == nil && resp != nil && errors.As(resp.Error, &policy) {
+			err = resp.Error
+		}
+		if errors.As(err, &policy) {
+			if resp != nil {
+				a.recordModelCallUsage(resp.Usage)
+			}
+			return resp, err
 		}
 		if err == nil {
 			return resp, nil

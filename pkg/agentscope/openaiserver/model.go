@@ -127,6 +127,9 @@ func (m *requestModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...mo
 	}
 	resp, err := m.inner.Chat(ctx, msgs, opts...)
 	if err := m.observe(resp, err, allowed); err != nil {
+		if errors.Is(err, model.ErrModelContentPolicy) {
+			return resp, err
+		}
 		return nil, err
 	}
 	return resp, nil

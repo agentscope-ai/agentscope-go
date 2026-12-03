@@ -16,6 +16,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - `bailian.Client.WithModel` selects a model for ordinary classification while
   retaining the client's configured model and managed target (#138, item 19).
 
+### Fixed — content policy handling
+
+- Agents and fallback chains honor typed content-policy errors before accepting
+  buffered replies. Partial-output and review-required blocks prevent automatic
+  retries and failover; established streams never replay a blocked response.
+  Compression and structured-output helpers preserve the error, and the OpenAI
+  server reports `400 content_filter`. Provider detection remains opt-in.
+
 ### Fixed — file memory append boundaries
 
 - `FileStore` keeps a successful memory append readable after reopening a
@@ -26,6 +34,8 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 - Bash output truncated by a custom backend's configured tool output limit
   now starts with a notice giving the original combined stdout/stderr byte count.
+- Improve Gemini tool schema compatibility for unsupported validation keywords,
+  positional tuple items, and object-based unions.
 
 ### Fixed — Main Thread: a participant prompt that leaves out `transfer`
 

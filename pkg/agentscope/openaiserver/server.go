@@ -363,6 +363,9 @@ func replyFailure(p *requestPolicy, end *event.ReplyEndEvent) *apiError {
 	if errors.As(err, &invalid) {
 		return invalid
 	}
+	if errors.Is(err, model.ErrModelContentPolicy) {
+		return &apiError{status: 400, Type: "invalid_request_error", Code: "content_filter", Message: "model provider blocked the request under its content policy"}
+	}
 	if model.IsRetryableError(err) || (end.Error != nil && (end.Error.Type == types.ErrorRateLimit || end.Error.Type == types.ErrorConnection || end.Error.Type == types.ErrorUpstream)) {
 		return serverError(503, "upstream_unavailable", "model provider is temporarily unavailable")
 	}

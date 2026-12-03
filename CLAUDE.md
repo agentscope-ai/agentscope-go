@@ -78,6 +78,10 @@ that fail before publishing any delta are replayed (bounded, transient errors
 only); streams that fail after publishing, and completed-but-errored responses,
 are terminal. Tool calls with broken streamed arguments are answered with a
 parse-error result instead of failing the reply; nameless calls still fail.
+Opt-in typed content-policy blocks stop established streams without replay; buffered
+calls apply the phase/partial-output/review retry policy before saving history.
+Compression and structured helpers preserve these errors. See
+[content policy signals](docs/model-providers.md#content-policy-signals-unreleased).
 Provider context-window rejections trigger bounded in-reply recovery (tool-result
 truncation, then forced compaction) instead of failing the reply. Legacy
 middleware chains and `WithModelStreaming(false)` use buffered `callModel`/`Chat`

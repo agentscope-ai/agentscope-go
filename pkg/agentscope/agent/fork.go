@@ -413,6 +413,9 @@ func (a *UnifiedAgent) forkCall(ctx context.Context, msgs []*message.Msg, opts [
 			return nil, err
 		}
 		resp, err := a.model.Chat(ctx, msgs, opts...)
+		if err == nil && resp != nil && errors.Is(resp.Error, model.ErrModelContentPolicy) {
+			err = resp.Error
+		}
 		res.Calls++
 		if resp != nil {
 			res.Usage = addForkUsage(res.Usage, resp.Usage)
