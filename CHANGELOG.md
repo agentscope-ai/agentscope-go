@@ -21,6 +21,8 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 - Bash output truncated by a custom backend's configured tool output limit
   now starts with a notice giving the original combined stdout/stderr byte count.
+- Improve Gemini tool schema compatibility for unsupported validation keywords,
+  positional tuple items, and object-based unions.
 
 ### Fixed — Main Thread: a participant prompt that leaves out `transfer`
 
