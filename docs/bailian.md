@@ -69,6 +69,13 @@ include a synthetic HTTP transport. Run them without credentials or network call
 go test -v -count=1 -run '^Example' ./pkg/agentscope/classifier/bailian
 ```
 
+Use `client.WithModel(model).Classify(ctx, request)` to select a model for an
+ordinary call. The next `client.Classify(ctx, request)` uses the configured
+model. You can also keep the returned client view to reuse the override. A blank
+or invalid UTF-8 override returns `classifier.ErrInvalidRequest` (via
+`errors.Is`) before dispatch. `Attempt.RequestedModel` records the model sent.
+`Response.Model` and `Attempt.Model` record the model reported by the service.
+
 ## Supported questions and limits
 
 The adapter shares an internal System One codec with Jev while keeping its own
@@ -124,7 +131,10 @@ Always check the error before using answers. Methods return a non-nil report on
 failure. Errors omit credentials, raw transport strings and provider bodies;
 the adapter emits no logs. Host transports/logging must follow the same rules.
 
-`Target` binds the actual configured endpoint and requested model.
+`Target` reports the configured endpoint and model, including on a
+`WithModel` view. `ClassifyWithDispatch` accepts a matching override and
+rejects a different one before calling the guard or sending HTTP, even with a
+nil guard.
 `ClassifyWithDispatch` narrows byte caps through positive `DispatchLimits` values
 and runs `begin` immediately before the single dispatch, after local validation
 and encoding. Zero retains configured caps; negative limits are invalid. Guard

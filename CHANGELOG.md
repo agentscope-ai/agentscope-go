@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Bailian model selection
+
+- `bailian.Client.WithModel` selects a model for ordinary classification while
+  retaining the client's configured model and managed target (#138, item 19).
+
 ### Fixed — content policy handling
 
 - Agents and fallback chains honor typed content-policy errors before accepting
