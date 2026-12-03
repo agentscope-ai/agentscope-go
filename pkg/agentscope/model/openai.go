@@ -86,6 +86,14 @@ func NewOpenAIChatModel(cfg OpenAIConfig) (*OpenAIChatModel, error) { //nolint:g
 	}, nil
 }
 
+// openAIRequestProfile is the OpenAI Chat Completions wire shape.
+func openAIRequestProfile() openAIChatRequestProfile {
+	return openAIChatRequestProfile{
+		maxTokensField: openAIMaxCompletionTokens,
+		audio:          true,
+	}
+}
+
 // Chat implements the ChatModel interface for OpenAI.
 func (m *OpenAIChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...CallOption) (*ChatResponse, error) {
 	if len(msgs) == 0 {
@@ -105,34 +113,7 @@ func (m *OpenAIChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ..
 		return nil, fmt.Errorf("openai: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:    m.model,
-		Messages: messages,
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxCompletionTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
-	if callOpts.Voice != nil {
-		reqBody.Audio = &openAIAudioConfig{Voice: *callOpts.Voice, Format: "pcm16"}
-		reqBody.Modalities = []string{"text", "audio"}
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, false, openAIRequestProfile())
 
 	// Retry loop
 	maxRetries := callOpts.MaxRetries
@@ -203,36 +184,7 @@ func (m *OpenAIChatModel) ChatStream(ctx context.Context, msgs []*message.Msg, o
 		return nil, fmt.Errorf("openai: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:         m.model,
-		Messages:      messages,
-		Stream:        true,
-		StreamOptions: &openAIStreamOpts{IncludeUsage: true},
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxCompletionTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
-	if callOpts.Voice != nil {
-		reqBody.Audio = &openAIAudioConfig{Voice: *callOpts.Voice, Format: "pcm16"}
-		reqBody.Modalities = []string{"text", "audio"}
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, true, openAIRequestProfile())
 
 	streamCtx, cancel := context.WithCancel(ctx)
 	sseCh, err := httpx.DoSSERequest(

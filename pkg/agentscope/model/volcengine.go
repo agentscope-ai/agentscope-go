@@ -62,6 +62,17 @@ func NewVolcengineChatModel(cfg *VolcengineConfig) (*VolcengineChatModel, error)
 	}, nil
 }
 
+// volcengineRequestProfile is the Ark Chat Completions wire shape: thinking
+// toggle, reasoning effort, and no seed (WithSeed is not part of this adapter's
+// documented option set).
+func volcengineRequestProfile() openAIChatRequestProfile {
+	return openAIChatRequestProfile{
+		thinking:        openAIThinkingObject,
+		omitSeed:        true,
+		reasoningEffort: true,
+	}
+}
+
 func (m *VolcengineChatModel) request(msgs []*message.Msg, stream bool, opts []CallOption) (*openAIChatRequest, error) {
 	if len(msgs) == 0 {
 		return nil, fmt.Errorf("volcengine: msgs must not be empty")
@@ -78,32 +89,8 @@ func (m *VolcengineChatModel) request(msgs []*message.Msg, stream bool, opts []C
 		return nil, fmt.Errorf("volcengine: %w", err)
 	}
 
-	r := &openAIChatRequest{
-		Model: m.model, Messages: messages, Stream: stream,
-		MaxTokens: o.MaxTokens, Tools: o.Tools, ReasoningEffort: o.ReasoningEffort,
-	}
-	if o.Temperature != nil {
-		v := float32(*o.Temperature)
-		r.Temperature = &v
-	}
-	if o.TopP != nil {
-		v := float32(*o.TopP)
-		r.TopP = &v
-	}
-	if o.ToolChoice != nil {
-		r.ToolChoice = formatToolChoice(o.ToolChoice)
-	}
-	if o.ThinkingEnable != nil {
-		kind := "disabled"
-		if *o.ThinkingEnable {
-			kind = "enabled"
-		}
-		r.Thinking = &openAIThinking{Type: kind}
-	}
-	if stream {
-		r.StreamOptions = &openAIStreamOpts{IncludeUsage: true}
-	}
-	return r, nil
+	r := newOpenAIChatRequest(m.model, messages, &o, stream, volcengineRequestProfile())
+	return &r, nil
 }
 
 func (m *VolcengineChatModel) headers() map[string]string {

@@ -20,43 +20,16 @@ var moonshotK3Models = map[string]bool{
 	"kimi-k3.1-pro-highspeed": true,
 }
 
-// applyMoonshotCallOptions fills the request with call options. The K3 series
-// gets the wire shape above; other models keep the OpenAI-compatible fields.
-func applyMoonshotCallOptions(reqBody *openAIChatRequest, callOpts *CallOptions, isK3 bool) {
-	if callOpts.MaxTokens != nil {
-		if isK3 {
-			reqBody.MaxCompletionTokens = callOpts.MaxTokens
-		} else {
-			reqBody.MaxTokens = callOpts.MaxTokens
+// moonshotRequestProfile is the Moonshot wire shape. The K3 series always
+// thinks, so it sends max_completion_tokens, no sampling fields and no switch.
+func moonshotRequestProfile(model string) openAIChatRequestProfile {
+	if moonshotK3Models[model] {
+		return openAIChatRequestProfile{
+			maxTokensField: openAIMaxCompletionTokens,
+			omitSampling:   true,
 		}
 	}
-	if !isK3 {
-		if callOpts.Temperature != nil {
-			t := float32(*callOpts.Temperature)
-			reqBody.Temperature = &t
-		}
-		if callOpts.TopP != nil {
-			p := float32(*callOpts.TopP)
-			reqBody.TopP = &p
-		}
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
-	// The K3 series always thinks and rejects the switch (upstream #3578).
-	if callOpts.ThinkingEnable != nil && !isK3 {
-		thinkingType := "disabled"
-		if *callOpts.ThinkingEnable {
-			thinkingType = "enabled"
-		}
-		reqBody.Thinking = &openAIThinking{Type: thinkingType}
-	}
+	return openAIChatRequestProfile{thinking: openAIThinkingObject}
 }
 
 // MoonshotChatModel wraps the Moonshot/Kimi API (OpenAI-compatible).
@@ -120,11 +93,7 @@ func (m *MoonshotChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts 
 		return nil, fmt.Errorf("moonshot: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:    m.model,
-		Messages: messages,
-	}
-	applyMoonshotCallOptions(&reqBody, callOpts, moonshotK3Models[m.model])
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, false, moonshotRequestProfile(m.model))
 
 	var parsed openAIChatResponse
 	if err := httpx.DoJSONRequest(
@@ -161,13 +130,7 @@ func (m *MoonshotChatModel) ChatStream(ctx context.Context, msgs []*message.Msg,
 		return nil, fmt.Errorf("moonshot: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:         m.model,
-		Messages:      messages,
-		Stream:        true,
-		StreamOptions: &openAIStreamOpts{IncludeUsage: true},
-	}
-	applyMoonshotCallOptions(&reqBody, callOpts, moonshotK3Models[m.model])
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, true, moonshotRequestProfile(m.model))
 
 	sseCh, err := httpx.DoSSERequest(
 		ctx,
