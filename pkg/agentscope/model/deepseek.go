@@ -56,6 +56,11 @@ func NewDeepSeekChatModel(cfg DeepSeekConfig) (*DeepSeekChatModel, error) { //no
 	}, nil
 }
 
+// deepSeekRequestProfile is the DeepSeek OpenAI-compatible wire shape.
+func deepSeekRequestProfile() openAIChatRequestProfile {
+	return openAIChatRequestProfile{thinking: openAIThinkingObject}
+}
+
 // Chat implements the ChatModel interface.
 func (m *DeepSeekChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...CallOption) (*ChatResponse, error) {
 	if len(msgs) == 0 {
@@ -72,37 +77,7 @@ func (m *DeepSeekChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts 
 		return nil, fmt.Errorf("deepseek: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:    m.model,
-		Messages: messages,
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
-	if callOpts.ThinkingEnable != nil {
-		thinkingType := "disabled"
-		if *callOpts.ThinkingEnable {
-			thinkingType = "enabled"
-		}
-		reqBody.Thinking = &openAIThinking{Type: thinkingType}
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, false, deepSeekRequestProfile())
 
 	var parsed openAIChatResponse
 	if err := httpx.DoJSONRequest(
@@ -139,39 +114,7 @@ func (m *DeepSeekChatModel) ChatStream(ctx context.Context, msgs []*message.Msg,
 		return nil, fmt.Errorf("deepseek: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:         m.model,
-		Messages:      messages,
-		Stream:        true,
-		StreamOptions: &openAIStreamOpts{IncludeUsage: true},
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
-	if callOpts.ThinkingEnable != nil {
-		thinkingType := "disabled"
-		if *callOpts.ThinkingEnable {
-			thinkingType = "enabled"
-		}
-		reqBody.Thinking = &openAIThinking{Type: thinkingType}
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, true, deepSeekRequestProfile())
 
 	sseCh, err := httpx.DoSSERequest(
 		ctx,
