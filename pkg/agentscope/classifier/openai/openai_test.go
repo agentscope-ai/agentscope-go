@@ -67,6 +67,78 @@ func assertReport(t *testing.T, r c.Request, out *c.Response, err error, n int) 
 	}
 }
 
+func TestModelOverride(t *testing.T) {
+	var calls atomic.Int32
+	want := []string{"requested-alias", "alternate", "requested-alias", "requested-alias"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(calls.Add(1)) - 1
+		var body struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		} else if i >= len(want) || body.Model != want[i] {
+			t.Errorf("request %d: unexpected model %q", i+1, body.Model)
+		}
+		fmt.Fprint(w, success)
+	}))
+	defer srv.Close()
+	base := client(t, config(srv.URL))
+	view := base.WithModel("alternate")
+	if endpoint, model := view.Target(); endpoint != srv.URL+"/decisions" || model != want[0] {
+		t.Fatalf("view changed managed target: (%q, %q)", endpoint, model)
+	}
+	r := request()
+	for i, cl := range []*openai.Client{base, view, base} {
+		out, err := cl.Classify(t.Context(), r)
+		if err != nil || len(out.Attempts) != 1 {
+			t.Fatalf("call %d: report=%+v, err=%v", i+1, out, err)
+		}
+		a := out.Attempts[0]
+		if a.RequestedModel != want[i] || a.Model != "resolved-model" || out.Model != a.Model {
+			t.Fatalf("call %d: response model=%q, attempt=%+v", i+1, out.Model, a)
+		}
+	}
+	guards := 0
+	out, err := base.WithModel(want[0]).ClassifyWithDispatch(t.Context(), r, c.DispatchLimits{}, func(kind c.AttemptKind) error {
+		guards++
+		if kind != c.PhysicalAttempt || calls.Load() != 3 {
+			t.Error("guard did not precede the managed request")
+		}
+		return nil
+	})
+	if err != nil || guards != 1 || int(calls.Load()) != len(want) {
+		t.Fatalf("matching override: err=%v, guards=%d, requests=%d", err, guards, calls.Load())
+	}
+	assertReport(t, r, out, err, 1)
+}
+
+func TestModelOverrideRejectedBeforeDispatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("rejected model reached HTTP server")
+		fmt.Fprint(w, success)
+	}))
+	defer srv.Close()
+	base := client(t, config(srv.URL))
+	r := request()
+	rejected := func(out *c.Response, err error) {
+		t.Helper()
+		if !errors.Is(err, c.ErrInvalidRequest) {
+			t.Fatalf("got %v, want ErrInvalidRequest", err)
+		}
+		assertReport(t, r, out, err, 0)
+	}
+	view := base.WithModel("alternate")
+	rejected(view.ClassifyWithDispatch(t.Context(), r, c.DispatchLimits{}, nil))
+	rejected(view.ClassifyWithDispatch(t.Context(), r, c.DispatchLimits{}, func(c.AttemptKind) error {
+		t.Error("mismatched model reached dispatch guard")
+		return nil
+	}))
+	for _, invalid := range []string{"", " \t", "\xff"} {
+		rejected(base.WithModel(invalid).Classify(t.Context(), r))
+	}
+	var uninitialized *openai.Client
+	rejected(uninitialized.WithModel("alternate").Classify(t.Context(), r))
+}
+
 func TestMapping(t *testing.T) {
 	for _, state := range []json.RawMessage{json.RawMessage(`"导出失败"`), json.RawMessage(`{ "text": "导出失败" }`)} {
 		t.Run(string(state), func(t *testing.T) {

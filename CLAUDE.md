@@ -26,7 +26,7 @@ feature is wired into every execution path.
 | Probabilistic classification | [classifier/](pkg/agentscope/classifier/) | Typed decisions, validation, attempt accounting and offline fake; [guide](docs/classifier.md) |
 | Jev adapter | [classifier/jev/](pkg/agentscope/classifier/jev/) | Single-attempt Jev HTTP conversion, model overrides for ordinary calls, bounded payloads and failure accounting; [guide](docs/jev.md), [local Piccolo example](docs/piccolo.md) |
 | Bailian adapter | [classifier/bailian/](pkg/agentscope/classifier/bailian/), [shared codec](pkg/agentscope/classifier/internal/systemone/) | Experimental System One decisions, ordinary-call model overrides, provider limits and guarded single-attempt dispatch; [guide](docs/bailian.md) |
-| OpenAI Decisions adapter | [classifier/openai/](pkg/agentscope/classifier/openai/) | Single-attempt text Decisions conversion, complete distributions and guarded dispatch; [guide](docs/openai-decisions.md) |
+| OpenAI Decisions adapter | [classifier/openai/](pkg/agentscope/classifier/openai/) | Single-attempt text Decisions conversion, ordinary-call model overrides, complete distributions and guarded dispatch; [guide](docs/openai-decisions.md) |
 | Message formatting | [formatter/](pkg/agentscope/formatter/) | Provider-specific message and multimodal formats |
 | Middleware | [middleware.go](pkg/agentscope/middleware/middleware.go), [middleware/](pkg/agentscope/middleware/) | Lifecycle hooks, budgets, tracing, guardrails and memory integration |
 | Tools and permissions | [tool.go](pkg/agentscope/tool/tool.go), [orchestrator.go](pkg/agentscope/tool/orchestrator.go), [permission/](pkg/agentscope/permission/) | Tool contracts, execution and permission decisions |
