@@ -56,6 +56,10 @@ func NewXAIChatModel(cfg XAIConfig) (*XAIChatModel, error) { //nolint:gocritic /
 	}, nil
 }
 
+// xAIRequestProfile is the xAI OpenAI-compatible wire shape: the common
+// profile plus the xAI-specific usage adjustment handled in response parsing.
+func xAIRequestProfile() openAIChatRequestProfile { return openAIChatRequestProfile{} }
+
 // Chat implements the ChatModel interface.
 func (m *XAIChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...CallOption) (*ChatResponse, error) {
 	if len(msgs) == 0 {
@@ -72,30 +76,7 @@ func (m *XAIChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...Ca
 		return nil, fmt.Errorf("xai: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:    m.model,
-		Messages: messages,
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, false, xAIRequestProfile())
 
 	var parsed openAIChatResponse
 	if err := httpx.DoJSONRequest(
@@ -133,32 +114,7 @@ func (m *XAIChatModel) ChatStream(ctx context.Context, msgs []*message.Msg, opts
 		return nil, fmt.Errorf("xai: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:         m.model,
-		Messages:      messages,
-		Stream:        true,
-		StreamOptions: &openAIStreamOpts{IncludeUsage: true},
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, true, xAIRequestProfile())
 
 	sseCh, err := httpx.DoSSERequest(
 		ctx,

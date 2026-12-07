@@ -626,7 +626,7 @@ resp, _ := cm.Chat(ctx, msgs,
     model.WithReasoningEffort("high"),
     model.WithVoice("alloy"),
     model.WithRetries(3, time.Second),
-    model.WithSeed(42), // passed through on OpenAI-family providers
+    model.WithSeed(42), // sent by OpenAI, DashScope, DeepSeek, Moonshot, Ollama and xAI
 )
 ```
 
@@ -638,6 +638,34 @@ For `OpenAIChatModel.Chat` and `AnthropicChatModel.Chat`, `model.WithRetries`
 configures additional attempts and the delay between them. Their retry waits
 honor the caller's context: cancellation and deadlines return errors matching
 `context.Canceled` and `context.DeadlineExceeded`, respectively.
+
+### OpenAI-compatible request mapping
+
+The OpenAI Chat Completions, DashScope, DeepSeek, Moonshot, OpenAI-compatible
+Ollama, xAI and Volcengine adapters build their request body with the same
+helper for `Chat` and `ChatStream`. The two paths differ only in
+`stream: true` and `stream_options.include_usage`; every other call option maps
+identically, so an option cannot be supported on one path and silently ignored
+on the other.
+
+| Adapter | `WithMaxTokens` | `WithThinking` | `WithVoice` | `WithSeed` | `temperature` / `top_p` |
+|---|---|---|---|---|---|
+| OpenAI | `max_completion_tokens` | not sent | audio + modalities | sent | sent |
+| DashScope | `max_tokens` | `enable_thinking` | audio + modalities | sent | sent |
+| DeepSeek | `max_tokens` | `thinking.type` enabled/disabled | not sent | sent | sent |
+| Moonshot (non-K3) | `max_tokens` | `thinking.type` enabled/disabled | not sent | sent | sent |
+| Moonshot K3 | `max_completion_tokens` | not sent (always thinks) | not sent | sent | not sent |
+| Ollama | `max_tokens` | disabled -> `reasoning_effort: "none"`; enabled -> nothing | not sent | sent | sent |
+| xAI | `max_tokens` | not sent | not sent | sent | sent |
+| Volcengine | `max_tokens` | `thinking.type` enabled/disabled | not sent | not sent | sent |
+
+`WithTools` and `WithToolChoice` are sent by all seven adapters.
+`WithReasoningEffort` is sent by Volcengine; Ollama uses `reasoning_effort:
+"none"` only to disable thinking, and the other adapters ignore it.
+`WithResponseFormat`, `WithThinkingBudget` and `WithThinkingLevel` have no
+request-body mapping in this family (Volcengine rejects a positive thinking
+budget before dispatch). Provider-specific defaults and validation stay in the
+provider sections above.
 
 ## Fallback Model
 

@@ -1,9 +1,9 @@
 package model
 
 // This file holds the shared OpenAI-compatible Chat Completions wire layer:
-// request and response types, response parsing, and SSE accumulation. It is
-// used by the OpenAI-compatible adapters; keep provider-specific request
-// construction and endpoint details in each adapter file.
+// request construction, request and response types, response parsing, and SSE
+// accumulation. Provider-specific profiles live in each adapter file; keep
+// endpoints, headers, validation and transport there.
 
 import (
 	"context"
@@ -389,6 +389,104 @@ type openAIThinking struct {
 
 type openAIStreamOpts struct {
 	IncludeUsage bool `json:"include_usage"`
+}
+
+// openAIMaxTokensField selects the output-limit field. The zero value sends
+// max_tokens; openAIMaxCompletionTokens selects max_completion_tokens.
+type openAIMaxTokensField int
+
+const openAIMaxCompletionTokens openAIMaxTokensField = iota + 1
+
+// openAIThinkingMode selects how an adapter maps CallOptions.ThinkingEnable.
+type openAIThinkingMode int
+
+const (
+	openAIThinkingNone          openAIThinkingMode = iota // leave the wire unset
+	openAIThinkingEnable                                  // DashScope: enable_thinking
+	openAIThinkingObject                                  // DeepSeek/Moonshot/Volcengine: thinking.type
+	openAIThinkingReasoningNone                           // Ollama: disabled -> reasoning_effort "none"
+)
+
+// openAIChatRequestProfile describes the provider-specific subset of the
+// OpenAI-compatible Chat Completions wire. The zero value is the common shape:
+// max_tokens, no thinking field, no audio, and sampling fields plus seed sent.
+type openAIChatRequestProfile struct {
+	maxTokensField  openAIMaxTokensField
+	thinking        openAIThinkingMode
+	audio           bool
+	omitSampling    bool
+	omitSeed        bool
+	reasoningEffort bool
+}
+
+// newOpenAIChatRequest builds the shared Chat Completions request body for both
+// Chat and ChatStream. Adapters keep message conversion, validation and
+// transport; this function only maps CallOptions onto the wire so the two call
+// paths cannot drift. callOpts must be non-nil.
+func newOpenAIChatRequest(model string, messages []openAIChatMessage, callOpts *CallOptions, stream bool, profile openAIChatRequestProfile) openAIChatRequest {
+	req := openAIChatRequest{
+		Model:    model,
+		Messages: messages,
+		Stream:   stream,
+	}
+	if stream {
+		req.StreamOptions = &openAIStreamOpts{IncludeUsage: true}
+	}
+	if !profile.omitSampling {
+		if callOpts.Temperature != nil {
+			t := float32(*callOpts.Temperature)
+			req.Temperature = &t
+		}
+		if callOpts.TopP != nil {
+			p := float32(*callOpts.TopP)
+			req.TopP = &p
+		}
+	}
+	if callOpts.MaxTokens != nil {
+		if profile.maxTokensField == openAIMaxCompletionTokens {
+			req.MaxCompletionTokens = callOpts.MaxTokens
+		} else {
+			req.MaxTokens = callOpts.MaxTokens
+		}
+	}
+	if !profile.omitSeed && callOpts.Seed != nil {
+		req.Seed = callOpts.Seed
+	}
+	if profile.reasoningEffort {
+		req.ReasoningEffort = callOpts.ReasoningEffort
+	}
+	if len(callOpts.Tools) > 0 {
+		req.Tools = callOpts.Tools
+	}
+	if callOpts.ToolChoice != nil {
+		req.ToolChoice = formatToolChoice(callOpts.ToolChoice)
+	}
+	switch profile.thinking {
+	case openAIThinkingNone:
+		// No provider thinking field.
+	case openAIThinkingEnable:
+		if callOpts.ThinkingEnable != nil {
+			req.EnableThinking = callOpts.ThinkingEnable
+		}
+	case openAIThinkingObject:
+		if callOpts.ThinkingEnable != nil {
+			kind := "disabled"
+			if *callOpts.ThinkingEnable {
+				kind = "enabled"
+			}
+			req.Thinking = &openAIThinking{Type: kind}
+		}
+	case openAIThinkingReasoningNone:
+		if callOpts.ThinkingEnable != nil && !*callOpts.ThinkingEnable {
+			none := "none"
+			req.ReasoningEffort = &none
+		}
+	}
+	if profile.audio && callOpts.Voice != nil {
+		req.Audio = &openAIAudioConfig{Voice: *callOpts.Voice, Format: "pcm16"}
+		req.Modalities = []string{"text", "audio"}
+	}
+	return req
 }
 
 type openAIChatResponse struct {

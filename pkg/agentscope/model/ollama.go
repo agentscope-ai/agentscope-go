@@ -61,6 +61,12 @@ func NewOllamaChatModel(cfg OllamaConfig) (*OllamaChatModel, error) {
 	}, nil
 }
 
+// ollamaRequestProfile is the Ollama OpenAI-compatible wire shape: disabling
+// thinking maps to reasoning_effort "none"; enabling it sends no switch.
+func ollamaRequestProfile() openAIChatRequestProfile {
+	return openAIChatRequestProfile{thinking: openAIThinkingReasoningNone}
+}
+
 // Chat implements the ChatModel interface.
 func (m *OllamaChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...CallOption) (*ChatResponse, error) {
 	if len(msgs) == 0 {
@@ -77,34 +83,7 @@ func (m *OllamaChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ..
 		return nil, fmt.Errorf("ollama: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:    m.model,
-		Messages: messages,
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.ThinkingEnable != nil && !*callOpts.ThinkingEnable {
-		none := "none"
-		reqBody.ReasoningEffort = &none
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, false, ollamaRequestProfile())
 
 	var parsed openAIChatResponse
 	if err := httpx.DoJSONRequest(
@@ -140,36 +119,7 @@ func (m *OllamaChatModel) ChatStream(ctx context.Context, msgs []*message.Msg, o
 		return nil, fmt.Errorf("ollama: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:         m.model,
-		Messages:      messages,
-		Stream:        true,
-		StreamOptions: &openAIStreamOpts{IncludeUsage: true},
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.ThinkingEnable != nil && !*callOpts.ThinkingEnable {
-		none := "none"
-		reqBody.ReasoningEffort = &none
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, true, ollamaRequestProfile())
 
 	sseCh, err := httpx.DoSSERequest(
 		ctx,

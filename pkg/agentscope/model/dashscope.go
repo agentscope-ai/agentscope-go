@@ -58,6 +58,14 @@ func NewDashScopeChatModel(cfg DashScopeConfig) (*DashScopeChatModel, error) { /
 	}, nil
 }
 
+// dashScopeRequestProfile is the DashScope OpenAI-compatible wire shape.
+func dashScopeRequestProfile() openAIChatRequestProfile {
+	return openAIChatRequestProfile{
+		thinking: openAIThinkingEnable,
+		audio:    true,
+	}
+}
+
 // Chat implements ChatModel using the OpenAI-compatible chat/completions path.
 func (m *DashScopeChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...CallOption) (*ChatResponse, error) {
 	if len(msgs) == 0 {
@@ -74,37 +82,7 @@ func (m *DashScopeChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts
 		return nil, fmt.Errorf("dashscope: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:    m.model,
-		Messages: messages,
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
-	if callOpts.ThinkingEnable != nil {
-		reqBody.EnableThinking = callOpts.ThinkingEnable
-	}
-	if callOpts.Voice != nil {
-		reqBody.Audio = &openAIAudioConfig{Voice: *callOpts.Voice, Format: "pcm16"}
-		reqBody.Modalities = []string{"text", "audio"}
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, false, dashScopeRequestProfile())
 
 	var parsed openAIChatResponse
 	if err := httpx.DoJSONRequest(
@@ -141,39 +119,7 @@ func (m *DashScopeChatModel) ChatStream(ctx context.Context, msgs []*message.Msg
 		return nil, fmt.Errorf("dashscope: %w", err)
 	}
 
-	reqBody := openAIChatRequest{
-		Model:         m.model,
-		Messages:      messages,
-		Stream:        true,
-		StreamOptions: &openAIStreamOpts{IncludeUsage: true},
-	}
-	if callOpts.Temperature != nil {
-		t := float32(*callOpts.Temperature)
-		reqBody.Temperature = &t
-	}
-	if callOpts.MaxTokens != nil {
-		reqBody.MaxTokens = callOpts.MaxTokens
-	}
-	if callOpts.TopP != nil {
-		p := float32(*callOpts.TopP)
-		reqBody.TopP = &p
-	}
-	if callOpts.Seed != nil {
-		reqBody.Seed = callOpts.Seed
-	}
-	if len(callOpts.Tools) > 0 {
-		reqBody.Tools = callOpts.Tools
-	}
-	if callOpts.ToolChoice != nil {
-		reqBody.ToolChoice = formatToolChoice(callOpts.ToolChoice)
-	}
-	if callOpts.ThinkingEnable != nil {
-		reqBody.EnableThinking = callOpts.ThinkingEnable
-	}
-	if callOpts.Voice != nil {
-		reqBody.Audio = &openAIAudioConfig{Voice: *callOpts.Voice, Format: "pcm16"}
-		reqBody.Modalities = []string{"text", "audio"}
-	}
+	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, true, dashScopeRequestProfile())
 
 	sseCh, err := httpx.DoSSERequest(
 		ctx,
