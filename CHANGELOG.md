@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — OpenAI-compatible refusal text
+
+- Chat Completions responses preserve non-empty refusal text in buffered and
+  streamed output and mark it in `ChatResponse.Metadata`, while keeping the
+  provider's finish reason.
+
 ### Added — classifier model selection
 
 - `bailian.Client.WithModel` and `openai.Client.WithModel` select a model for ordinary classification while
