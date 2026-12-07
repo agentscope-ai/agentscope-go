@@ -67,6 +67,11 @@ Trailing slashes are removed. Userinfo, queries and fragments are rejected.
 Use HTTPS for remote services; HTTP is available for local fixtures. Selecting
 an endpoint is a host trust decision, not a library-enforced allowlist.
 
+To select a different Decisions model for one ordinary call, use
+`client.WithModel(model).Classify(ctx, req)`. The original client keeps its
+configured model. An explicit empty, whitespace-only or invalid UTF-8 model
+returns `classifier.ErrInvalidRequest` without sending a request.
+
 `New` snapshots credential values and copies a supplied `HTTPClient`, sharing
 its transport. Client timeout must be zero: the caller's context owns the overall
 deadline. Redirects and cookie jars are disabled on the copy. A custom transport
@@ -117,7 +122,7 @@ All failures clear `Answers` and retain the attempt and known usage.
 - Validation, request limits, pre-dispatch cancellation and guard failures record
   zero attempts. Entry to `http.Client.Do` records one physical attempt, including
   connection failures that do not establish server receipt. There are no internal
-  retries or redirects. `RequestedModel` is configured; actual model identity
+  retries or redirects. `RequestedModel` is the model sent; actual model identity
   comes only from the response.
 - Usage is held only on the attempt. Nil counts mean unknown; a pointer to zero
   means a reported zero. Valid counts survive refusal, malformed answers, HTTP
@@ -140,6 +145,8 @@ For the optional [managed router](managed-routing.md), `Target` binds the actual
 endpoint/model. `ClassifyWithDispatch` narrows byte caps and invokes the host's
 guard once after local preparation, immediately before dispatch. A guard error
 preserves its identity and prevents the attempt; ordinary calls use no guard.
+A model view keeps the configured `Target`. On a managed call, a differing
+override is rejected before the guard or HTTP dispatch, even with a nil guard.
 
 ## Verification
 
