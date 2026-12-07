@@ -102,7 +102,16 @@ func TestTeamParticipantRoutingAndOwnedSubmissions(t *testing.T) {
 
 func TestTeamOrdinaryLeaderExternalInputValidation(t *testing.T) {
 	ext := &teamExternalFixture{tool.BaseTool{ToolName: "host"}}
+	inspectReady := make(chan struct{})
+	releaseInspect := make(chan struct{})
+	var readyOnce, releaseOnce sync.Once
 	p, _ := NewTeamPipeline(teamLeader([]message.ToolCallBlock{teamCall("host-call", "host", `{}`)}, func(results []message.ToolResultBlock) error {
+		readyOnce.Do(func() { close(inspectReady) })
+		select {
+		case <-releaseInspect:
+		case <-time.After(10 * time.Second):
+			return errors.New("timed out waiting for external result validation")
+		}
 		if len(results) != 1 || results[0].Metadata["value"].(map[string]any)["n"] != 3 {
 			return fmt.Errorf("submission copy changed: %v", results)
 		}
@@ -114,6 +123,11 @@ func TestTeamOrdinaryLeaderExternalInputValidation(t *testing.T) {
 	_, err := teamDrain(t, p, func(r *TeamRun, ev event.Event) {
 		e, ok := ev.(event.RequireExternalExecutionEvent)
 		if !ok {
+			return
+		}
+		defer releaseOnce.Do(func() { close(releaseInspect) })
+		if saved != nil {
+			t.Error("received more than one external execution request")
 			return
 		}
 		saved = r
@@ -143,17 +157,57 @@ func TestTeamOrdinaryLeaderExternalInputValidation(t *testing.T) {
 		}
 		if err := r.SubmitExternalResult(e.GetEventID(), &base); err != nil {
 			t.Error(err)
+			return
 		}
 		base.ExecutionResults[0].Metadata["value"].(map[string]any)["n"] = 9
-		if !errors.Is(r.SubmitExternalResult(e.GetEventID(), &base), ErrTeamInput) {
-			t.Error("duplicate external result accepted")
+		select {
+		case <-inspectReady:
+		case <-r.ctx.Done():
+			t.Errorf("leader did not receive external result: %v", r.ctx.Err())
+			return
+		}
+		if err := r.SubmitExternalResult(e.GetEventID(), &base); !errors.Is(err, ErrTeamInput) {
+			t.Errorf("duplicate external result: got %v, want %v", err, ErrTeamInput)
 		}
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if saved == nil {
+		t.Fatal("no external execution request")
+	}
 	if !errors.Is(saved.SubmitExternalResult("", &event.ExternalExecutionResultEvent{}), ErrTeamClosed) {
 		t.Fatal("closed run accepted input")
+	}
+}
+
+func TestTeamExternalResultRejectsDuplicateWhilePending(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newTeamRun(ctx, cancel, nil)
+	// A second buffer slot makes an accidental duplicate enqueue observable
+	// instead of leaving the test blocked behind the first response.
+	pending := &teamPending{
+		request:  "request",
+		reply:    "reply",
+		calls:    map[string]string{"call": "host"},
+		response: make(chan teamResponse, 2),
+	}
+	r.pending = pending
+	result := &event.ExternalExecutionResultEvent{
+		ReplyID: "reply",
+		ExecutionResults: []message.ToolResultBlock{{
+			ID: "call", Name: "host", State: message.ToolResultSuccess,
+		}},
+	}
+	if err := r.SubmitExternalResult("request", result); err != nil {
+		t.Fatalf("first submission: %v", err)
+	}
+	if err := r.SubmitExternalResult("request", result); !errors.Is(err, ErrTeamInput) {
+		t.Errorf("duplicate submission: got %v, want %v", err, ErrTeamInput)
+	}
+	if got := len(pending.response); got != 1 {
+		t.Errorf("queued responses: got %d, want 1", got)
 	}
 }
 
