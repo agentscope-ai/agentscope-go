@@ -61,6 +61,16 @@ Responses API and native Ollama use
 separate implementations. These checks use local HTTP fixtures, not live
 provider calls. See the [OpenAI finish-reason reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 
+When a Chat Completions response contains non-empty `message.refusal` or a
+streaming `delta.refusal`, the refusal is retained as assistant text. Within
+each response or chunk, ordinary content precedes refusal text. `ChatResponse`
+sets `Metadata["openai.refusal"]` to `true` on a refusal-bearing delta and on
+the final response if any refusal was seen, including a final stream error.
+The provider's normalized finish reason is unchanged. The marker is specific
+to `ChatResponse`; `ToMsg` does not copy response metadata. The shared parser
+applies this behavior when compatible providers send the same field; missing,
+null, empty and non-string values are ignored.
+
 ### OpenAI Responses API
 
 ```go

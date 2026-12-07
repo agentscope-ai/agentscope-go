@@ -93,6 +93,7 @@ func processOpenAIStreamCfg(ctx context.Context, sseCh <-chan httpx.SSEEvent, ou
 		finishReason    string
 		completed       bool
 		streamErr       error
+		hasRefusal      bool
 	)
 
 	if len(reason) > 0 {
@@ -115,6 +116,7 @@ func processOpenAIStreamCfg(ctx context.Context, sseCh <-chan httpx.SSEEvent, ou
 				IsLast:     true,
 				ID:         responseID,
 				Usage:      usage,
+				Metadata:   openAIRefusalMetadata(hasRefusal),
 				ModelName:  modelName,
 				StopReason: normalizeStopReason(finishReason),
 				Error:      evt.Err,
@@ -172,6 +174,10 @@ func processOpenAIStreamCfg(ctx context.Context, sseCh <-chan httpx.SSEEvent, ou
 		if delta.Content != "" {
 			accText.WriteString(delta.Content)
 		}
+		if delta.Refusal != "" {
+			accText.WriteString(string(delta.Refusal))
+			hasRefusal = true
+		}
 
 		// Accumulate reasoning/thinking content
 		if thinking != "" {
@@ -201,44 +207,49 @@ func processOpenAIStreamCfg(ctx context.Context, sseCh <-chan httpx.SSEEvent, ou
 
 		// Accumulate audio and fold transcript into text
 		if delta.Audio != nil {
+			audioValid := true
 			if delta.Audio.Data != "" {
 				pcm, decErr := base64.StdEncoding.DecodeString(delta.Audio.Data)
 				if decErr != nil {
-					continue
-				}
-				accAudioData = append(accAudioData, pcm...)
-				if audioBlockID == "" {
-					audioBlockID = agentscope.GenerateID()
-				}
-				var payload []byte
-				if !audioHeaderSent {
-					payload = append(buildStreamingWAVHeader(24000, 1, 16), pcm...)
-					audioHeaderSent = true
+					if delta.Refusal == "" {
+						continue
+					}
+					audioValid = false
 				} else {
-					payload = pcm
-				}
-				audioBlock := message.DataBlock{
-					Type: "data",
-					ID:   audioBlockID,
-					Source: message.Base64Source{
-						Type:      "base64",
-						MediaType: "audio/wav",
-						Data:      base64.StdEncoding.EncodeToString(payload),
-					},
-				}
-				resp := ChatResponse{
-					Content:   []message.ContentBlock{audioBlock},
-					IsLast:    false,
-					ID:        responseID,
-					ModelName: modelName,
-				}
-				select {
-				case outCh <- resp:
-				case <-ctx.Done():
-					return
+					accAudioData = append(accAudioData, pcm...)
+					if audioBlockID == "" {
+						audioBlockID = agentscope.GenerateID()
+					}
+					var payload []byte
+					if !audioHeaderSent {
+						payload = append(buildStreamingWAVHeader(24000, 1, 16), pcm...)
+						audioHeaderSent = true
+					} else {
+						payload = pcm
+					}
+					audioBlock := message.DataBlock{
+						Type: "data",
+						ID:   audioBlockID,
+						Source: message.Base64Source{
+							Type:      "base64",
+							MediaType: "audio/wav",
+							Data:      base64.StdEncoding.EncodeToString(payload),
+						},
+					}
+					resp := ChatResponse{
+						Content:   []message.ContentBlock{audioBlock},
+						IsLast:    false,
+						ID:        responseID,
+						ModelName: modelName,
+					}
+					select {
+					case outCh <- resp:
+					case <-ctx.Done():
+						return
+					}
 				}
 			}
-			if delta.Audio.Transcript != "" {
+			if audioValid && delta.Audio.Transcript != "" {
 				accText.WriteString(delta.Audio.Transcript)
 			}
 		}
@@ -258,6 +269,12 @@ func processOpenAIStreamCfg(ctx context.Context, sseCh <-chan httpx.SSEEvent, ou
 				Text: delta.Content,
 			})
 		}
+		if delta.Refusal != "" {
+			deltaContent = append(deltaContent, message.TextBlock{
+				Type: "text",
+				Text: string(delta.Refusal),
+			})
+		}
 
 		if len(deltaContent) > 0 || len(delta.ToolCalls) > 0 {
 			resp := ChatResponse{
@@ -265,6 +282,7 @@ func processOpenAIStreamCfg(ctx context.Context, sseCh <-chan httpx.SSEEvent, ou
 				IsLast:    false,
 				ID:        responseID,
 				ModelName: modelName,
+				Metadata:  openAIRefusalMetadata(delta.Refusal != ""),
 			}
 			select {
 			case outCh <- resp:
@@ -283,6 +301,7 @@ func processOpenAIStreamCfg(ctx context.Context, sseCh <-chan httpx.SSEEvent, ou
 		ID:         responseID,
 		CreatedAt:  time.Now().Format(message.TimestampFormat),
 		Usage:      usage,
+		Metadata:   openAIRefusalMetadata(hasRefusal),
 		ModelName:  modelName,
 		StopReason: normalizeStopReason(finishReason),
 		Error:      streamErr,
@@ -302,29 +321,27 @@ type openAIChatMessage struct {
 	ToolCalls        []openAIToolCall    `json:"tool_calls,omitempty"`
 	ToolCallID       string              `json:"tool_call_id,omitempty"`
 	ReasoningContent string              `json:"reasoning_content,omitempty"`
-	Reasoning        openAIReasoningText `json:"reasoning,omitempty"`
+	Reasoning        openAIOptionalText  `json:"reasoning,omitempty"`
+	Refusal          openAIOptionalText  `json:"refusal,omitempty"`
 	Audio            *openAIMessageAudio `json:"audio,omitempty"`
 }
 
-// openAIReasoningText is the string "reasoning" field that Ollama and some
-// other OpenAI-compatible servers use instead of reasoning_content. A
-// non-string value under this key decodes as empty instead of failing the
-// whole response.
-type openAIReasoningText string
+// openAIOptionalText ignores non-string values used by compatible providers.
+type openAIOptionalText string
 
-func (r *openAIReasoningText) UnmarshalJSON(data []byte) error {
+func (r *openAIOptionalText) UnmarshalJSON(data []byte) error {
 	var s string
 	if err := json.Unmarshal(data, &s); err != nil {
 		*r = ""
 		return nil
 	}
-	*r = openAIReasoningText(s)
+	*r = openAIOptionalText(s)
 	return nil
 }
 
 // reasoningText selects a message's or delta's thinking text, preferring
 // reasoning_content.
-func reasoningText(reasoningContent string, reasoning openAIReasoningText) string {
+func reasoningText(reasoningContent string, reasoning openAIOptionalText) string {
 	if reasoningContent != "" {
 		return reasoningContent
 	}
@@ -540,7 +557,8 @@ type openAIChunkDelta struct {
 	Role             string                 `json:"role,omitempty"`
 	Content          string                 `json:"content,omitempty"`
 	ReasoningContent string                 `json:"reasoning_content,omitempty"`
-	Reasoning        openAIReasoningText    `json:"reasoning,omitempty"`
+	Reasoning        openAIOptionalText     `json:"reasoning,omitempty"`
+	Refusal          openAIOptionalText     `json:"refusal,omitempty"`
 	ToolCalls        []openAIStreamToolCall `json:"tool_calls,omitempty"`
 	Audio            *openAIAudioDelta      `json:"audio,omitempty"`
 }
@@ -612,7 +630,6 @@ func parseOpenAIResponseCfg(parsed *openAIChatResponse, msgs []*message.Msg, inc
 			})
 		}
 	}
-
 	// Extract tool calls
 	for _, tc := range choice.Message.ToolCalls {
 		content = append(content, message.ToolCallBlock{
@@ -657,6 +674,13 @@ func parseOpenAIResponseCfg(parsed *openAIChatResponse, msgs []*message.Msg, inc
 			}
 		}
 	}
+	if choice.Message.Refusal != "" {
+		content = append(content, message.TextBlock{
+			Type: "text",
+			ID:   fmt.Sprintf("refusal_%s", parsed.ID),
+			Text: string(choice.Message.Refusal),
+		})
+	}
 
 	var usage *ChatUsage
 	if parsed.Usage != nil {
@@ -679,7 +703,15 @@ func parseOpenAIResponseCfg(parsed *openAIChatResponse, msgs []*message.Msg, inc
 		ID:         parsed.ID,
 		CreatedAt:  time.Now().Format(message.TimestampFormat),
 		Usage:      usage,
+		Metadata:   openAIRefusalMetadata(choice.Message.Refusal != ""),
 		ModelName:  parsed.Model,
 		StopReason: normalizeStopReason(choice.FinishReason),
 	}, nil
+}
+
+func openAIRefusalMetadata(refused bool) map[string]any {
+	if refused {
+		return map[string]any{"openai.refusal": true}
+	}
+	return nil
 }
