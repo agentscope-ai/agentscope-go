@@ -610,15 +610,14 @@ Uses the Gemini generateContent API with audio response modality:
 
 ```go
 ttsModel, _ := tts.NewGeminiTTSModel(tts.GeminiTTSConfig{
-    APIKey:       os.Getenv("GEMINI_API_KEY"),
-    Model:        "gemini-2.5-flash-preview-tts",
-    Voice:        "Kore",
-    SpeakingRate: 1.0,
+    APIKey: os.Getenv("GEMINI_API_KEY"),
+    Model:  "gemini-3.8-flash-tts",
+    Voice:  "Kore",
 })
 audio, _ := ttsModel.Synthesize(ctx, "Hello from Gemini TTS")
 ```
 
-Models: `gemini-2.5-flash-preview-tts`
+Models: `gemini-3.8-flash-tts`
 
 ## Common Call Options
 

@@ -1,6 +1,6 @@
 name: gemini-2.5-flash-preview-tts
 label: Gemini 2.5 Flash TTS
-status: preview
+status: deprecated
 voices:
   - Kore
   - Charon

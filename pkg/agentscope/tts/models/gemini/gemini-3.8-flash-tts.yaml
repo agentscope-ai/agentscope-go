@@ -1,0 +1,9 @@
+name: gemini-3.8-flash-tts
+label: Gemini 3.8 Flash TTS
+status: active
+voices:
+  - Kore
+  - Charon
+  - Fenrir
+  - Aoede
+  - Puck
