@@ -619,6 +619,9 @@ audio, _ := ttsModel.Synthesize(ctx, "Hello from Gemini TTS")
 
 Models: `gemini-3.8-flash-tts`
 
+`GeminiTTSConfig.SpeakingRate` is ignored: the Gemini `voice_config` does not
+accept a `speaking_rate` field, so setting it has no effect.
+
 ## Common Call Options
 
 All providers accept the common `CallOption` type; supported options and mappings

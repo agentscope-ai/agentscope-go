@@ -32,9 +32,6 @@ func TestNewGeminiTTSModel_Defaults(t *testing.T) {
 	if m.voice != "Kore" {
 		t.Errorf("expected default voice 'Kore', got %q", m.voice)
 	}
-	if m.speakingRate != 1.0 {
-		t.Errorf("expected default speakingRate 1.0, got %f", m.speakingRate)
-	}
 }
 
 func TestNewGeminiTTSModel_CustomValues(t *testing.T) {
@@ -52,9 +49,6 @@ func TestNewGeminiTTSModel_CustomValues(t *testing.T) {
 	}
 	if m.voice != "Zephyr" {
 		t.Errorf("expected voice 'Zephyr', got %q", m.voice)
-	}
-	if m.speakingRate != 1.5 {
-		t.Errorf("expected speakingRate 1.5, got %f", m.speakingRate)
 	}
 }
 

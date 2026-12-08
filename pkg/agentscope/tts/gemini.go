@@ -16,11 +16,10 @@ import (
 // GeminiTTSModel calls the Google Gemini generateContent API with audio
 // response modality for text-to-speech synthesis.
 type GeminiTTSModel struct {
-	apiKey       string
-	model        string
-	voice        string
-	speakingRate float64
-	httpClient   *http.Client
+	apiKey     string
+	model      string
+	voice      string
+	httpClient *http.Client
 }
 
 // GeminiTTSConfig configures GeminiTTSModel.
@@ -50,20 +49,15 @@ func NewGeminiTTSModel(cfg GeminiTTSConfig) (*GeminiTTSModel, error) { //nolint:
 	if voice == "" {
 		voice = "Kore"
 	}
-	rate := cfg.SpeakingRate
-	if rate == 0 {
-		rate = 1.0
-	}
 	hc := cfg.HTTPClient
 	if hc == nil {
 		hc = &http.Client{Timeout: 120 * time.Second}
 	}
 	return &GeminiTTSModel{
-		apiKey:       apiKey,
-		model:        model,
-		voice:        voice,
-		speakingRate: rate,
-		httpClient:   hc,
+		apiKey:     apiKey,
+		model:      model,
+		voice:      voice,
+		httpClient: hc,
 	}, nil
 }
 
