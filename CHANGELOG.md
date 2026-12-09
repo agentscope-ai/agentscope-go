@@ -11,6 +11,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Gemini schema sanitizer inlines local $ref
+
+- `SanitizeSchemaForGemini` now resolves local `#/...` `$ref` pointers (into
+  `$defs`/`definitions`) before stripping unsupported keywords, so referenced
+  subschemas are preserved instead of dropped. Cyclic references terminate via
+  a path-scoped visited set (the cyclic `$ref` is left for stripping) and
+  deep-copied merges; unresolvable pointers are still stripped.
+
 ### Fixed — OpenAI-compatible refusal text
 
 - Chat Completions responses preserve non-empty refusal text in buffered and
