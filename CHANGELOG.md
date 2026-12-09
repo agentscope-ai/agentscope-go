@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — read-only command classification inspects write/execute flags
+
+- `tool.IsReadOnlyCommand` no longer classifies `rg --pre …` (runs a
+  preprocessor) or `tree -o …` / `--output=…` (writes a file) as read-only, so
+  they are not auto-allowed. Plain `rg` / `tree` usage is unaffected.
+
 ### Fixed — OpenAI-compatible refusal text
 
 - Chat Completions responses preserve non-empty refusal text in buffered and
