@@ -110,6 +110,11 @@ func (l *Loop) run(ctx context.Context, input string, ch chan<- event.Event) {
 		return
 	}
 
+	if l.cfg.MaxIters <= 0 {
+		l.emitError(ctx, ch, "", fmt.Errorf("loop: MaxIters must be positive, got %d", l.cfg.MaxIters))
+		return
+	}
+
 	replyID := agentscope.GenerateID()
 	sessionID := ""
 
