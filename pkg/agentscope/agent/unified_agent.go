@@ -2406,7 +2406,7 @@ func filterAudioBlocks(content []message.ContentBlock) []message.ContentBlock {
 	filtered := make([]message.ContentBlock, 0, len(content))
 	for _, b := range content {
 		if db, ok := b.(message.DataBlock); ok {
-			mt := db.GetMediaType()
+			mt := message.NormalizeMediaType(db.GetMediaType())
 			if strings.HasPrefix(mt, "audio/") {
 				continue
 			}

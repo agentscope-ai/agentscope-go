@@ -120,6 +120,17 @@ func (b DataBlock) GetMediaType() string {
 	return ""
 }
 
+// NormalizeMediaType lowercases a media type and strips any ";" parameters so
+// that matching (SupportsMediaType, image/* and audio/* prefix checks) is case-
+// and parameter-insensitive. It is applied at matching sites only; wire output
+// and event round-trips keep the source's raw MediaType.
+func NormalizeMediaType(mt string) string {
+	if i := strings.IndexByte(mt, ';'); i >= 0 {
+		mt = mt[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(mt))
+}
+
 // ToolCallBlock represents a model's request to call a tool.
 type ToolCallBlock struct {
 	Type           string         `json:"type"`
