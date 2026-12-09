@@ -79,7 +79,11 @@ func checkWindowsReadOnly(cmd string, shellType platform.ShellType) bool {
 	if len(parts) == 0 {
 		return false
 	}
-	return cmdReadOnlyCommands[strings.ToLower(parts[0])]
+	name := strings.ToLower(parts[0])
+	if !cmdReadOnlyCommands[name] {
+		return false
+	}
+	return !readOnlyFlagViolatesLiterals(name, parts[1:])
 }
 
 func isPowerShellReadOnly(cmd string) bool {
@@ -230,11 +234,20 @@ func IsReadOnlyCommand(cmd string) bool {
 // flag that writes a file or runs an arbitrary subprocess, which would make the
 // "read-only" classification (and its auto-allow) unsafe.
 func readOnlyFlagViolates(name string, args []*syntax.Word) bool {
+	lits := make([]string, 0, len(args))
 	for _, arg := range args {
 		w := extractWordLiteral(arg)
-		if w == "" {
-			continue
+		if w != "" {
+			lits = append(lits, w)
 		}
+	}
+	return readOnlyFlagViolatesLiterals(name, lits)
+}
+
+// readOnlyFlagViolatesLiterals is the shared flag check for the bash AST path
+// and the Windows cmd path.
+func readOnlyFlagViolatesLiterals(name string, args []string) bool {
+	for _, w := range args {
 		switch name {
 		case "rg":
 			// --pre runs a preprocessor command per file.

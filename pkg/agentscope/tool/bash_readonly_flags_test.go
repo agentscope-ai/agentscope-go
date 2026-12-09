@@ -1,10 +1,16 @@
 package tool
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 // Name-only read-only commands must not be auto-allowed when a flag writes a
 // file or runs a subprocess (board #239 item 1, upstream Python #3765).
 func TestIsReadOnlyCommandRejectsWriteExecuteFlags(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash classification semantics; windows covered by TestWindowsReadOnlyTreeFlags")
+	}
 	notReadOnly := []string{
 		"rg --pre evil pattern",
 		"rg --pre=evil pattern",
