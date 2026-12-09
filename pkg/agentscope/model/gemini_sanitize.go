@@ -1,6 +1,9 @@
 package model
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // SanitizeSchemaForGemini prepares a copy of a JSON schema for Gemini's
 // function declaration parameters. It removes unsupported keywords and
@@ -13,6 +16,7 @@ func SanitizeSchemaForGemini(raw json.RawMessage) json.RawMessage {
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		return raw
 	}
+	resolveGeminiSchemaRefs(schema, schema, 0, map[string]bool{})
 	sanitizeGeminiSchemaMap(schema)
 	out, err := json.Marshal(schema)
 	if err != nil {
@@ -34,7 +38,7 @@ func sanitizeGeminiSchemaMap(s map[string]any) {
 	for _, key := range []string{
 		"$ref", "$schema", "additionalProperties", "discriminator",
 		"exclusiveMinimum", "exclusiveMaximum", "multipleOf", "uniqueItems",
-		"examples", "deprecated", "patternProperties",
+		"examples", "deprecated", "patternProperties", "$defs", "definitions",
 	} {
 		delete(s, key)
 	}
@@ -220,4 +224,89 @@ func isNullSchemaNode(m map[string]any) bool {
 		return len(v) == 1 && v[0] == "null"
 	}
 	return false
+}
+
+// geminiMaxRefDepth bounds local-$ref inlining so cyclic references terminate.
+const geminiMaxRefDepth = 32
+
+// resolveGeminiSchemaRefs inlines local "#/..." $ref pointers (e.g. into
+// $defs/definitions) before sanitizing, so referenced subschemas survive
+// Gemini's unsupported-keyword stripping (upstream Python #3898, board #239
+// item 6). Merged subtrees are deep-copied and a path-scoped visited set skips
+// re-entering a pointer already being resolved, so recursive/cyclic schemas
+// never build a cyclic map graph; the leftover $ref is stripped by the
+// sanitizer. Unresolvable pointers are likewise left to strip.
+func resolveGeminiSchemaRefs(root, node map[string]any, depth int, visiting map[string]bool) {
+	if depth > geminiMaxRefDepth {
+		return
+	}
+	if ref, ok := node["$ref"].(string); ok && !visiting[ref] {
+		if target := lookupGeminiSchemaPointer(root, ref); target != nil {
+			visiting[ref] = true
+			delete(node, "$ref")
+			for k, v := range target {
+				if _, exists := node[k]; !exists {
+					node[k] = copyGeminiSchemaValue(v)
+				}
+			}
+			resolveGeminiSchemaRefs(root, node, depth+1, visiting)
+			delete(visiting, ref)
+			return
+		}
+	}
+	for _, v := range node {
+		switch child := v.(type) {
+		case map[string]any:
+			resolveGeminiSchemaRefs(root, child, depth+1, visiting)
+		case []any:
+			for _, item := range child {
+				if m, ok := item.(map[string]any); ok {
+					resolveGeminiSchemaRefs(root, m, depth+1, visiting)
+				}
+			}
+		}
+	}
+}
+
+// copyGeminiSchemaValue deep-copies maps/slices so inlining never aliases the
+// shared $defs subtrees into the referencing node.
+func copyGeminiSchemaValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = copyGeminiSchemaValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = copyGeminiSchemaValue(val)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// lookupGeminiSchemaPointer resolves a local JSON pointer against root.
+func lookupGeminiSchemaPointer(root map[string]any, ref string) map[string]any {
+	if !strings.HasPrefix(ref, "#/") {
+		return nil
+	}
+	cur := any(root)
+	for _, part := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
+		part = strings.ReplaceAll(part, "~1", "/")
+		part = strings.ReplaceAll(part, "~0", "~")
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur, ok = m[part]
+		if !ok {
+			return nil
+		}
+	}
+	m, _ := cur.(map[string]any)
+	return m
 }
