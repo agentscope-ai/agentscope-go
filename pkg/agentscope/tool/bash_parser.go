@@ -79,7 +79,11 @@ func checkWindowsReadOnly(cmd string, shellType platform.ShellType) bool {
 	if len(parts) == 0 {
 		return false
 	}
-	return cmdReadOnlyCommands[strings.ToLower(parts[0])]
+	name := strings.ToLower(parts[0])
+	if !cmdReadOnlyCommands[name] {
+		return false
+	}
+	return !readOnlyFlagViolatesLiterals(name, parts[1:])
 }
 
 func isPowerShellReadOnly(cmd string) bool {
@@ -213,10 +217,57 @@ func IsReadOnlyCommand(cmd string) bool {
 			}
 		}
 
+		// Name-only read-only commands can still write files or execute
+		// arbitrary commands via flags (upstream Python #3765, #239 item 1).
+		if readOnlyFlagViolates(name, callExpr.Args[1:]) {
+			allReadOnly = false
+			return false
+		}
+
 		return true
 	})
 
 	return hasCommands && allReadOnly
+}
+
+// readOnlyFlagViolates reports whether a name-only read-only command carries a
+// flag that writes a file or runs an arbitrary subprocess, which would make the
+// "read-only" classification (and its auto-allow) unsafe.
+func readOnlyFlagViolates(name string, args []*syntax.Word) bool {
+	lits := make([]string, 0, len(args))
+	for _, arg := range args {
+		w := extractWordLiteral(arg)
+		if w != "" {
+			lits = append(lits, w)
+		}
+	}
+	return readOnlyFlagViolatesLiterals(name, lits)
+}
+
+// readOnlyFlagViolatesLiterals is the shared flag check for the bash AST path
+// and the Windows cmd path.
+func readOnlyFlagViolatesLiterals(name string, args []string) bool {
+	for _, w := range args {
+		switch name {
+		case "rg":
+			// --pre runs a preprocessor command per file.
+			if w == "--pre" || strings.HasPrefix(w, "--pre=") {
+				return true
+			}
+		case "tree":
+			// -o / --output writes the listing to a file.
+			if w == "--output" || strings.HasPrefix(w, "--output=") {
+				return true
+			}
+			// Short flags may be bundled (-ao, -do, -Ho); any cluster containing
+			// 'o' writes a file, so reject the whole cluster.
+			if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") &&
+				strings.ContainsRune(w[1:], 'o') {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isWriteRedirOp reports whether a redirection operator writes to its file target.
