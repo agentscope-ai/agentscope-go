@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Redis message history
+
+- `RedisFullStorage` uses atomic updates for the ordered JSON message index
+  when the injected client implements `RedisAtomicUpdater`. Legacy clients
+  retain per-instance locking (#239, item 14).
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
