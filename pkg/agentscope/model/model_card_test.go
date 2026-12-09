@@ -37,6 +37,7 @@ func TestListModelsByProvider(t *testing.T) {
 		{"gemini", 4},
 		{"moonshot", 5},
 		{"xai", 4},
+		{"zhipu", 4},
 	}
 
 	for _, tt := range tests {

@@ -70,7 +70,7 @@ func normalizeStopReason(raw string) string {
 		return StopReasonLength
 	case "tool_calls", "tool_use", "function_call":
 		return StopReasonToolCalls
-	case "content_filter", "safety", "recitation", "blocklist":
+	case "content_filter", "safety", "recitation", "blocklist", "sensitive":
 		return StopReasonContentFilter
 	default:
 		return raw
