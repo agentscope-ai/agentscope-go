@@ -183,8 +183,13 @@ a per-call limit of 1024 is rejected. Integer-overflowing growth is rejected.
 The configured model limit is not mutated, and calls without thinking or with
 thinking disabled retain their existing behavior.
 
-These rules concern the legacy `thinking.type: "enabled"` mode; they do not
-add adaptive thinking or guarantee every model accepts manual thinking.
+These rules concern the manual `thinking.type: "enabled"` mode, used for Claude
+4.6 and earlier and for unrecognized model IDs. Claude 4.7 and later reject that
+mode, so for those model IDs `WithThinking(true, n)` sends
+`thinking: {"type":"adaptive","display":"summarized"}` without `budget_tokens`.
+The budget is not forwarded: a positive `n` is still checked against the 1024
+minimum and still grows a configured/default output limit as described above,
+while a per-call `WithMaxTokens` is sent unchanged.
 See [Anthropic's budget constraints](https://platform.claude.com/docs/en/build-with-claude/extended-thinking#budget-rules-and-tuning).
 The automatic floor and answer headroom are informed by the
 [Python thinking policy](https://github.com/agentscope-ai/agentscope/blob/d74b833943d84ba8e6b8440b0fd4d46bcdc59569/src/agentscope/model/_anthropic/_model.py#L211-L244).

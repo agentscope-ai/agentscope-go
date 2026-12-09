@@ -265,8 +265,10 @@ tool calls or reasoning; structured media keeps its message boundary.
 Anthropic manual-thinking request construction floors automatic budgets at
 1024 and rejects smaller explicit budgets. Configured/default output limits may
 grow to budget plus 1024 when needed; explicit per-call max_tokens never grows.
-Overflowing growth fails before dispatch. This policy does not select adaptive
-thinking or modify MiniMax's separate request policy.
+Overflowing growth fails before dispatch. Claude 4.7 and later model IDs instead
+send adaptive thinking with summarized display and no budget_tokens; a per-call
+max_tokens is then sent unchanged. This policy does not modify MiniMax's
+separate request policy.
 
 Anthropic requests use its public formatter, which expands merged tool history
 into assistant/user segments and groups consecutive tool results without adding

@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Anthropic thinking on Claude 4.7 and later
+
+- `AnthropicChatModel` sends adaptive thinking with summarized display for
+  Claude 4.7+ model IDs, which reject `thinking.type: "enabled"` with
+  `budget_tokens`. Claude 4.6 and earlier keep the manual budget.
+
 ### Fixed — OpenAI-compatible refusal text
 
 - Chat Completions responses preserve non-empty refusal text in buffered and

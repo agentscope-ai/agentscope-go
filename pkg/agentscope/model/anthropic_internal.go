@@ -2,6 +2,8 @@ package model
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
@@ -35,7 +37,7 @@ func (m *AnthropicChatModel) request(msgs []*message.Msg, opts *CallOptions) (*a
 		r.MaxTokens = *opts.MaxTokens
 	}
 	if opts.ThinkingEnable != nil && *opts.ThinkingEnable {
-
+		adaptive := anthropicRequiresAdaptiveThinking(r.Model)
 		budget := max(anthropicMinThinkingBudget, r.MaxTokens/2)
 		if opts.ThinkingBudget != nil {
 			budget = *opts.ThinkingBudget
@@ -43,7 +45,9 @@ func (m *AnthropicChatModel) request(msgs []*message.Msg, opts *CallOptions) (*a
 				return nil, fmt.Errorf("anthropic: thinking budget must be at least %d tokens", anthropicMinThinkingBudget)
 			}
 		}
-		if budget >= r.MaxTokens {
+		// Adaptive requests carry no budget, so a per-call ceiling cannot conflict
+		// with one. An explicit budget still grows the configured limit below.
+		if budget >= r.MaxTokens && (!adaptive || opts.MaxTokens == nil) {
 			if opts.MaxTokens != nil {
 				return nil, fmt.Errorf("anthropic: thinking budget must be less than the per-call max_tokens limit")
 			}
@@ -53,13 +57,35 @@ func (m *AnthropicChatModel) request(msgs []*message.Msg, opts *CallOptions) (*a
 			}
 			r.MaxTokens = budget + anthropicThinkingOutputHeadroom
 		}
-		r.Thinking = &anthropicThinking{Type: "enabled", BudgetTokens: budget}
+		if adaptive {
+			// These models omit thinking text unless a summary is requested.
+			r.Thinking = &anthropicThinking{Type: "adaptive", Display: "summarized"}
+		} else {
+			r.Thinking = &anthropicThinking{Type: "enabled", BudgetTokens: budget}
+		}
 	} else if opts.ThinkingEnable != nil {
 		r.Thinking = &anthropicThinking{Type: "disabled"}
 	}
 	system, _ := r.System.(string)
 	r.System, r.Tools = m.applyPromptCaching(system, r.Tools)
 	return r, nil
+}
+
+// anthropicModelVersion captures the major and optional minor version of IDs such
+// as claude-opus-4-7 or claude-sonnet-5. A date suffix is not a minor version.
+var anthropicModelVersion = regexp.MustCompile(`claude-(?:opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2}))?(?:$|[^0-9])`)
+
+// anthropicRequiresAdaptiveThinking reports whether model is Claude 4.7 or later,
+// which rejects thinking.type "enabled" with budget_tokens. Unrecognized IDs keep
+// the manual mode.
+func anthropicRequiresAdaptiveThinking(model string) bool {
+	v := anthropicModelVersion.FindStringSubmatch(model)
+	if v == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(v[1])
+	minor, _ := strconv.Atoi(v[2])
+	return major > 4 || (major == 4 && minor >= 7)
 }
 
 // parseAnthropicResponse retains the original Anthropic response semantics.
