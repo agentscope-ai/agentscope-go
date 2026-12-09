@@ -39,7 +39,13 @@ func (s Shell) DeriveExecArgs(command string) []string {
 	case ShellBash, ShellZsh, ShellSh:
 		return []string{s.Path, "-c", command}
 	case ShellPowerShell:
-		return []string{s.Path, "-NoProfile", "-Command", command}
+		// PowerShell exits 0 even when the last statement fails (non-terminating
+		// error or a native command's $LASTEXITCODE). Propagate that failure so
+		// callers report an error (upstream Python #4546, #239 item 13). A
+		// newline separator keeps the guard a separate statement even when the
+		// command ends in a comment.
+		return []string{s.Path, "-NoProfile", "-Command",
+			command + "\nif (-not $?) { exit 1 } elseif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"}
 	case ShellCmd:
 		return []string{s.Path, "/c", command}
 	}
