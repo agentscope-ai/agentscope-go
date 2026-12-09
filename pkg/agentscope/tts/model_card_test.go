@@ -75,3 +75,16 @@ func TestGetTTSModelCard_CosyVoice(t *testing.T) {
 		t.Error("expected languages to be populated")
 	}
 }
+
+func TestGetTTSModelCard_Gemini38FlashTTS(t *testing.T) {
+	card, err := GetTTSModelCard("gemini-3.8-flash-tts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Provider != "gemini" {
+		t.Errorf("provider = %q, want gemini", card.Provider)
+	}
+	if card.Status != "active" {
+		t.Errorf("status = %q, want active", card.Status)
+	}
+}

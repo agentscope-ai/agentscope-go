@@ -38,6 +38,7 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ### Fixed
 
+- Gemini TTS now defaults to `gemini-3.8-flash-tts` (replacing deprecated `gemini-2.5-flash-preview-tts`, scheduled for shutdown on 2026-12-18) and omits the unsupported `speaking_rate` field from `voice_config` in `generateContent` requests.
 - Bash output truncated by a custom backend's configured tool output limit
   now starts with a notice giving the original combined stdout/stderr byte count.
 - Improve Gemini tool schema compatibility for unsupported validation keywords,

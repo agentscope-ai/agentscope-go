@@ -16,11 +16,10 @@ import (
 // GeminiTTSModel calls the Google Gemini generateContent API with audio
 // response modality for text-to-speech synthesis.
 type GeminiTTSModel struct {
-	apiKey       string
-	model        string
-	voice        string
-	speakingRate float64
-	httpClient   *http.Client
+	apiKey     string
+	model      string
+	voice      string
+	httpClient *http.Client
 }
 
 // GeminiTTSConfig configures GeminiTTSModel.
@@ -29,6 +28,9 @@ type GeminiTTSConfig struct {
 	SecretAPIKey model.SecretStr // Preferred over APIKey. Use model.NewSecretStr(key).
 	Model        string
 	Voice        string
+	// SpeakingRate is retained for backward compatibility; the Gemini
+	// generateContent voice_config API does not accept a speaking_rate field,
+	// so it is not sent in the request payload.
 	SpeakingRate float64
 	HTTPClient   *http.Client
 }
@@ -41,26 +43,21 @@ func NewGeminiTTSModel(cfg GeminiTTSConfig) (*GeminiTTSModel, error) { //nolint:
 	}
 	model := cfg.Model
 	if model == "" {
-		model = "gemini-2.5-flash-preview-tts"
+		model = "gemini-3.8-flash-tts"
 	}
 	voice := cfg.Voice
 	if voice == "" {
 		voice = "Kore"
-	}
-	rate := cfg.SpeakingRate
-	if rate == 0 {
-		rate = 1.0
 	}
 	hc := cfg.HTTPClient
 	if hc == nil {
 		hc = &http.Client{Timeout: 120 * time.Second}
 	}
 	return &GeminiTTSModel{
-		apiKey:       apiKey,
-		model:        model,
-		voice:        voice,
-		speakingRate: rate,
-		httpClient:   hc,
+		apiKey:     apiKey,
+		model:      model,
+		voice:      voice,
+		httpClient: hc,
 	}, nil
 }
 
@@ -94,7 +91,6 @@ type geminiSpeechCfg struct {
 
 type geminiVoiceConfig struct {
 	PrebuiltVoiceConfig geminiPrebuiltVoice `json:"prebuilt_voice_config"`
-	SpeakingRate        float64             `json:"speaking_rate,omitempty"`
 }
 
 type geminiPrebuiltVoice struct {
@@ -143,7 +139,6 @@ func (m *GeminiTTSModel) Synthesize(ctx context.Context, text string) (*Response
 					PrebuiltVoiceConfig: geminiPrebuiltVoice{
 						VoiceName: m.voice,
 					},
-					SpeakingRate: m.speakingRate,
 				},
 			},
 		},

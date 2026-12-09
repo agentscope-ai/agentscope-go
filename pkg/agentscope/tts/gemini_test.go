@@ -26,14 +26,11 @@ func TestNewGeminiTTSModel_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if m.ModelName() != "gemini-2.5-flash-preview-tts" {
-		t.Errorf("expected default model 'gemini-2.5-flash-preview-tts', got %q", m.ModelName())
+	if m.ModelName() != "gemini-3.8-flash-tts" {
+		t.Errorf("expected default model 'gemini-3.8-flash-tts', got %q", m.ModelName())
 	}
 	if m.voice != "Kore" {
 		t.Errorf("expected default voice 'Kore', got %q", m.voice)
-	}
-	if m.speakingRate != 1.0 {
-		t.Errorf("expected default speakingRate 1.0, got %f", m.speakingRate)
 	}
 }
 
@@ -53,9 +50,6 @@ func TestNewGeminiTTSModel_CustomValues(t *testing.T) {
 	if m.voice != "Zephyr" {
 		t.Errorf("expected voice 'Zephyr', got %q", m.voice)
 	}
-	if m.speakingRate != 1.5 {
-		t.Errorf("expected speakingRate 1.5, got %f", m.speakingRate)
-	}
 }
 
 func TestGeminiTTSModel_Synthesize_MockServer(t *testing.T) {
@@ -72,15 +66,37 @@ func TestGeminiTTSModel_Synthesize_MockServer(t *testing.T) {
 		}
 
 		// Decode and verify request body
-		var reqBody geminiRequest
-		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+		var rawReq map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&rawReq); err != nil {
 			t.Errorf("failed to decode request: %v", err)
 		}
-		if len(reqBody.Contents) == 0 || len(reqBody.Contents[0].Parts) == 0 {
-			t.Error("request missing content parts")
+		if !contains(r.URL.Path, "/v1beta/models/gemini-3.8-flash-tts:generateContent") {
+			t.Errorf("expected default model path for gemini-3.8-flash-tts, got %q", r.URL.Path)
 		}
-		if reqBody.Contents[0].Parts[0].Text != "Hello world" {
-			t.Errorf("expected text 'Hello world', got %q", reqBody.Contents[0].Parts[0].Text)
+		genCfg, _ := rawReq["generationConfig"].(map[string]any)
+		speechCfg, _ := genCfg["speech_config"].(map[string]any)
+		voiceCfg, _ := speechCfg["voice_config"].(map[string]any)
+		if _, hasSpeakingRate := voiceCfg["speaking_rate"]; hasSpeakingRate {
+			t.Errorf("voice_config must not include unsupported field speaking_rate: %v", voiceCfg)
+		}
+		prebuilt, _ := voiceCfg["prebuilt_voice_config"].(map[string]any)
+		if prebuilt["voice_name"] != "Kore" {
+			t.Errorf("expected voice_name 'Kore', got %v", prebuilt["voice_name"])
+		}
+		contents, _ := rawReq["contents"].([]any)
+		if len(contents) == 0 {
+			t.Error("request missing content parts")
+		} else {
+			firstContent, _ := contents[0].(map[string]any)
+			parts, _ := firstContent["parts"].([]any)
+			if len(parts) == 0 {
+				t.Error("request missing content parts")
+			} else {
+				firstPart, _ := parts[0].(map[string]any)
+				if firstPart["text"] != "Hello world" {
+					t.Errorf("expected text 'Hello world', got %q", firstPart["text"])
+				}
+			}
 		}
 
 		resp := geminiResponse{

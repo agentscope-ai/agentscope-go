@@ -178,10 +178,10 @@ pkg/agentscope/
 │   ├── dashscope_realtime.go # CosyVoice realtime TTS
 │   ├── openai.go          # OpenAI Audio Speech API
 │   ├── gemini.go          # Gemini TTS (generateContent with audio modality)
-│   └── models/            # 9 TTS model cards
+│   └── models/            # 10 TTS model cards
 │       ├── dashscope/     # CosyVoice v1/v2/v3, Qwen3-TTS
 │       ├── openai/        # tts-1, tts-1-hd
-│       └── gemini/        # gemini-2.5-flash-preview-tts
+│       └── gemini/        # gemini-3.8-flash-tts, gemini-2.5-flash-preview-tts
 │
 ├── storage/               # State persistence (InMemory, File, SQL, Redis + RedisFullStorage)
 ├── service/               # HTTP Agent Service + SSE + AG-UI protocol
