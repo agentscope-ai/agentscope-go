@@ -187,7 +187,7 @@ func (f *OpenAIResponseFormatter) formatToolResultOutput(blk *message.ToolResult
 	}
 	hasImage := false
 	for _, sub := range list {
-		if db, ok := sub.(message.DataBlock); ok && strings.HasPrefix(db.GetMediaType(), "image/") && SupportsMediaType(f.SupportedInputMediaTypes, db.GetMediaType()) {
+		if db, ok := sub.(message.DataBlock); ok && strings.HasPrefix(message.NormalizeMediaType(db.GetMediaType()), "image/") && SupportsMediaType(f.SupportedInputMediaTypes, db.GetMediaType()) {
 			hasImage = true
 			break
 		}
@@ -201,7 +201,7 @@ func (f *OpenAIResponseFormatter) formatToolResultOutput(blk *message.ToolResult
 		case message.TextBlock:
 			parts = append(parts, map[string]any{"type": "input_text", "text": b.Text})
 		case message.DataBlock:
-			if !strings.HasPrefix(b.GetMediaType(), "image/") || !SupportsMediaType(f.SupportedInputMediaTypes, b.GetMediaType()) {
+			if !strings.HasPrefix(message.NormalizeMediaType(b.GetMediaType()), "image/") || !SupportsMediaType(f.SupportedInputMediaTypes, b.GetMediaType()) {
 				parts = append(parts, map[string]any{"type": "input_text", "text": ConvertToolResultToString([]message.ContentBlock{b})})
 				continue
 			}

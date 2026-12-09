@@ -1185,7 +1185,7 @@ func (a *UnifiedAgent) limitContextImages(maxImages int) {
 		if !ok {
 			return db, false
 		}
-		return db, strings.HasPrefix(db.GetMediaType(), "image/")
+		return db, strings.HasPrefix(message.NormalizeMediaType(db.GetMediaType()), "image/")
 	}
 
 	var images []imageRef

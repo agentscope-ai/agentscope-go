@@ -473,7 +473,7 @@ func convertMessagesToOllamaNative(msgs []*message.Msg) []ollamaNativeMessage {
 				textParts = append(textParts, blk.GetHintText())
 			case message.DataBlock:
 				flushCalls()
-				if src, ok := blk.Source.(message.Base64Source); ok && strings.HasPrefix(blk.GetMediaType(), "image/") {
+				if src, ok := blk.Source.(message.Base64Source); ok && strings.HasPrefix(message.NormalizeMediaType(blk.GetMediaType()), "image/") {
 					images = append(images, src.Data)
 				}
 			case message.ToolCallBlock:

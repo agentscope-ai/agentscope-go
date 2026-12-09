@@ -11,6 +11,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — media-type matching ignores case and parameters
+
+- Media-type matching is now case- and parameter-insensitive:
+  `formatter.SupportsMediaType` and the image/* / audio/* prefix checks
+  normalize candidates via the new `message.NormalizeMediaType`, accepting
+  variants such as `Image/PNG` or `image/png; charset=binary`.
+  `DataBlock.GetMediaType`, wire output and event round-trips keep the raw
+  media type.
+
 ### Fixed — OpenAI-compatible refusal text
 
 - Chat Completions responses preserve non-empty refusal text in buffered and
