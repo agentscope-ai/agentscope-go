@@ -11,6 +11,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — PowerShell reports a failed last statement
+
+- `platform.Shell.DeriveExecArgs` appends an exit-status guard for PowerShell so
+  a non-terminating error or non-zero `$LASTEXITCODE` in the last statement
+  propagates as a non-zero process exit (previously exit 0 / reported success).
+  Bash/zsh/sh/cmd are unchanged.
+
 ### Added — Volcengine input policy errors
 
 - Set `VolcengineConfig.RaiseOnContentPolicy` to receive a typed
