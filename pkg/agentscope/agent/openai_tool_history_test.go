@@ -29,6 +29,21 @@ func TestUnifiedAgentOpenAIToolHistory(t *testing.T) {
 		{"deepseek", func(url string) (model.ChatModel, error) {
 			return model.NewDeepSeekChatModel(model.DeepSeekConfig{APIKey: "test", Model: "test", BaseURL: url})
 		}},
+		{"dashscope", func(url string) (model.ChatModel, error) {
+			return model.NewDashScopeChatModel(model.DashScopeConfig{Model: "test", BaseURL: url, APIKey: "test"})
+		}},
+		{"volcengine", func(url string) (model.ChatModel, error) {
+			return model.NewVolcengineChatModel(&model.VolcengineConfig{Model: "test", BaseURL: url, APIKey: "test"})
+		}},
+		{"moonshot", func(url string) (model.ChatModel, error) {
+			return model.NewMoonshotChatModel(model.MoonshotConfig{Model: "test", BaseURL: url, APIKey: "test"})
+		}},
+		{"xai", func(url string) (model.ChatModel, error) {
+			return model.NewXAIChatModel(model.XAIConfig{Model: "test", BaseURL: url, APIKey: "test"})
+		}},
+		{"ollama", func(url string) (model.ChatModel, error) {
+			return model.NewOllamaChatModel(model.OllamaConfig{Model: "test", BaseURL: url})
+		}},
 	}
 	for _, provider := range providers {
 		for _, stream := range []bool{false, true} {
