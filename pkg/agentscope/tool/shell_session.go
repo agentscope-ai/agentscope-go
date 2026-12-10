@@ -210,8 +210,23 @@ type shellSession struct {
 type runningShellCmd struct {
 	token    string
 	buf      *headTailBuffer
+	decoder  *clixmlDecoder
 	done     chan struct{}
 	exitCode int
+}
+
+// decodeOutput is called while the session mutex is held.
+func (c *runningShellCmd) decodeOutput(text string) {
+	if c.decoder == nil {
+		c.decoder = newCLIXMLDecoder()
+	}
+	c.decoder.feed(text, c.buf.WriteString, c.buf.available)
+}
+
+func (c *runningShellCmd) flushOutput() {
+	if c.decoder != nil {
+		c.decoder.flush(c.buf.WriteString)
+	}
 }
 
 func startShellSession(id string, sh platform.Shell, cwd string) (*shellSession, error) {
@@ -279,6 +294,7 @@ func (s *shellSession) readLoop(stdout io.Reader) {
 	s.mu.Lock()
 	s.deadFlag = true
 	if cur := s.current; cur != nil {
+		cur.flushOutput()
 		cur.buf.WriteString("\n[shell session terminated; its state (cwd/env) was reset]\n")
 		cur.exitCode = -1
 		close(cur.done)
@@ -298,12 +314,13 @@ func (s *shellSession) handleLine(text string) {
 		return
 	}
 	if code, ok := parseShellSentinel(text, cur.token); ok {
+		cur.flushOutput()
 		cur.exitCode = code
 		close(cur.done)
 		s.current = nil
 		return
 	}
-	cur.buf.WriteString(text + "\n")
+	cur.decodeOutput(text + "\n")
 }
 
 // handlePartial streams an incomplete line chunk into the current buffer.
@@ -311,7 +328,7 @@ func (s *shellSession) handlePartial(chunk []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cur := s.current; cur != nil {
-		cur.buf.WriteString(string(chunk))
+		cur.decodeOutput(string(chunk))
 	}
 }
 
@@ -363,15 +380,25 @@ func (s *shellSession) exec(ctx context.Context, command string, yield time.Dura
 func (s *shellSession) writeStdin(ctx context.Context, chars string, yield time.Duration, maxOutput int) (*ShellExecResult, error) {
 	s.mu.Lock()
 	cur := s.current
-	dead := s.deadFlag
-	s.mu.Unlock()
-	if dead {
+	if s.deadFlag {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("tool: shell session %q is dead", s.id)
 	}
 	if cur == nil {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("tool: shell session %q has no running command", s.id)
 	}
-	cur.buf.setMax(maxOutput) // a poll may widen or narrow the view
+	// A narrower view must release any pending envelope in its original order
+	// before changing the buffer budget.
+	if cur.decoder != nil && len(cur.decoder.pending) > cur.buf.availableFor(maxOutput) {
+		inEnvelope := cur.decoder.state != 0 || len(cur.decoder.pending) > 1
+		ordinaryHash := cur.decoder.state == 0 && len(cur.decoder.pending) == 1
+		cur.flushOutput()
+		cur.decoder.passthrough = inEnvelope
+		cur.decoder.unbufferedHash = ordinaryHash
+	}
+	cur.buf.setMax(maxOutput)
+	s.mu.Unlock()
 	if chars != "" {
 		s.writeMu.Lock()
 		_, err := io.WriteString(s.stdin, chars)
@@ -418,6 +445,7 @@ func (s *shellSession) waitCommand(ctx context.Context, cur *runningShellCmd, yi
 func (s *shellSession) finishCommand(cur *runningShellCmd) {
 	s.mu.Lock()
 	if s.current == cur {
+		cur.flushOutput()
 		s.current = nil
 		select {
 		case <-cur.done:
@@ -479,6 +507,28 @@ type headTailBuffer struct {
 
 func newHeadTailBuffer(max int) *headTailBuffer {
 	return &headTailBuffer{max: max}
+}
+
+// available bounds additional incomplete output by the remaining logical
+// head/tail budget. The existing buffer may retain capacity after narrowing.
+func (b *headTailBuffer) availableFor(max int) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	remaining := max - b.head.Len() - len(b.tail)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
+func (b *headTailBuffer) available() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	remaining := b.max - b.head.Len() - len(b.tail)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
 }
 
 func (b *headTailBuffer) setMax(max int) {
