@@ -167,3 +167,90 @@ func TestSanitizeSchemaForGeminiCopyAndPointerBranches(t *testing.T) {
 		t.Fatalf("output still carries $ref: %s", out)
 	}
 }
+
+// Mutually recursive Person/Company definitions (review regression: previously
+// OOMed because lookups read already-expanded definitions).
+func TestSanitizeSchemaForGeminiMutualRecursiveDefsBounded(t *testing.T) {
+	raw := json.RawMessage(`{"type":"object","properties":{"person":{"$ref":"#/$defs/Person"}},
+	 "$defs":{
+	  "Person":{"type":"object","properties":{"name":{"type":"string"},
+	    "friends":{"type":"array","items":{"$ref":"#/$defs/Person"}},
+	    "employer":{"$ref":"#/$defs/Company"}}},
+	  "Company":{"type":"object","properties":{"name":{"type":"string"},
+	    "employees":{"type":"array","items":{"$ref":"#/$defs/Person"}},
+	    "ceo":{"$ref":"#/$defs/Person"},
+	    "parent":{"$ref":"#/$defs/Company"}}}}}`)
+	out := SanitizeSchemaForGemini(raw)
+	if strings.Contains(string(out), "$ref") {
+		t.Fatalf("output still carries $ref: %s", out)
+	}
+	if len(out) > 64*1024 {
+		t.Fatalf("output unexpectedly large: %d bytes", len(out))
+	}
+}
+
+// Output must not depend on map iteration order (review regression).
+func TestSanitizeSchemaForGeminiDeterministic(t *testing.T) {
+	raw := json.RawMessage(`{"type":"object","properties":{"root":{"$ref":"#/$defs/Node"}},
+	 "$defs":{"Node":{"type":"object","properties":{"children":{"type":"array","items":{"$ref":"#/$defs/Node"}}}}}}`)
+	first := string(SanitizeSchemaForGemini(raw))
+	for i := 0; i < 100; i++ {
+		if got := string(SanitizeSchemaForGemini(raw)); got != first {
+			t.Fatalf("run %d differs:\n%s\nvs\n%s", i, got, first)
+		}
+	}
+}
+
+// Nesting below the ref-depth bound keeps the leaf type (review regression:
+// depth previously counted map levels, losing leaves around ten models).
+func TestSanitizeSchemaForGeminiDeepNestingKeepsLeaf(t *testing.T) {
+	defs := map[string]any{}
+	for i := 0; i < 20; i++ {
+		next := map[string]any{"$ref": fmt.Sprintf("#/$defs/M%d", i+1)}
+		if i == 19 {
+			next = map[string]any{"type": "string"}
+		}
+		defs[fmt.Sprintf("M%d", i)] = map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"next": next},
+		}
+	}
+	schema := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"m": map[string]any{"$ref": "#/$defs/M0"}},
+		"$defs":      defs,
+	}
+	raw, _ := json.Marshal(schema)
+	out := SanitizeSchemaForGemini(raw)
+	if !strings.Contains(string(out), `"type":"string"`) {
+		t.Fatalf("leaf type lost under bound:\n%s", out)
+	}
+}
+
+// Densely connected definitions are bounded by the inline budget (review
+// regression: factorial expansion / OOM at n=8).
+func TestSanitizeSchemaForGeminiDenseDefsBounded(t *testing.T) {
+	defs := map[string]any{}
+	for i := 0; i < 8; i++ {
+		props := map[string]any{}
+		for j := 0; j < 8; j++ {
+			if j != i {
+				props[fmt.Sprintf("p%d", j)] = map[string]any{"$ref": fmt.Sprintf("#/$defs/D%d", j)}
+			}
+		}
+		defs[fmt.Sprintf("D%d", i)] = map[string]any{"type": "object", "properties": props}
+	}
+	schema := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"d": map[string]any{"$ref": "#/$defs/D0"}},
+		"$defs":      defs,
+	}
+	raw, _ := json.Marshal(schema)
+	out := SanitizeSchemaForGemini(raw)
+	if strings.Contains(string(out), "$ref") {
+		t.Fatalf("output still carries $ref: %s", out)
+	}
+	if len(out) > 4*1024*1024 {
+		t.Fatalf("output exceeds budget bound: %d bytes", len(out))
+	}
+}
