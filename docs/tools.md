@@ -58,6 +58,23 @@ tool.BashTool(
 )
 ```
 
+## PowerShell output on Windows
+
+On Windows, `Bash` and persistent `Shell` sessions decode recognized complete
+PowerShell CLIXML output into text. Progress records in those recognized
+envelopes are omitted, as in the Python AgentScope decoder. Incomplete,
+malformed, unrecognized, or over-budget envelopes are returned in their
+captured form; normal output around an envelope is retained. Information
+objects with additional metadata also remain intact. If an incomplete envelope
+is rejected before its boundary can be established, the rest of that command
+is passed through without further decoding. A streamed envelope can be delayed
+until it closes or the pending buffer is flushed.
+
+The local shell combines stdout and stderr before decoding. A program that
+intentionally prints an identical valid CLIXML envelope, or whose output is
+interleaved inside one, cannot be distinguished reliably after that merge.
+Scanner-based Bash output retains its existing line-ending normalization.
+
 ## AskUser
 
 `tool.AskUserTool()` lets a model ask structured questions through your
