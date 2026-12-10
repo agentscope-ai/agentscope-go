@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — MCP tool results
+
+- Preserve embedded resource text, blobs and audio in tool results across the
+  stdio, bare HTTP and Streamable HTTP clients.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for

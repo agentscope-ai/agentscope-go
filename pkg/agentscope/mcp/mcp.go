@@ -203,4 +203,9 @@ type mcpContent struct {
 	Text     string `json:"text,omitempty"`
 	Data     string `json:"data,omitempty"`
 	MimeType string `json:"mimeType,omitempty"`
+	Resource *struct {
+		Text     string  `json:"text,omitempty"`
+		Blob     *string `json:"blob,omitempty"`
+		MimeType string  `json:"mimeType,omitempty"`
+	} `json:"resource,omitempty"`
 }

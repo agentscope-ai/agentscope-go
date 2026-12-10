@@ -390,6 +390,13 @@ func convertToolSchemas(tools []mcpTool) []model.ToolSchema {
 	return schemas
 }
 
+func base64Block(data, mediaType string) message.DataBlock {
+	return message.DataBlock{
+		Type:   "data",
+		Source: message.Base64Source{Type: "base64", Data: data, MediaType: mediaType},
+	}
+}
+
 func convertToolResult(result toolCallResult) *tool.ToolResponse {
 	var blocks []message.ContentBlock
 	hasText := false
@@ -397,18 +404,16 @@ func convertToolResult(result toolCallResult) *tool.ToolResponse {
 		if c.Type == "text" {
 			hasText = true
 		}
-		switch c.Type {
-		case "text":
-			blocks = append(blocks, message.TextBlock{Type: "text", Text: c.Text})
-		case "image":
-			blocks = append(blocks, message.DataBlock{
-				Type: "data",
-				Source: message.Base64Source{
-					Type:      "base64",
-					Data:      c.Data,
-					MediaType: c.MimeType,
-				},
-			})
+		switch {
+		case c.Type == "image" || c.Type == "audio":
+			blocks = append(blocks, base64Block(c.Data, c.MimeType))
+		case c.Type == "resource" && c.Resource != nil:
+			r := c.Resource
+			if r.Blob != nil {
+				blocks = append(blocks, base64Block(*r.Blob, r.MimeType))
+			} else {
+				blocks = append(blocks, message.TextBlock{Type: "text", Text: r.Text})
+			}
 		default:
 			blocks = append(blocks, message.TextBlock{Type: "text", Text: c.Text})
 		}
@@ -417,8 +422,7 @@ func convertToolResult(result toolCallResult) *tool.ToolResponse {
 	// Mirror upstream AgentScope: when a result carries structuredContent
 	// without any wire text content, surface it as JSON text instead of
 	// dropping it. The check uses the wire types, not the converted blocks:
-	// unknown types (audio, resources) are textified above, and counting
-	// those would still drop the structured payload.
+	// embedded resource text must not suppress the structured payload.
 	if text := structuredText(result.StructuredContent); text != "" && !hasText {
 		blocks = append(blocks, message.TextBlock{Type: "text", Text: text})
 	}
