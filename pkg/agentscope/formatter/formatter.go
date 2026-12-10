@@ -28,7 +28,9 @@ type MultiAgentFormatter interface {
 func SupportsMediaType(supported []string, mediaType string) bool {
 	mediaType = message.NormalizeMediaType(mediaType)
 	for _, pattern := range supported {
-		if matched, _ := path.Match(pattern, mediaType); matched {
+		// Normalize the pattern too: SupportedInputMediaTypes is publicly
+		// configurable, so an uppercase custom pattern must keep matching.
+		if matched, _ := path.Match(message.NormalizeMediaType(pattern), mediaType); matched {
 			return true
 		}
 	}
