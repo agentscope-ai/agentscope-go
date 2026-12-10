@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — PowerShell CLIXML output
+
+- On Windows, Bash and persistent shell output decode recognized PowerShell
+  CLIXML records into readable text. Incomplete or unrecognized envelopes
+  remain in their captured form.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
