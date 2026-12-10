@@ -9,7 +9,7 @@ import (
 // file or runs a subprocess (board #239 item 1, upstream Python #3765).
 func TestIsReadOnlyCommandRejectsWriteExecuteFlags(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("bash classification semantics; windows covered by TestWindowsReadOnlyTreeFlags")
+		t.Skip("bash classification semantics; the cmd path is tracked separately")
 	}
 	notReadOnly := []string{
 		"rg --pre evil pattern",
@@ -21,6 +21,9 @@ func TestIsReadOnlyCommandRejectsWriteExecuteFlags(t *testing.T) {
 		"tree -do out.txt /tmp",
 		"tree -Ho out.txt /tmp",
 		"cat x | rg --pre evil p",
+		`rg --pre="$PWD/hook" x`,
+		`tree -o"$OUT" .`,
+		`X='--pre=/tmp/hook'; rg $X x`,
 	}
 	for _, cmd := range notReadOnly {
 		if IsReadOnlyCommand(cmd) {
@@ -34,6 +37,7 @@ func TestIsReadOnlyCommandRejectsWriteExecuteFlags(t *testing.T) {
 		"tree -L 2",
 		"tree -a -d",
 		"tree -L2 -f",
+		"rg 'foo'",
 		"cat x | rg pattern",
 		"git status",
 	}
