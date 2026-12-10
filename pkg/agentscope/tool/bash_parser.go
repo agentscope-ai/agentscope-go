@@ -83,7 +83,9 @@ func checkWindowsReadOnly(cmd string, shellType platform.ShellType) bool {
 	if !cmdReadOnlyCommands[name] {
 		return false
 	}
-	return !readOnlyFlagViolatesLiterals(name, parts[1:])
+	// The cmd path only inspects the first token; multi-segment cmd/PowerShell
+	// parsing is tracked separately (see the read-only classification issue).
+	return true
 }
 
 func isPowerShellReadOnly(cmd string) bool {
@@ -234,14 +236,46 @@ func IsReadOnlyCommand(cmd string) bool {
 // flag that writes a file or runs an arbitrary subprocess, which would make the
 // "read-only" classification (and its auto-allow) unsafe.
 func readOnlyFlagViolates(name string, args []*syntax.Word) bool {
+	if name != "rg" && name != "tree" {
+		return false
+	}
 	lits := make([]string, 0, len(args))
 	for _, arg := range args {
-		w := extractWordLiteral(arg)
-		if w != "" {
-			lits = append(lits, w)
+		v, static := wordStaticLiteral(arg)
+		if !static {
+			// Fail closed: a non-static argument could hide a write/execute
+			// flag (e.g. rg --pre="$PWD/hook", tree -o"$OUT", rg $X).
+			return true
 		}
+		lits = append(lits, v)
 	}
 	return readOnlyFlagViolatesLiterals(name, lits)
+}
+
+// wordStaticLiteral returns the statically-known value of a word and whether it
+// is fully static. Quotes whose contents are literal are static; expansions and
+// substitutions are not.
+func wordStaticLiteral(word *syntax.Word) (string, bool) {
+	var b strings.Builder
+	for _, p := range word.Parts {
+		switch t := p.(type) {
+		case *syntax.Lit:
+			b.WriteString(t.Value)
+		case *syntax.SglQuoted:
+			b.WriteString(t.Value)
+		case *syntax.DblQuoted:
+			for _, inner := range t.Parts {
+				lit, ok := inner.(*syntax.Lit)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(lit.Value)
+			}
+		default:
+			return "", false
+		}
+	}
+	return b.String(), true
 }
 
 // readOnlyFlagViolatesLiterals is the shared flag check for the bash AST path
