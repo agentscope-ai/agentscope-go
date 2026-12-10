@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 )
 
@@ -16,7 +17,12 @@ func SanitizeSchemaForGemini(raw json.RawMessage) json.RawMessage {
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		return raw
 	}
-	resolveGeminiSchemaRefs(schema, schema, 0, map[string]bool{})
+	// Look targets up in an unmodified copy: resolving definitions in place
+	// would feed already-expanded subtrees back into later lookups (exponential
+	// copies / OOM on recursive schemas) and make output map-order dependent.
+	pristine, _ := copyGeminiSchemaValue(schema).(map[string]any)
+	budget := geminiMaxInlineNodes
+	resolveGeminiSchemaRefs(pristine, schema, 0, map[string]bool{}, &budget)
 	sanitizeGeminiSchemaMap(schema)
 	out, err := json.Marshal(schema)
 	if err != nil {
@@ -226,46 +232,63 @@ func isNullSchemaNode(m map[string]any) bool {
 	return false
 }
 
-// geminiMaxRefDepth bounds local-$ref inlining so cyclic references terminate.
+// geminiMaxRefDepth bounds the number of nested $ref resolutions (not map
+// levels), so cyclic references terminate.
 const geminiMaxRefDepth = 32
+
+// geminiMaxInlineNodes bounds total inlining work. Densely connected definitions
+// can expand factorially many simple paths; once the budget is exhausted the
+// remaining $ref is left for the sanitizer to strip, as unresolvable refs are.
+const geminiMaxInlineNodes = 4096
 
 // resolveGeminiSchemaRefs inlines local "#/..." $ref pointers (e.g. into
 // $defs/definitions) before sanitizing, so referenced subschemas survive
 // Gemini's unsupported-keyword stripping (upstream Python #3898, board #239
-// item 6). Merged subtrees are deep-copied and a path-scoped visited set skips
-// re-entering a pointer already being resolved, so recursive/cyclic schemas
-// never build a cyclic map graph; the leftover $ref is stripped by the
-// sanitizer. Unresolvable pointers are likewise left to strip.
-func resolveGeminiSchemaRefs(root, node map[string]any, depth int, visiting map[string]bool) {
-	if depth > geminiMaxRefDepth {
-		return
-	}
-	if ref, ok := node["$ref"].(string); ok && !visiting[ref] {
+// item 6). root is an unmodified copy used only for lookups; node is the tree
+// being rewritten. Merged subtrees are deep-copied, a path-scoped visited set
+// skips re-entering a pointer already being resolved, and $defs/definitions are
+// not walked (they are stripped afterwards, so expanding them is discarded
+// work). Traversal and merges are sorted so output is map-order independent.
+func resolveGeminiSchemaRefs(root, node map[string]any, refDepth int, visiting map[string]bool, budget *int) {
+	if ref, ok := node["$ref"].(string); ok && !visiting[ref] && refDepth < geminiMaxRefDepth && *budget > 0 {
 		if target := lookupGeminiSchemaPointer(root, ref); target != nil {
+			*budget--
 			visiting[ref] = true
 			delete(node, "$ref")
-			for k, v := range target {
+			for _, k := range sortedGeminiKeys(target) {
 				if _, exists := node[k]; !exists {
-					node[k] = copyGeminiSchemaValue(v)
+					node[k] = copyGeminiSchemaValue(target[k])
 				}
 			}
-			resolveGeminiSchemaRefs(root, node, depth+1, visiting)
+			resolveGeminiSchemaRefs(root, node, refDepth+1, visiting, budget)
 			delete(visiting, ref)
 			return
 		}
 	}
-	for _, v := range node {
-		switch child := v.(type) {
+	for _, k := range sortedGeminiKeys(node) {
+		if k == "$defs" || k == "definitions" {
+			continue
+		}
+		switch child := node[k].(type) {
 		case map[string]any:
-			resolveGeminiSchemaRefs(root, child, depth+1, visiting)
+			resolveGeminiSchemaRefs(root, child, refDepth, visiting, budget)
 		case []any:
 			for _, item := range child {
 				if m, ok := item.(map[string]any); ok {
-					resolveGeminiSchemaRefs(root, m, depth+1, visiting)
+					resolveGeminiSchemaRefs(root, m, refDepth, visiting, budget)
 				}
 			}
 		}
 	}
+}
+
+func sortedGeminiKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // copyGeminiSchemaValue deep-copies maps/slices so inlining never aliases the
