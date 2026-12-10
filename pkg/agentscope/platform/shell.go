@@ -45,7 +45,7 @@ func (s Shell) DeriveExecArgs(command string) []string {
 		// newline separator keeps the guard a separate statement even when the
 		// command ends in a comment.
 		return []string{s.Path, "-NoProfile", "-Command",
-			command + "\nif (-not $?) { exit 1 } elseif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"}
+			command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"}
 	case ShellCmd:
 		return []string{s.Path, "/c", command}
 	}

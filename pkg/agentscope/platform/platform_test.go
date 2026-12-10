@@ -45,7 +45,7 @@ func TestDeriveExecArgsZsh(t *testing.T) {
 func TestDeriveExecArgsPowerShell(t *testing.T) {
 	s := Shell{Type: ShellPowerShell, Path: "pwsh"}
 	args := s.DeriveExecArgs("Get-Process")
-	want := "Get-Process\nif (-not $?) { exit 1 } elseif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+	want := "Get-Process\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"
 	if len(args) != 4 || args[0] != "pwsh" || args[1] != "-NoProfile" || args[2] != "-Command" || args[3] != want {
 		t.Errorf("DeriveExecArgs = %v, want [pwsh -NoProfile -Command %q]", args, want)
 	}
