@@ -32,14 +32,15 @@ func TestLoopRejectsNonPositiveMaxIters(t *testing.T) {
 func TestLoopRunEmitsErrorForNonPositiveMaxIters(t *testing.T) {
 	mc := &mockModelCaller{}
 	l := New(WithModelCaller(mc), WithMaxIters(0))
-	var sawError bool
+	var events []event.Event
 	for ev := range l.Run(context.Background(), "hello") {
-		if ce, ok := ev.(event.CustomEvent); ok && ce.Name == "loop.error" {
-			sawError = true
-		}
+		events = append(events, ev)
 	}
-	if !sawError {
-		t.Fatal("Run did not emit loop.error for MaxIters=0")
+	if len(events) != 1 {
+		t.Fatalf("MaxIters=0: want only loop.error, got %v", events)
+	}
+	if ce, ok := events[0].(event.CustomEvent); !ok || ce.Name != "loop.error" {
+		t.Fatalf("MaxIters=0: want loop.error, got %#v", events[0])
 	}
 	if mc.callCount != 0 {
 		t.Fatalf("model called %d times, want 0", mc.callCount)
