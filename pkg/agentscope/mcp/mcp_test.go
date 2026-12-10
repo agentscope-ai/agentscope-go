@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/formatter"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
@@ -339,6 +341,40 @@ func TestConvertToolResult_StructuredContentErrorState(t *testing.T) {
 	}
 }
 
+func TestConvertToolResult_EmbeddedContent(t *testing.T) {
+	const payload = `{"content":[
+ {"type":"resource","resource":{"uri":"file:///note","text":"note"}},
+ {"type":"resource","resource":{"uri":"file:///bytes","blob":"/wA=","mimeType":"application/octet-stream"}},
+ {"type":"audio","data":"AQI=","mimeType":"audio/wav"},
+ {"type":"resource","resource":{"uri":"file:///empty","blob":"","mimeType":"image/png"}},
+ {"type":"resource_link","uri":"file:///reference","name":"reference"}
+ ],"structuredContent":{"ok":true}}`
+	var result toolCallResult
+	if err := json.Unmarshal([]byte(payload), &result); err != nil {
+		t.Fatal(err)
+	}
+	resp := convertToolResult(result)
+	want := []message.ContentBlock{
+		message.TextBlock{Type: "text", Text: "note"},
+		message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", Data: "/wA=", MediaType: "application/octet-stream"}},
+		message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", Data: "AQI=", MediaType: "audio/wav"}},
+		message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", MediaType: "image/png"}},
+		message.TextBlock{Type: "text"}, // Existing wire-client representation of a resource link.
+		message.TextBlock{Type: "text", Text: `{"ok":true}`},
+	}
+	if !reflect.DeepEqual(resp.Content, want) {
+		t.Errorf("blocks = %#v, want %#v", resp.Content, want)
+	}
+	msgs, err := formatter.NewOpenAIFormatter().Format([]*message.Msg{{Content: []message.ContentBlock{message.ToolResultBlock{ID: "call", Output: resp.Content}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantText = "note\n[application/octet-stream data]\n[audio/wav data]\n[image/png data]\n\n" + `{"ok":true}`
+	if len(msgs) != 1 || msgs[0]["role"] != "tool" || msgs[0]["content"] != wantText {
+		t.Errorf("formatted request = %#v, want tool content %q", msgs, wantText)
+	}
+}
+
 func TestConvertToolResult_StructuredContentWithAudioOnly(t *testing.T) {
 	result := toolCallResult{
 		Content:           []mcpContent{{Type: "audio", Data: "aGk=", MimeType: "audio/wav"}},
@@ -346,8 +382,7 @@ func TestConvertToolResult_StructuredContentWithAudioOnly(t *testing.T) {
 	}
 
 	resp := convertToolResult(result)
-	// The audio block is textified by the default branch; the structured
-	// payload must still surface as JSON text.
+	// Audio must not suppress the structured JSON fallback.
 	if len(resp.Content) != 2 {
 		t.Fatalf("content len = %d, want audio placeholder plus structured fallback", len(resp.Content))
 	}

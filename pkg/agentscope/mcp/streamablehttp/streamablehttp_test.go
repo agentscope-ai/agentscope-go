@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -79,12 +80,18 @@ func newFixtureServer(t *testing.T, protocolVersions ...string) *httptest.Server
 	})
 
 	server.AddTool(&sdkmcp.Tool{
-		Name:        "audio_tool",
-		Description: "Returns audio (no block mapping)",
+		Name:        "embedded_tool",
+		Description: "Returns embedded resource and audio blocks",
 		InputSchema: map[string]any{"type": "object"},
 	}, func(_ context.Context, _ *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
 		return &sdkmcp.CallToolResult{
-			Content: []sdkmcp.Content{&sdkmcp.AudioContent{Data: []byte("wav"), MIMEType: "audio/wav"}},
+			Content: []sdkmcp.Content{
+				&sdkmcp.EmbeddedResource{Resource: &sdkmcp.ResourceContents{URI: "file:///note", Text: "note"}},
+				&sdkmcp.AudioContent{Data: []byte("wav"), MIMEType: "audio/wav"},
+				&sdkmcp.EmbeddedResource{Resource: &sdkmcp.ResourceContents{URI: "file:///bytes", Blob: []byte{0xff, 0}, MIMEType: "application/octet-stream"}},
+				&sdkmcp.EmbeddedResource{Resource: &sdkmcp.ResourceContents{URI: "file:///empty", Blob: []byte{}, MIMEType: "image/png"}},
+			},
+			StructuredContent: map[string]any{"ok": true},
 		}, nil
 	})
 
@@ -371,22 +378,37 @@ func TestCallTool_ImageResult(t *testing.T) {
 	}
 }
 
-// TestCallTool_UnmappedContent proves content without a block mapping (audio,
-// resources) stays visible as text instead of being dropped.
-func TestCallTool_UnmappedContent(t *testing.T) {
-	srv := newFixtureServer(t)
-	c := mustClient(t, srv, nil)
-
-	resp, err := c.CallTool(context.Background(), "audio_tool", nil)
+func TestCallTool_EmbeddedContent(t *testing.T) {
+	c := mustClient(t, newFixtureServer(t), nil)
+	resp, err := c.CallTool(context.Background(), "embedded_tool", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Content) != 1 {
-		t.Fatalf("Content = %+v", resp.Content)
+	want := []message.ContentBlock{
+		message.TextBlock{Type: "text", Text: "note"},
+		message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", Data: "d2F2", MediaType: "audio/wav"}},
+		message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", Data: "/wA=", MediaType: "application/octet-stream"}},
+		message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", MediaType: "image/png"}},
+		message.TextBlock{Type: "text", Text: `{"ok":true}`},
 	}
-	tb, ok := resp.Content[0].(message.TextBlock)
-	if !ok || !strings.Contains(tb.Text, "audio/wav") {
-		t.Errorf("Content[0] = %+v, want text carrying the audio payload", resp.Content[0])
+	if !reflect.DeepEqual(resp.Content, want) {
+		t.Errorf("blocks = %#v, want %#v", resp.Content, want)
+	}
+}
+
+// A resource link is descriptive content. Converting it must never read its URI.
+func TestConvertResult_ResourceLink(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected resource fetch") }))
+	defer srv.Close()
+	link := &sdkmcp.ResourceLink{Name: "external", URI: srv.URL + "/file"}
+	resp := convertResult(&sdkmcp.CallToolResult{Content: []sdkmcp.Content{link}})
+	encoded, err := json.Marshal(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []message.ContentBlock{message.TextBlock{Type: "text", Text: string(encoded)}}
+	if !reflect.DeepEqual(resp.Content, want) {
+		t.Errorf("blocks = %#v, want %#v", resp.Content, want)
 	}
 }
 
@@ -445,7 +467,7 @@ func TestCallTool_StructuredContentSkippedWhenTextPresent(t *testing.T) {
 
 // TestCallTool_StructuredContentWithAudioOnly proves non-text content does
 // not suppress the structured fallback: audio plus structured content yields
-// the textified audio block and the structured JSON text.
+// the audio block and the structured JSON text.
 func TestCallTool_StructuredContentWithAudioOnly(t *testing.T) {
 	srv := newFixtureServer(t)
 	c := mustClient(t, srv, nil)
@@ -455,7 +477,7 @@ func TestCallTool_StructuredContentWithAudioOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(resp.Content) != 2 {
-		t.Fatalf("Content = %+v, want audio text plus structured fallback", resp.Content)
+		t.Fatalf("Content = %+v, want audio data plus structured fallback", resp.Content)
 	}
 	tb, ok := resp.Content[1].(message.TextBlock)
 	if !ok {

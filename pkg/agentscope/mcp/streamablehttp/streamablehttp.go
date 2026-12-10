@@ -178,36 +178,17 @@ func (c *Client) CallTool(ctx context.Context, name string, input map[string]any
 	return convertResult(result), nil
 }
 
-// convertResult maps an SDK tool result to a ToolResponse, mirroring the
-// StdioClient conversion: text and image content blocks, IsError to the
-// result state, and a guaranteed non-empty block list. Structured content
-// without any wire text content is surfaced as JSON text instead of being
-// dropped.
+// convertResult preserves block order and adds structured JSON only when
+// the wire result has no top-level text content.
 func convertResult(result *sdkmcp.CallToolResult) *tool.ToolResponse {
 	var blocks []message.ContentBlock
 	hasText := false
 	for _, content := range result.Content {
-		switch c := content.(type) {
-		case *sdkmcp.TextContent:
+		if _, ok := content.(*sdkmcp.TextContent); ok {
 			hasText = true
-			blocks = append(blocks, message.TextBlock{Type: "text", Text: c.Text})
-		case *sdkmcp.ImageContent:
-			// The SDK decodes the wire base64 into raw bytes; Base64Source
-			// wants the encoded form again.
-			blocks = append(blocks, message.DataBlock{
-				Type: "data",
-				Source: message.Base64Source{
-					Type:      "base64",
-					Data:      base64.StdEncoding.EncodeToString(c.Data),
-					MediaType: c.MIMEType,
-				},
-			})
-		default:
-			// Audio, resource links and embedded resources have no block
-			// mapping here; keep them visible as text instead of dropping.
-			if data, err := json.Marshal(c); err == nil {
-				blocks = append(blocks, message.TextBlock{Type: "text", Text: string(data)})
-			}
+		}
+		if block := convertContent(content); block != nil {
+			blocks = append(blocks, block)
 		}
 	}
 
@@ -225,6 +206,37 @@ func convertResult(result *sdkmcp.CallToolResult) *tool.ToolResponse {
 		blocks = []message.ContentBlock{message.TextBlock{Type: "text", Text: ""}}
 	}
 	return &tool.ToolResponse{Content: blocks, State: state}
+}
+
+func convertContent(content sdkmcp.Content) message.ContentBlock {
+	switch c := content.(type) {
+	case *sdkmcp.TextContent:
+		return message.TextBlock{Type: "text", Text: c.Text}
+	case *sdkmcp.ImageContent:
+		return base64Block(c.Data, c.MIMEType)
+	case *sdkmcp.AudioContent:
+		return base64Block(c.Data, c.MIMEType)
+	case *sdkmcp.EmbeddedResource:
+		if r := c.Resource; r != nil {
+			if r.Blob != nil {
+				return base64Block(r.Blob, r.MIMEType)
+			}
+			return message.TextBlock{Type: "text", Text: r.Text}
+		}
+	}
+	// Keep resource links and unmapped content visible in their wire form.
+	data, err := json.Marshal(content)
+	if err != nil {
+		return nil
+	}
+	return message.TextBlock{Type: "text", Text: string(data)}
+}
+
+func base64Block(data []byte, mediaType string) message.DataBlock {
+	return message.DataBlock{
+		Type:   "data",
+		Source: message.Base64Source{Type: "base64", Data: base64.StdEncoding.EncodeToString(data), MediaType: mediaType},
+	}
 }
 
 // marshalStructured renders structured content as JSON without HTML escaping,

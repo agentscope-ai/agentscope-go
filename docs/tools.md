@@ -323,9 +323,14 @@ The go-sdk dependency (pinned to v1.8.0) is opt-in: only importing
 it. See [the self-contained demo](../examples/mcp_streamable/), which includes
 an in-process spec-compliant server.
 
-Tool results that carry MCP `structuredContent` without any text block are
+All three MCP clients preserve embedded resource text as text blocks and
+embedded blobs and audio as base64 data blocks, in server order. Text-only
+tool-result formatters show a media placeholder for inline data. Resource
+references are never fetched by this conversion.
+
+Tool results that carry MCP `structuredContent` without a top-level MCP text block are
 surfaced as a JSON text block in the `ToolResponse`, on all three clients;
-results that already include text content are returned unchanged. On the
+a top-level text block suppresses this fallback. On the
 Streamable HTTP client, numbers in that fallback JSON pass through the go-sdk
 decode (`float64`), so integers beyond 2^53 lose precision; the stdio and
 bare-HTTP clients carry the wire JSON verbatim.
