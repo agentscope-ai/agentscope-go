@@ -146,6 +146,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - When `WithReplyRecovery` is enabled, a failed checkpoint of steered input
   returns its error to `Conversation.Compact` callers in the same batch
   instead of leaving them waiting after the turn ends.
+### Fixed — Windows shell read-only classification
+
+- Windows command classification no longer automatically treats dynamic
+  PowerShell syntax, redirections, or potentially writing command variants as
+  read-only. Some previously auto-allowed commands now follow normal permission
+  handling, including PowerShell script blocks and external CMD commands.
 
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
