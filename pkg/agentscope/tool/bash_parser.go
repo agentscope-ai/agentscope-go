@@ -14,35 +14,23 @@ func isWindowsShell() bool {
 	return s.Type == platform.ShellPowerShell || s.Type == platform.ShellCmd
 }
 
-var powerShellReadOnlyPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)^(Get-ChildItem|gci|dir|ls)\b`),
-	regexp.MustCompile(`(?i)^(Get-Content|gc|cat|type)\b`),
-	regexp.MustCompile(`(?i)^(Select-String|sls)\b`),
-	regexp.MustCompile(`(?i)^(Get-Process|gps)\b`),
-	regexp.MustCompile(`(?i)^(Get-Location|gl|pwd)\b`),
-	regexp.MustCompile(`(?i)^(Get-Item|gi)\b`),
-	regexp.MustCompile(`(?i)^(Get-ItemProperty|gp)\b`),
-	regexp.MustCompile(`(?i)^(Test-Path)\b`),
-	regexp.MustCompile(`(?i)^(Measure-Object)\b`),
-	regexp.MustCompile(`(?i)^(Get-Date)\b`),
-	regexp.MustCompile(`(?i)^(Get-Host)\b`),
-	regexp.MustCompile(`(?i)^(Get-Variable|gv)\b`),
-	regexp.MustCompile(`(?i)^(Write-Host|Write-Output|echo)\b`),
-	regexp.MustCompile(`(?i)^(Get-Service|gsv)\b`),
-	regexp.MustCompile(`(?i)^(Get-Command|gcm)\b`),
-	regexp.MustCompile(`(?i)^(Get-Help)\b`),
-	regexp.MustCompile(`(?i)^(Get-Member|gm)\b`),
-	regexp.MustCompile(`(?i)^(Format-Table|ft)\b`),
-	regexp.MustCompile(`(?i)^(Format-List|fl)\b`),
-	regexp.MustCompile(`(?i)^(Where-Object|where)\b`),
-	regexp.MustCompile(`(?i)^(Sort-Object|sort)\b`),
+var powerShellReadOnlyCommands = map[string]bool{
+	"get-childitem": true, "gci": true, "dir": true, "ls": true,
+	"get-content": true, "gc": true, "cat": true, "type": true,
+	"select-string": true, "sls": true, "get-process": true, "gps": true,
+	"get-location": true, "gl": true, "pwd": true, "get-item": true, "gi": true,
+	"get-itemproperty": true, "gp": true, "test-path": true, "measure-object": true,
+	"get-date": true, "get-host": true, "get-variable": true, "gv": true,
+	"write-host": true, "write-output": true, "echo": true,
+	"get-service": true, "gsv": true, "get-member": true, "gm": true,
+	"format-table": true, "ft": true, "format-list": true, "fl": true,
+	"where-object": true, "where": true, "sort-object": true, "sort": true,
 }
 
 var cmdReadOnlyCommands = map[string]bool{
-	"dir": true, "type": true, "find": true, "findstr": true,
-	"where": true, "echo": true, "set": true, "ver": true,
-	"hostname": true, "whoami": true, "date": true, "time": true,
-	"tree": true, "more": true, "sort": true,
+	// CMD built-ins do not depend on PATH. External tools with the same names
+	// can have different side effects (for example GNU sort, find, or hostname).
+	"dir": true, "type": true, "echo": true, "ver": true,
 }
 
 var powerShellInjectionPatterns = []*regexp.Regexp{
@@ -75,31 +63,29 @@ func checkWindowsReadOnly(cmd string, shellType platform.ShellType) bool {
 	if shellType == platform.ShellPowerShell {
 		return isPowerShellReadOnly(cmd)
 	}
-	parts := strings.Fields(cmd)
-	if len(parts) == 0 {
+	// Avoid guessing at cmd expansion, escaping, grouping, or output redirects.
+	// Even quoted metacharacters are conservatively left for normal permissions.
+	if strings.ContainsAny(cmd, "<>%!^()\r\n\"&|") {
 		return false
 	}
-	return cmdReadOnlyCommands[strings.ToLower(parts[0])]
+	parts := strings.Fields(cmd)
+	name := strings.ToLower(parts[0])
+	return cmdReadOnlyCommands[name]
 }
 
 func isPowerShellReadOnly(cmd string) bool {
 	if strings.TrimSpace(cmd) == "" {
 		return false
 	}
-	segments := strings.Split(cmd, "|")
+	// The patterns below are not a PowerShell parser. Do not auto-allow dynamic
+	// evaluation, redirection, script blocks, escaping, or ambiguous quoting.
+	if strings.ContainsAny(cmd, "<>$@`{}()&\r\n\"'") {
+		return false
+	}
+	segments := strings.FieldsFunc(cmd, func(r rune) bool { return r == '|' || r == ';' })
 	for _, seg := range segments {
-		seg = strings.TrimSpace(seg)
-		if seg == "" {
-			continue
-		}
-		matched := false
-		for _, re := range powerShellReadOnlyPatterns {
-			if re.MatchString(seg) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+		parts := strings.Fields(seg)
+		if len(parts) == 0 || !powerShellReadOnlyCommands[strings.ToLower(parts[0])] {
 			return false
 		}
 	}

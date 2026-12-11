@@ -11,6 +11,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Windows shell read-only classification
+
+- Windows command classification no longer automatically treats dynamic
+  PowerShell syntax, redirections, or potentially writing command variants as
+  read-only. Some previously auto-allowed commands now follow normal permission
+  handling, including PowerShell script blocks and external CMD commands.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
