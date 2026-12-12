@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
+	"unicode"
 
 	"github.com/sirupsen/logrus"
 
@@ -213,6 +215,52 @@ func (a *ReActAgent) Observe(ctx context.Context, msgs []*message.Msg) error {
 	return nil
 }
 
+// citationPage accepts integral page numbers produced by parsers or restored
+// from an index. Legacy documents without a page stay unlabeled.
+func citationPage(value any) int64 {
+	switch page := value.(type) {
+	case int:
+		return int64(page)
+	case int64:
+		return page
+	case float64:
+		return integralPage(page)
+	case interface {
+		GetIntegerValue() int64
+		GetDoubleValue() float64
+	}:
+		// Qdrant returns payload values wrapped in protobuf messages.
+		if n := page.GetIntegerValue(); n != 0 {
+			return n
+		}
+		return integralPage(page.GetDoubleValue())
+	}
+	return 0
+}
+
+func integralPage(page float64) int64 {
+	if page > 0 && page < float64(math.MaxInt64) && page == math.Trunc(page) {
+		return int64(page)
+	}
+	return 0
+}
+
+func citationFilename(value any) string {
+	var filename string
+	switch v := value.(type) {
+	case string:
+		filename = v
+	case interface{ GetStringValue() string }:
+		filename = v.GetStringValue()
+	}
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, filename))
+}
+
 // retrieveKnowledge queries configured knowledge bases and concatenates results into a text hint.
 func (a *ReActAgent) retrieveKnowledge(ctx context.Context, query string) string {
 	if len(a.Knowledge) == 0 || query == "" {
@@ -238,6 +286,13 @@ func (a *ReActAgent) retrieveKnowledge(ctx context.Context, query string) string
 			}
 			if sb.Len() > 0 {
 				sb.WriteString("\n---\n")
+			}
+			if page := citationPage(d.Meta["page"]); page > 0 {
+				if filename := citationFilename(d.Meta["filename"]); filename != "" {
+					fmt.Fprintf(&sb, "[%s, page %d]\n", filename, page)
+				} else {
+					fmt.Fprintf(&sb, "[page %d]\n", page)
+				}
 			}
 			sb.WriteString(d.Content)
 		}

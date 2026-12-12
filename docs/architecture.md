@@ -148,7 +148,7 @@ pkg/agentscope/
 │   └── parser/            # Document parsers
 │       ├── parser.go      # Parser interface, ChunkConfig (Unit + Validate), ChunkText
 │       ├── text.go        # TextParser (.txt, .md, .csv, .log)
-│       ├── pdf.go         # PDFParser (stream-based text extraction)
+│       ├── pdf.go         # PDFParser (page-aware text extraction and chunking)
 │       ├── word.go        # WordParser (.docx XML extraction)
 │       ├── excel.go       # ExcelParser (.xlsx → row-based text)
 │       ├── ppt.go         # PPTParser (.pptx slide text extraction)
