@@ -146,6 +146,10 @@ async function switchSession(sessionId) {
   // Close any active stream
   closeStream();
 
+  // Studio shares one message pane and doesn't restore history on session switches.
+  if (state.activeSession !== sessionId) {
+    document.getElementById('chat-messages').innerHTML = '';
+  }
   state.activeSession = sessionId;
   renderSessionList();
 
@@ -157,13 +161,6 @@ async function switchSession(sessionId) {
   const session = state.sessions.find(s => s.session_id === sessionId);
   document.getElementById('chat-session-name').textContent = session?.agent_name || 'Agent';
   document.getElementById('chat-session-id').textContent = sessionId;
-
-  // Clear messages (sessions are server-side, we don't persist chat history in UI yet)
-  const messagesEl = document.getElementById('chat-messages');
-  if (!messagesEl.dataset[sessionId]) {
-    messagesEl.innerHTML = '';
-    messagesEl.dataset[sessionId] = '1';
-  }
 
   document.getElementById('chat-input').focus();
 }
