@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Volcengine input policy errors
+
+- Set `VolcengineConfig.RaiseOnContentPolicy` to receive a typed
+  `ContentPolicyError` for explicit Ark input text and image blocks in
+  `Chat` and during `ChatStream` setup. The option defaults to false.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
