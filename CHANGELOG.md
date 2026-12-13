@@ -166,6 +166,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   Gemini. Check `ChatResponse.Error` for `*model.ContentPolicyError`; the agent
   retry/failover policy and input-side provider mapping remain future work.
 
+### Fixed — Qdrant text indexing
+
+- `QdrantTextIndex.AddDocuments` keeps each document's text and vector with
+  its ID when several documents share metadata. It also leaves the caller's
+  metadata unchanged.
+
 ## [v2.0.12] - 2026-11-26
 
 ### Fixed — turn statistics data race
