@@ -257,7 +257,6 @@ function startStream(sessionId, message) {
   // Create assistant message container
   const msgDiv = document.createElement('div');
   msgDiv.className = 'message';
-  msgDiv.id = 'streaming-msg';
 
   const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   msgDiv.innerHTML = `
@@ -266,7 +265,7 @@ function startStream(sessionId, message) {
       <span class="message-name">Assistant</span>
       <span class="message-time">${time}</span>
     </div>
-    <div class="message-body" id="streaming-body">
+    <div class="message-body">
       <div class="typing-indicator"><span></span><span></span><span></span></div>
     </div>
   `;
@@ -275,6 +274,7 @@ function startStream(sessionId, message) {
 
   // Tracking state for the current stream
   const streamState = {
+    body: msgDiv.querySelector('.message-body'),
     textContent: '',
     thinkingContent: '',
     currentBlock: null,       // 'text' | 'thinking' | null
@@ -325,7 +325,7 @@ function handleStreamEvent(type, rawData, ss) {
     return;
   }
 
-  const body = document.getElementById('streaming-body');
+  const { body } = ss;
   if (!body) return;
 
   switch (type) {
@@ -563,8 +563,8 @@ function endStream(ss) {
   });
 
   // If no content was generated, show a note
-  const body = document.getElementById('streaming-body');
-  if (body && !ss?.hasContent) {
+  const { body } = ss;
+  if (body && !ss.hasContent) {
     body.innerHTML = '<span style="color:var(--text-muted);font-style:italic">(No response)</span>';
   }
 }
