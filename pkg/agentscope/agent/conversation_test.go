@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
@@ -542,6 +543,86 @@ func TestConversationSteerCheckpointedBeforeModelCall(t *testing.T) {
 	if saver.count() == 0 {
 		t.Fatal("no checkpoints recorded")
 	}
+}
+
+func TestConversationCompactOnSteerCheckpointError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := newGatedTool("gate")
+		m := &convModel{respond: func(call int, _ []*message.Msg) *model.ChatResponse {
+			if call == 0 {
+				return convToolCall("tc1", "gate")
+			}
+			return summaryToolCallResponse(nil)
+		}}
+		saveErr := errors.New("cannot persist steered input")
+		saver := &recoveryHookSaver{fakeStateSaver: newFakeStateSaver(), hook: func(st *AgentState) error {
+			if msgsContainUser(st.Context, "steer") {
+				return saveErr
+			}
+			return nil
+		}}
+		a := NewUnifiedAgent("bot", "test", m, WithToolkit(tool.NewToolkit(gate)),
+			WithReplyRecovery(), WithStateSaver(saver), WithContextConfig(&ContextConfig{}))
+		c, err := a.NewConversation(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.Submit("start"); err != nil {
+			t.Fatal(err)
+		}
+		<-gate.started
+		if err := c.Submit("steer"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold the tool until all three requests are queued. One caller
+		// stops waiting before the turn reaches the steering boundary.
+		ctx, cancel := context.WithCancel(context.Background())
+		canceled := make(chan error, 1)
+		go func() { canceled <- c.Compact(ctx) }()
+		results := make(chan error, 2)
+		for range cap(results) {
+			go func() { results <- c.Compact(context.Background()) }()
+		}
+		synctest.Wait()
+		cancel()
+		if err := <-canceled; !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled Compact: %v", err)
+		}
+		close(gate.gate)
+		events := convWait(t, c, "checkpoint failure", replyEndWithReason(types.ReplyError))
+		end, _ := isReplyEnd(events[len(events)-1])
+		if end.Error == nil || !strings.Contains(end.Error.Message, saveErr.Error()) {
+			t.Fatalf("unexpected turn error: %v", end.Error)
+		}
+		synctest.Wait()
+		if len(results) != cap(results) {
+			t.Fatalf("only %d/%d Compact calls returned after the turn failed", len(results), cap(results))
+		}
+		for range cap(results) {
+			if err := <-results; !errors.Is(err, saveErr) {
+				t.Fatalf("Compact error = %v, want wrapped saver error", err)
+			}
+		}
+		for _, e := range events {
+			if isCustom("compacted")(e) {
+				t.Fatal("reported compaction after a failed checkpoint")
+			}
+		}
+		if m.callCount() != 1 {
+			t.Fatalf("model called %d times before a fresh compact, want 1", m.callCount())
+		}
+
+		// The failure belongs to that batch, not a later idle request.
+		if err := c.Compact(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		convWait(t, c, "fresh compact", isCustom("compacted"))
+		if m.callCount() != 2 {
+			t.Fatalf("expected exactly one fresh summary call, got %d model calls", m.callCount())
+		}
+	})
 }
 
 func TestConversationCompact(t *testing.T) {
