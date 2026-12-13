@@ -117,6 +117,7 @@ type UnifiedAgent struct {
 	planAfterInput          bool // WithPlanAfterLatestInput
 	contextRemainingEnabled bool
 	modelStreaming          bool
+	continuation            lengthContinuation
 
 	// activeConv, when non-nil, is the Conversation owning this agent:
 	// direct Reply/ReplyStream/ResumeReplyStream calls are rejected for the
@@ -1219,7 +1220,8 @@ reactLoop:
 				// this happens in practice; recover like codex does: shrink
 				// the context and retry the same step instead of killing the
 				// reply. Bounded so a wedged request still fails honestly.
-				if model.IsContextLimitExceeded(err) && overflowRecoveries < maxContextOverflowRecoveries {
+				// Never replay a published prefix after a continuation overflows.
+				if model.IsContextLimitExceeded(err) && !errors.Is(err, errContinuation) && overflowRecoveries < maxContextOverflowRecoveries {
 					overflowRecoveries++
 					logrus.WithError(err).WithField("agent", a.name).Warn(
 						"provider reports context overflow; shrinking context and retrying")

@@ -123,7 +123,9 @@ provider and model. Provider `ChatStream` methods expose response chunks;
 `UnifiedAgent.ReplyStream` streams thinking/text deltas from `ChatStream` by
 default when no middleware is installed. Legacy middleware chains keep buffered
 `Chat` calls so response filters can run before publication. Use
-`agent.WithModelStreaming(false)` for the previous buffered behavior. See
+`agent.WithModelStreaming(false)` for the previous buffered behavior.
+`agent.WithLengthContinuation(firstTokens, totalTokens)` enables one bounded
+continuation for truncated OpenAI Chat Completions text streams. See
 [agent streaming](docs/streaming.md) for completion, cancellation and fallback
 semantics.
 

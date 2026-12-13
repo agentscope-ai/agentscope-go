@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added
+
+- `agent.WithLengthContinuation` lets `UnifiedAgent` continue a length-limited
+  OpenAI Chat Completions text stream once within a shared output budget.
+  See [agent streaming](docs/streaming.md#one-time-text-continuation).
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for

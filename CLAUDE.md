@@ -76,7 +76,10 @@ installed. `agent/model_stream.go` converts text/thinking deltas to events, chec
 final consistency and rejects incomplete streams before tool execution. Streams
 that fail before publishing any delta are replayed (bounded, transient errors
 only); streams that fail after publishing, and completed-but-errored responses,
-are terminal. Tool calls with broken streamed arguments are answered with a
+are terminal. The opt-in `WithLengthContinuation` path in `agent/length_continuation.go`
+can continue a length-limited OpenAI text stream once in the same iteration;
+an overflow on that continuation is terminal to avoid replaying published text.
+Tool calls with broken streamed arguments are answered with a
 parse-error result instead of failing the reply; nameless calls still fail.
 Opt-in typed content-policy blocks stop established streams without replay; buffered
 calls apply the phase/partial-output/review retry policy before saving history.
