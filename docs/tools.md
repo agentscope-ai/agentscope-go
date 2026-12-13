@@ -498,7 +498,13 @@ idx := rag.NewRerankedIndex(baseIndex, rr, 3)
 ```
 
 The prompt bound shrinks the per-document budget rather than dropping candidates,
-because a dropped candidate would score 0 and sink in the ranking. Document text
+because a dropped candidate would score 0 and sink in the ranking. It counts
+the instruction, query, labels, line breaks and any truncation marks. Cached
+scores need no prompt space. If even one rune per nonempty uncached document
+cannot fit alongside the fixed text, reranking returns an error before calling
+the model. Increase the limit, shorten the query or fetch fewer candidates.
+
+Document text
 is interpolated into the judge prompt as-is, so adversarial corpus content can
 influence scores. Compared with a real cross-encoder this costs more latency and
 tokens per uncached batch, and the scores are only as calibrated as the judge

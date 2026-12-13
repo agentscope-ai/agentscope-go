@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Reranker prompt size
+
+- `LLMReranker` now includes the full prompt header, candidate labels, line
+  breaks and ellipses in `WithLLMRerankerPromptRunes`. If the minimum prompt
+  cannot fit, it returns an error before calling the model.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
