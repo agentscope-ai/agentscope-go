@@ -49,6 +49,8 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   now starts with a notice giving the original combined stdout/stderr byte count.
 - Improve Gemini tool schema compatibility for unsupported validation keywords,
   positional tuple items, and object-based unions.
+- Studio clears the typing indicator and blinking cursor when you press Stop,
+  keeping any partial reply visible.
 
 ### Fixed — Main Thread: a participant prompt that leaves out `transfer`
 
