@@ -17,6 +17,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   negative, instead of silently ending the reply before any reasoning step
   (`WithMaxIters`). Positive values are unaffected.
 
+### Fixed — media-type matching ignores case and parameters
+
+- Media-type matching is now case- and parameter-insensitive:
+  `formatter.SupportsMediaType` and the image/* / audio/* prefix checks
+  normalize candidates via the new `message.NormalizeMediaType`, accepting
+  variants such as `Image/PNG` or `image/png; charset=binary`.
+  `DataBlock.GetMediaType`, wire output and event round-trips keep the raw
+  media type.
+
 ### Added — Volcengine input policy errors
 
 - Set `VolcengineConfig.RaiseOnContentPolicy` to receive a typed
