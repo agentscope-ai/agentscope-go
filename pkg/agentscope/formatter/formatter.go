@@ -26,8 +26,11 @@ type MultiAgentFormatter interface {
 // SupportsMediaType checks if a media type is supported by the formatter.
 // Uses path.Match for glob-style matching (e.g. "image/*" matches "image/png").
 func SupportsMediaType(supported []string, mediaType string) bool {
+	mediaType = message.NormalizeMediaType(mediaType)
 	for _, pattern := range supported {
-		if matched, _ := path.Match(pattern, mediaType); matched {
+		// Normalize the pattern too: SupportedInputMediaTypes is publicly
+		// configurable, so an uppercase custom pattern must keep matching.
+		if matched, _ := path.Match(message.NormalizeMediaType(pattern), mediaType); matched {
 			return true
 		}
 	}
@@ -128,7 +131,7 @@ func FormatDataBlockForDashScope(blk message.DataBlock, supported []string) map[
 // (nil, nil) for unsupported media, but an error for malformed input the
 // API would reject (upstream #2301: unknown audio subtypes).
 func formatDataBlock(blk message.DataBlock, supported []string, audioDataURL bool) (map[string]any, error) {
-	mt := blk.GetMediaType()
+	mt := message.NormalizeMediaType(blk.GetMediaType())
 	if !SupportsMediaType(supported, mt) {
 		return nil, nil
 	}
@@ -152,7 +155,7 @@ func formatDataBlock(blk message.DataBlock, supported []string, audioDataURL boo
 	}
 	if strings.HasPrefix(mt, "audio/") {
 		if src, ok := blk.Source.(message.Base64Source); ok {
-			subtype := strings.TrimPrefix(src.MediaType, "audio/")
+			subtype := strings.TrimPrefix(mt, "audio/")
 			format, known := audioFormatMap[subtype]
 			if !known {
 				return nil, fmt.Errorf(
