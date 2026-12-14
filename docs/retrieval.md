@@ -6,6 +6,18 @@ precomputed vector. Existing `QdrantTextIndex.Query` calls remain valid and use 
 caller filter. The low-level `QdrantIndex.Query` cannot embed text and returns an
 error directing the caller to `QueryVector`.
 
+## Indexing text documents
+
+`QdrantTextIndex.AddDocuments` accepts documents that share a metadata map.
+It adds each document's content and vector to a separate top-level copy and
+leaves the input documents unchanged. The vector goes into Qdrant's native
+vector field. The payload keeps the document's text under `content` and the
+other metadata fields.
+
+If you previously indexed documents with a shared map, an earlier ID may
+have been stored with a later document's text and vector. Reindex affected
+documents from the originals using the same IDs to replace those points.
+
 ## Qdrant query requirements
 
 Vector and text queries read collection metadata before searching to determine

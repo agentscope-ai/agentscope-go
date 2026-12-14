@@ -11,6 +11,18 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Volcengine input policy errors
+
+- Set `VolcengineConfig.RaiseOnContentPolicy` to receive a typed
+  `ContentPolicyError` for explicit Ark input text and image blocks in
+  `Chat` and during `ChatStream` setup. The option defaults to false.
+
+### Fixed — Reranker prompt size
+
+- `LLMReranker` now includes the full prompt header, candidate labels, line
+  breaks and ellipses in `WithLLMRerankerPromptRunes`. If the minimum prompt
+  cannot fit, it returns an error before calling the model.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
@@ -171,6 +183,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - Add opt-in output content-policy classification for OpenAI Chat, Anthropic and
   Gemini. Check `ChatResponse.Error` for `*model.ContentPolicyError`; the agent
   retry/failover policy and input-side provider mapping remain future work.
+
+### Fixed — Qdrant text indexing
+
+- `QdrantTextIndex.AddDocuments` keeps each document's text and vector with
+  its ID when several documents share metadata. It also leaves the caller's
+  metadata unchanged.
 
 ## [v2.0.12] - 2026-11-26
 
@@ -658,7 +676,6 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   kimi-k3.1-pro/-highspeed, dashscope, ollama, deepseek and xAI additions,
   MiniMax cards, and a new `volcengine` set. `claude-sonnet-4-5` is now
   deprecated per upstream. 112 cards total across 10 providers. Part of #138.
-
 
 ### Fixed — Anthropic tool-result history
 
@@ -1884,7 +1901,6 @@ so a truncated stream is reported but not retried.
   20-goroutine `-race` test
 - **`hub` client-name sanitization collapses invalid-character runs**
   (exact Python `re.sub` parity: `a..b` → `a-b`)
-
 
 ### Added — workspace sharing + artifacts (Phase 3)
 - **Workspace sharing** (Python #1951 semantics): `WorkspaceManager` now
