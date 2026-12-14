@@ -25,8 +25,8 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - Accessibility: proper list/dialog/alertdialog roles, dialog focus trap and
   restore, `role=log` transcript with a separate polite status, AA contrast,
   skip link, keyboard support and reduced-motion handling.
-- Frontend unit tests (`node --test`, jsdom as a dev-only dependency) run in a new
-  `webui-frontend` CI job. The shipped UI remains dependency-free with no build
+- Frontend unit tests (`node --test` with a dependency-free dev-only DOM shim,
+  `tests/dom-shim.js`; no `npm install`) run in a new `webui-frontend` CI job. The shipped UI remains dependency-free with no build
   step; see `docs/webui.md`.
 
 ### Fixed — loop rejects non-positive MaxIters

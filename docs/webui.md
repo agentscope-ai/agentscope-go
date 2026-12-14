@@ -39,14 +39,13 @@ keyboard support and `prefers-reduced-motion`.
 
 ## Testing
 
-Frontend unit tests run on Node (jsdom is a **dev-only** dependency, never
-embedded):
+Frontend unit tests run on Node with a small **dependency-free** DOM shim
+(`tests/dom-shim.js`, dev-only, never embedded) — no `npm install` is required:
 
 ```bash
 cd pkg/agentscope/webui
-npm ci
-npm test
+npm test   # node --test tests/*.test.mjs
 ```
 
-CI runs these in the `webui-frontend` job. Go handler tests remain in
-`webui_test.go`.
+CI runs these in the `webui-frontend` job (Node 22, no install step). Go handler
+tests remain in `webui_test.go`.

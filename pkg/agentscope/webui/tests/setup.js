@@ -1,8 +1,6 @@
-import { JSDOM } from 'jsdom';
+import { installDOM } from './dom-shim.js';
 
-const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
-global.window = dom.window;
-global.document = dom.window.document;
+installDOM();
 global.requestAnimationFrame = (fn) => setTimeout(fn, 0);
 global.CSS = { escape: (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&') };
 
