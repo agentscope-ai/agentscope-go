@@ -81,3 +81,46 @@ func TestExcelParser_EmptySheet(t *testing.T) {
 		t.Fatalf("expected nil for empty sheet, got %d docs", len(docs))
 	}
 }
+
+func TestExcelParser_InlineStrings(t *testing.T) {
+	const worksheet = `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row>
+    <c t="inlineStr"><is><t>City &amp; Region</t></is></c>
+    <c t="inlineStr"><is>
+      <r><t xml:space="preserve">New </t></r>
+      <r><rPr><b/></rPr><t>York</t></r>
+      <rPh sb="0" eb="3"><t>phonetic guide</t></rPh>
+    </is></c>
+  </row></sheetData>
+</worksheet>`
+	docs, err := NewExcelParser(DefaultChunkConfig()).Parse(
+		context.Background(), buildMinimalXlsx("", worksheet), "inline.xlsx",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 1 || docs[0].Content != "City & Region\tNew York\n" {
+		t.Fatalf("expected one row of inline text, got %+v", docs)
+	}
+}
+
+func TestExcelParser_MixedCellTypes(t *testing.T) {
+	const shared = `<sst><si><r><t>第</t></r><r><t>一</t></r></si></sst>`
+	const sheet = `<worksheet><sheetData>
+  <row>
+    <c t="s"><v>0</v></c>
+    <c t="inlineStr"><is><t>北京</t></is></c>
+    <c t="inlineStr"/>
+    <c><v>42</v></c>
+  </row>
+</sheetData></worksheet>`
+	docs, err := NewExcelParser(DefaultChunkConfig()).Parse(
+		context.Background(), buildMinimalXlsx(shared, sheet), "mixed.xlsx",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 1 || docs[0].Content != "第一\t北京\t\t42\n" {
+		t.Fatalf("expected ordered columns including the empty cell, got %+v", docs)
+	}
+}
