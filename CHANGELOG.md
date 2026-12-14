@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — loop rejects non-positive MaxIters
+
+- `loop.Loop` now fails fast with a clear error when `MaxIters` is zero or
+  negative, instead of silently ending the reply before any reasoning step
+  (`WithMaxIters`). Positive values are unaffected.
+
 ### Fixed — media-type matching ignores case and parameters
 
 - Media-type matching is now case- and parameter-insensitive:
