@@ -2,10 +2,13 @@ package model
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	agenterrors "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/errors"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
@@ -20,16 +23,19 @@ type VolcengineConfig struct {
 	BaseURL       string // Complete API prefix, including /api/v3; not a full chat URL.
 	HTTPClient    *http.Client
 	ClientOptions *ClientOptions
+	// RaiseOnContentPolicy reports explicit Ark input blocks as *ContentPolicyError.
+	RaiseOnContentPolicy bool
 }
 
 // VolcengineChatModel implements Ark text chat and tool calling using its
 // OpenAI-compatible API. Model-specific thinking constraints are enforced by Ark.
 type VolcengineChatModel struct {
-	apiKey         string
-	baseURL        string
-	model          string
-	defaultHeaders map[string]string
-	httpClient     *http.Client
+	apiKey               string
+	baseURL              string
+	model                string
+	defaultHeaders       map[string]string
+	httpClient           *http.Client
+	raiseOnContentPolicy bool
 }
 
 // NewVolcengineChatModel creates an Ark adapter for a caller-supplied model ID.
@@ -59,6 +65,7 @@ func NewVolcengineChatModel(cfg *VolcengineConfig) (*VolcengineChatModel, error)
 	return &VolcengineChatModel{
 		apiKey: key, model: cfg.Model, baseURL: strings.TrimRight(base, "/"),
 		defaultHeaders: headers, httpClient: defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions),
+		raiseOnContentPolicy: cfg.RaiseOnContentPolicy,
 	}, nil
 }
 
@@ -99,6 +106,36 @@ func (m *VolcengineChatModel) headers() map[string]string {
 	}, m.defaultHeaders)
 }
 
+// requestError classifies only explicit input codes, before any output is delivered.
+func (m *VolcengineChatModel) requestError(err error) error {
+	cause := fmt.Errorf("volcengine: %w", err)
+	var status *httpx.StatusError
+	if !m.raiseOnContentPolicy || !errors.As(err, &status) || status.StatusCode != http.StatusBadRequest {
+		return cause
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+		RequestID string `json:"request_id"`
+	}
+	if json.Unmarshal(status.Body, &body) != nil {
+		return cause
+	}
+	code := body.Error.Code
+	switch strings.ToLower(code) {
+	case "inputtextsensitivecontentdetected", "inputtextsensitivecontentdetected.policyviolation",
+		"inputimagesensitivecontentdetected", "inputimagesensitivecontentdetected.policyviolation":
+		return &ContentPolicyError{
+			AgentError: agenterrors.Wrap(cause, agenterrors.CategoryModel, ErrModelContentPolicy.Code,
+				fmt.Sprintf("volcengine: content policy (%s)", code)),
+			Phase: PolicyPhaseInput, Provider: "volcengine", OriginalCode: code, RequestID: body.RequestID,
+		}
+	default:
+		return cause
+	}
+}
+
 // Chat generates a buffered response. Positive thinking-token budgets are
 // rejected; use zero for the toggle and WithReasoningEffort for reasoning depth.
 func (m *VolcengineChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ...CallOption) (*ChatResponse, error) {
@@ -108,7 +145,7 @@ func (m *VolcengineChatModel) Chat(ctx context.Context, msgs []*message.Msg, opt
 	}
 	var parsed openAIChatResponse
 	if err := httpx.DoJSONRequest(ctx, m.httpClient, http.MethodPost, m.baseURL+"/chat/completions", r, &parsed, m.headers()); err != nil {
-		return nil, fmt.Errorf("volcengine: %w", err)
+		return nil, m.requestError(err)
 	}
 	response, err := parseOpenAIResponse(&parsed, msgs)
 	if err != nil {
@@ -128,7 +165,7 @@ func (m *VolcengineChatModel) ChatStream(ctx context.Context, msgs []*message.Ms
 	sse, err := httpx.DoSSERequest(streamCtx, m.httpClient, http.MethodPost, m.baseURL+"/chat/completions", r, m.headers())
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("volcengine: %w", err)
+		return nil, m.requestError(err)
 	}
 	out := make(chan ChatResponse, 16)
 	go func() {
