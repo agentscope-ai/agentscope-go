@@ -39,7 +39,21 @@ func (s Shell) DeriveExecArgs(command string) []string {
 	case ShellBash, ShellZsh, ShellSh:
 		return []string{s.Path, "-c", command}
 	case ShellPowerShell:
-		return []string{s.Path, "-NoProfile", "-Command", command}
+		// Under -Command, PowerShell already exits non-zero when a directly
+		// written last statement fails, but it reports exit 1 for a failing
+		// trailing native command instead of that command's own code, and a
+		// stale $LASTEXITCODE can override a succeeding final statement. Append
+		// a guard that preserves a failing native command's exit code and exits
+		// non-zero on a failing last statement ($LASTEXITCODE when set, else 1)
+		// without overriding success (upstream Python #4546, #239 item 13). A
+		// newline separator keeps the guard a separate statement even when the
+		// command ends in a comment.
+		// Limitations: a scriptblock-wrapped failure (& { ... }) leaves $? true
+		// after the invocation, so the guard does not catch it; and a failing
+		// cmdlet after an earlier native command failure inherits the stale
+		// native exit code (non-zero, but not necessarily 1).
+		return []string{s.Path, "-NoProfile", "-Command",
+			command + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"}
 	case ShellCmd:
 		return []string{s.Path, "/c", command}
 	}
