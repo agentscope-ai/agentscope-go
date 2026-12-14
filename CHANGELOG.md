@@ -34,6 +34,18 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - Preserve embedded resource text, blobs and audio in tool results across the
   stdio, bare HTTP and Streamable HTTP clients.
 
+### Added — Zhipu (GLM) Chat Completions adapter
+
+- `model.NewZhipuChatModel` targets the BigModel OpenAI-compatible endpoint with
+  GLM request rules: the thinking toggle applies to GLM-4.5 and newer, GLM-5.3/5.4
+  reject disabling it, `reasoning_effort` is forwarded from GLM-5.2, and
+  `tool_choice` is downgraded to `auto` (with `ToolChoice.Tools` filtering)
+  because GLM accepts no other mode. `reasoning_content` becomes thinking blocks
+  and the `sensitive` finish reason normalizes to `content_filter`.
+- Four `zhipu` model cards (`glm-4.6`, `glm-5.2`, `glm-5.3`, `glm-5.4`) join the
+  embedded catalog alongside the existing DashScope GLM cards. App/credential
+  registration for `zhipu` is not part of this change.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for

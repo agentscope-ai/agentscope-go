@@ -239,7 +239,8 @@ cm, _ := model.NewDashScopeChatModel(model.DashScopeConfig{
 
 Models: `qwen-long`, `qwen-plus`, `qwen3.5-omni-plus`, `qwen3.5-plus`, `qwen3.6-max-preview`, `qwen3.6-plus`, `qwen3.7-max`, `qwen3.7-plus`
 
-GLM models via DashScope: `glm-5.2` (131K context, 8K output)
+GLM models via DashScope: `glm-5.2` and `glm-5.3`. Use the native
+[Zhipu adapter](#zhipu-glm) for GLM-specific request rules.
 
 ### DeepSeek
 
@@ -403,6 +404,54 @@ cm, _ := model.NewXAIChatModel(model.XAIConfig{
 ```
 
 Models: `grok-3`, `grok-3-fast`, `grok-3-mini`, `grok-4.3`
+
+### Zhipu (GLM)
+
+```go
+cm, err := model.NewZhipuChatModel(&model.ZhipuConfig{
+    SecretAPIKey: model.NewSecretStr(os.Getenv("ZHIPU_API_KEY")),
+    Model:        "glm-4.6",
+})
+```
+
+The default API prefix is `https://open.bigmodel.cn/api/paas/v4`; the adapter
+appends `/chat/completions`. A custom `BaseURL` is the complete prefix with an
+optional trailing slash, not the full chat URL. Bearer API-key authentication is
+used; `SecretAPIKey` takes precedence over `APIKey`. `HTTPClient` and
+`ClientOptions` follow the shared configuration rules.
+
+Both `Chat` and `ChatStream` support text, tool calls and GLM reasoning output.
+Image input (`image/jpeg`, `image/png`) is formatted for vision models such as
+`glm-5.4`; GLM accepts images only in user messages, and text-only models keep
+rejecting them at the API. Options map as follows:
+
+| Call option | GLM request |
+|---|---|
+| Thinking unset | Omit `thinking`; use the provider default |
+| `WithThinking(true, 0)` / `WithThinking(false, 0)` | `thinking.type = "enabled"` / `"disabled"` on GLM-4.5 and newer |
+| Thinking toggle before GLM-4.5 | Omit `thinking`; those models reject the field |
+| Disabling thinking on GLM-5.3/5.4 | Rejected by the adapter; those models always think |
+| `WithReasoningEffort("high")` | Top-level `reasoning_effort`, forwarded from GLM-5.2 onwards only |
+| `WithMaxTokens(n)` | `max_tokens` |
+| Temperature, top-p | Corresponding OpenAI-compatible fields |
+| Tools / tool choice | `tools` plus `tool_choice: "auto"` |
+
+GLM accepts only `tool_choice: "auto"`: `required` and named modes are
+downgraded to `auto`, `none` drops the tool schemas, and `ToolChoice.Tools`
+filters the schema list before sending. Positive thinking budgets are not
+mapped. Reasoning content (`reasoning_content`) becomes `ThinkingBlock`s, and
+GLM's `finish_reason: "sensitive"` normalizes to `model.StopReasonContentFilter`.
+`CountTokens` remains an estimate.
+
+`ModelName` reports the configured model, so context-size lookups use the bundled
+`zhipu` model cards (`glm-4.6`, `glm-5.2`, `glm-5.3`, `glm-5.4`). Streams emit
+deltas followed by an assembled `IsLast` response; inspect each chunk's `Error`
+and check `ctx.Err()` after channel closure. Do not append final assembled text
+to the deltas again.
+
+This slice does not add `provider: zhipu` to the credential/app factory. Adapter
+tests use local HTTP/SSE fixtures; they do not establish live BigModel
+compatibility.
 
 ### Volcengine Ark
 
@@ -721,11 +770,11 @@ Query bundled model metadata:
 card, _ := model.GetModelCard("claude-sonnet-4-6")
 // card.Name, card.Provider, card.ContextSize, card.OutputSize
 
-models := model.ListModels()          // all 112 model cards
+models := model.ListModels()          // all 116 model cards
 models = model.ListModels("openai")   // filter by provider
 ```
 
-112 model cards + 9 TTS model cards are bundled and accessible at runtime via `//go:embed`.
+116 model cards + 9 TTS model cards are bundled and accessible at runtime via `//go:embed`.
 
 ## Model Card Summary
 
@@ -739,11 +788,12 @@ models = model.ListModels("openai")   // filter by provider
 | Moonshot | 10 (incl. Kimi K3) | — | — |
 | Ollama | 9 | — | — |
 | xAI | 11 | — | — |
+| Zhipu | 4 | — | — |
 | Volcengine | 5 | — | — |
 | MiniMax | 3 | — | — |
-| **Total** | **106** | **6** | **9** |
+| **Total** | **110** | **6** | **9** |
 
-106 chat + 6 embedding = the 112 bundled cards under `pkg/agentscope/model/models/`.
+110 chat + 6 embedding = the 116 bundled cards under `pkg/agentscope/model/models/`.
 The 9 TTS cards are a separate embed under `pkg/agentscope/tts/models/`. Verify
 with `find pkg/agentscope/model/models -name '*.yaml' | wc -l`.
 

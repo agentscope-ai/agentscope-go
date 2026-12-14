@@ -115,7 +115,7 @@ steps, see [Getting started](docs/getting-started.md).
 
 Adapters are available for **OpenAI** (Chat Completions and Responses),
 **Anthropic**, **DashScope**, **DeepSeek**, **Gemini**, **Moonshot**, **xAI**,
-**Ollama**, **Volcengine Ark** and **MiniMax**. See [provider configuration](docs/model-providers.md) and the
+**Ollama**, **Volcengine Ark**, **MiniMax** and **Zhipu (GLM)**. See [provider configuration](docs/model-providers.md) and the
 [adapter source](pkg/agentscope/model/) for options and defaults.
 
 Tool calling, multimodal input, thinking and usage reporting depend on the
