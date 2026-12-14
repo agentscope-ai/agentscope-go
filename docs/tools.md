@@ -351,7 +351,14 @@ The `rag/parser` package converts common file formats into `rag.Document` slices
 | `PDFParser` | `.pdf` | Stream-based text extraction (FlateDecode + plain text) |
 | `WordParser` | `.docx` | Extracts Word run text, preserving tabs and line breaks |
 | `ExcelParser` | `.xlsx` | Row-based text extraction from spreadsheets |
-| `PPTParser` | `.pptx` | Slide text extraction from Strict and Transitional PowerPoint files |
+| `PPTParser` | `.pptx` | Slide text in presentation order from Strict and Transitional PowerPoint files |
+
+`PPTParser` uses the one-based position in the presentation for `slide_number`
+and the slide portion of the document ID. Blank slides count toward the
+position but produce no chunks. If the slide list or its relationships cannot
+be resolved, the parser falls back to numbered slide filenames. Replace old
+index entries when reindexing decks whose slide order differs from those
+filenames to avoid stale references.
 
 ### Usage
 

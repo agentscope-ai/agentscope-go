@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,30 +43,13 @@ func (p *PPTParser) Parse(_ context.Context, r io.Reader, filename string) ([]ra
 		return nil, fmt.Errorf("ppt parser: invalid zip archive: %w", err)
 	}
 
-	// Find and sort slide files
-	type slideEntry struct {
-		number int
-		file   *zip.File
-	}
-	var slides []slideEntry
-	for _, f := range zipReader.File {
-		if strings.HasPrefix(f.Name, "ppt/slides/slide") && strings.HasSuffix(f.Name, ".xml") {
-			// Extract slide number from filename
-			numStr := f.Name[len("ppt/slides/slide") : len(f.Name)-len(".xml")]
-			num, err := strconv.Atoi(numStr)
-			if err != nil {
-				continue
-			}
-			slides = append(slides, slideEntry{number: num, file: f})
+	slides := presentationSlides(zipReader)
+	if slides == nil {
+		// Minimal archives may contain only the slide parts.
+		slides = numberedSlides(zipReader)
+		if len(slides) == 0 {
+			return nil, fmt.Errorf("ppt parser: no slides found in archive")
 		}
-	}
-
-	sort.Slice(slides, func(i, j int) bool {
-		return slides[i].number < slides[j].number
-	})
-
-	if len(slides) == 0 {
-		return nil, fmt.Errorf("ppt parser: no slides found in archive")
 	}
 
 	var docs []rag.Document
@@ -98,6 +82,116 @@ func (p *PPTParser) Parse(_ context.Context, r io.Reader, filename string) ([]ra
 		return nil, nil
 	}
 	return docs, nil
+}
+
+type pptSlide struct {
+	number int
+	file   *zip.File
+}
+
+func numberedSlides(zipReader *zip.Reader) []pptSlide {
+	var slides []pptSlide
+	for _, f := range zipReader.File {
+		if strings.HasPrefix(f.Name, "ppt/slides/slide") && strings.HasSuffix(f.Name, ".xml") {
+			// Extract slide number from filename
+			numStr := f.Name[len("ppt/slides/slide") : len(f.Name)-len(".xml")]
+			num, err := strconv.Atoi(numStr)
+			if err != nil {
+				continue
+			}
+			slides = append(slides, pptSlide{number: num, file: f})
+		}
+	}
+
+	sort.Slice(slides, func(i, j int) bool {
+		return slides[i].number < slides[j].number
+	})
+
+	return slides
+}
+
+// presentationSlides resolves the deck order, which can change independently
+// of part names. Return nil for incomplete metadata so the caller can fall
+// back for the entire deck without mixing two numbering schemes.
+func presentationSlides(z *zip.Reader) []pptSlide {
+	const (
+		transitional = "http://schemas.openxmlformats.org/presentationml/2006/main"
+		strict       = "http://purl.oclc.org/ooxml/presentationml/main"
+		rel          = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+		strictRel    = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+	)
+	var deck struct {
+		XMLName xml.Name `xml:"presentation"`
+		List    *struct {
+			XMLName xml.Name
+			Slides  []struct {
+				XMLName xml.Name
+				Attrs   []xml.Attr `xml:",any,attr"`
+			} `xml:"sldId"`
+		} `xml:"sldIdLst"`
+	}
+	if !decodePPTPart(z, "ppt/presentation.xml", &deck) || deck.List == nil {
+		return nil
+	}
+	ns := deck.XMLName.Space
+	if (ns != transitional && ns != strict) || deck.List.XMLName.Space != ns {
+		return nil
+	}
+	slides := make([]pptSlide, 0, len(deck.List.Slides))
+	if len(deck.List.Slides) == 0 {
+		return slides
+	}
+
+	var links struct {
+		XMLName xml.Name `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationships"`
+		Items   []struct {
+			ID     string `xml:"Id,attr"`
+			Type   string `xml:"Type,attr"`
+			Target string `xml:"Target,attr"`
+			Mode   string `xml:"TargetMode,attr"`
+		} `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationship"`
+	}
+	if !decodePPTPart(z, "ppt/_rels/presentation.xml.rels", &links) {
+		return nil
+	}
+	files := make(map[string]*zip.File, len(z.File))
+	for _, f := range z.File {
+		files[f.Name] = f
+	}
+	targets := make(map[string]*zip.File)
+	for _, link := range links.Items {
+		if link.Type != rel+"/slide" && link.Type != strictRel+"/slide" || link.Mode == "External" {
+			continue
+		}
+		name := link.Target
+		if !path.IsAbs(name) {
+			name = path.Join("ppt", name)
+		}
+		targets[link.ID] = files[strings.TrimPrefix(path.Clean(name), "/")]
+	}
+	for i, slide := range deck.List.Slides {
+		var id string
+		for _, attr := range slide.Attrs {
+			if attr.Name.Local == "id" && (attr.Name.Space == rel || attr.Name.Space == strictRel) {
+				id = attr.Value
+				break
+			}
+		}
+		if slide.XMLName.Space != ns || id == "" || targets[id] == nil {
+			return nil
+		}
+		slides = append(slides, pptSlide{number: i + 1, file: targets[id]})
+	}
+	return slides
+}
+
+func decodePPTPart(z *zip.Reader, name string, dst any) bool {
+	f, err := z.Open(name)
+	if err != nil {
+		return false
+	}
+	err = xml.NewDecoder(f).Decode(dst)
+	return f.Close() == nil && err == nil
 }
 
 // extractSlideText reads a slide XML file and extracts all text from <a:t> elements.

@@ -190,6 +190,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   its ID when several documents share metadata. It also leaves the caller's
   metadata unchanged.
 
+### Fixed — PowerPoint slide references
+
+- `PPTParser` now follows the presentation order for text, slide numbers
+  and document IDs after slides are moved. Rebuild affected indexes to
+  replace entries that used slide filenames for numbering.
+
 ## [v2.0.12] - 2026-11-26
 
 ### Fixed — turn statistics data race
