@@ -5,6 +5,7 @@ import (
 	"fmt"
 	pathpkg "path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -68,22 +69,28 @@ func (b *ToolBackend) ListDir(ctx context.Context, path string) ([]string, error
 }
 
 // Glob matches a single-level pattern within the workspace. It lists the
-// pattern's directory and applies filepath.Match to each entry — no shell is
+// pattern's directory and applies pathpkg.Match to each entry — no shell is
 // invoked, so it is injection-safe (recursive ** is not supported).
 func (b *ToolBackend) Glob(ctx context.Context, pattern string) ([]string, error) {
-	dir := filepath.Dir(pattern)
-	base := filepath.Base(pattern)
+	dir := pathpkg.Dir(pattern)
+	base := pathpkg.Base(pattern)
+	if strings.Contains(pattern, "**") || strings.ContainsAny(dir, "*?[") {
+		return nil, fmt.Errorf("workspace glob: unsupported recursive or wildcard directory pattern")
+	}
+	if _, err := pathpkg.Match(base, ""); err != nil {
+		return nil, err
+	}
 	fis, err := b.ws.ListFiles(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, fi := range fis {
-		if ok, _ := filepath.Match(base, fi.Name); ok {
+		if ok, _ := pathpkg.Match(base, fi.Name); ok {
 			if dir == "." {
 				out = append(out, fi.Name)
 			} else {
-				out = append(out, filepath.Join(dir, fi.Name))
+				out = append(out, pathpkg.Join(dir, fi.Name))
 			}
 		}
 	}
@@ -185,4 +192,63 @@ func (b *ToolBackend) jailPath(p string) (string, error) {
 	// E2B, OpenSandbox) and for bubblewrap, whose BasePath is a HOST path while
 	// the sandbox sees that directory as "/".
 	return cleaned, nil
+}
+
+// WalkFiles visits workspace files in lexical order without invoking a shell.
+func (b *ToolBackend) WalkFiles(ctx context.Context, root string, visit func(string, int64) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root = pathpkg.Clean(root)
+	if root != "." {
+		if _, err := b.jailPath(root); err != nil {
+			return err
+		}
+		entries, err := b.ws.ListFiles(ctx, pathpkg.Dir(root))
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.Name == pathpkg.Base(root) && !entry.IsDir {
+				return visit(root, entry.Size)
+			}
+		}
+	}
+	return b.walkDir(ctx, root, 0, visit)
+}
+
+func (b *ToolBackend) walkDir(ctx context.Context, dir string, depth int, visit func(string, int64) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A provider can report a directory cycle without exposing file identities.
+	if depth > 128 {
+		return fmt.Errorf("workspace: directory traversal too deep at %q", dir)
+	}
+	entries, err := b.ws.ListFiles(ctx, dir)
+	if err != nil {
+		return err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.Name == "." || entry.Name == ".." {
+			continue
+		}
+		if entry.Name == "" || strings.ContainsAny(entry.Name, "/\\") {
+			return fmt.Errorf("workspace: invalid entry %q", entry.Name)
+		}
+		name := pathpkg.Join(dir, entry.Name)
+		if entry.IsDir {
+			err = b.walkDir(ctx, name, depth+1, visit)
+		} else {
+			err = visit(name, entry.Size)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

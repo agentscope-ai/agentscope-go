@@ -2,11 +2,13 @@ package tool
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -127,11 +129,6 @@ func parseGrepOptions(args map[string]any) (*grepOptions, error) {
 	if v, ok := args["path"].(string); ok && v != "" {
 		searchPath = v
 	}
-	searchPath, err := filepath.Abs(searchPath)
-	if err != nil {
-		return nil, fmt.Errorf("invalid path: %w", err)
-	}
-
 	include, _ := args["include"].(string)
 
 	globFilter, _ := args["glob"].(string)
@@ -269,6 +266,13 @@ func (t *grepTool) Execute(ctx context.Context, args map[string]any) (*ToolRespo
 		return NewErrorResponse(err), nil
 	}
 
+	if b, ok := searchBackend(ctx); ok {
+		return t.backendGrep(ctx, b, opts)
+	}
+	opts.searchPath, err = filepath.Abs(opts.searchPath)
+	if err != nil {
+		return NewErrorResponse(fmt.Errorf("invalid path: %w", err)), nil
+	}
 	// Try ripgrep first (much faster for large codebases)
 	if result, err := t.tryRipgrep(ctx, opts); err == nil {
 		return result, nil
@@ -276,6 +280,52 @@ func (t *grepTool) Execute(ctx context.Context, args map[string]any) (*ToolRespo
 
 	// Fallback to Go implementation
 	return t.goGrep(opts)
+}
+
+type backendFileWalker interface {
+	WalkFiles(context.Context, string, func(string, int64) error) error
+}
+
+func (t *grepTool) backendGrep(ctx context.Context, b Backend, opts *grepOptions) (*ToolResponse, error) {
+	if !validSearchPath(opts.searchPath) {
+		return NewErrorResponse(fmt.Errorf("grep: expected a workspace-relative path")), nil
+	}
+	walker, ok := b.(backendFileWalker)
+	if opts.fileType != "" || strings.Contains(opts.include, "/") || strings.Contains(opts.include, "**") {
+		return NewErrorResponse(fmt.Errorf("backend grep: unsupported type or directory filter")), nil
+	}
+	if !ok {
+		return NewErrorResponse(fmt.Errorf("backend grep: file traversal unsupported")), nil
+	}
+	return t.searchFiles(opts, func(visit func(string, *bufio.Scanner) error) error {
+		return walker.WalkFiles(ctx, path.Clean(opts.searchPath), func(name string, size int64) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if size > MaxFileSize {
+				return nil
+			}
+			if opts.include != "" {
+				match, err := path.Match(opts.include, path.Base(name))
+				if err != nil || !match {
+					return err
+				}
+			}
+			data, err := b.ReadFile(ctx, name)
+			if err != nil {
+				return err
+			}
+			if len(data) > MaxFileSize {
+				return nil
+			}
+			scanner := bufio.NewScanner(bytes.NewReader(data))
+			scanner.Buffer(nil, MaxFileSize+1)
+			if err := visit(name, scanner); err != nil {
+				return err
+			}
+			return scanner.Err()
+		})
+	})
 }
 
 func (t *grepTool) tryRipgrep(ctx context.Context, opts *grepOptions) (*ToolResponse, error) {
@@ -360,6 +410,26 @@ func (t *grepTool) tryRipgrep(ctx context.Context, opts *grepOptions) (*ToolResp
 }
 
 func (t *grepTool) goGrep(opts *grepOptions) (*ToolResponse, error) {
+	var includeRe *regexp.Regexp
+	if opts.include != "" {
+		includeRe, _ = regexp.Compile(globToRegex(opts.include))
+	}
+	return t.searchFiles(opts, func(visit func(string, *bufio.Scanner) error) error {
+		return filepath.Walk(opts.searchPath, func(name string, info os.FileInfo, err error) error {
+			if err != nil || info.IsDir() || info.Size() > MaxFileSize || (includeRe != nil && !includeRe.MatchString(info.Name())) {
+				return nil
+			}
+			f, err := os.Open(name)
+			if err != nil {
+				return nil
+			}
+			defer f.Close() //nolint:errcheck
+			return visit(name, bufio.NewScanner(f))
+		})
+	})
+}
+
+func (t *grepTool) searchFiles(opts *grepOptions, walk func(func(string, *bufio.Scanner) error) error) (*ToolResponse, error) {
 	patternStr := opts.pattern
 
 	// Fixed strings: escape regex metacharacters
@@ -382,12 +452,6 @@ func (t *grepTool) goGrep(opts *grepOptions) (*ToolResponse, error) {
 		return NewErrorResponse(fmt.Errorf("invalid regex: %w", err)), nil
 	}
 
-	var includeRe *regexp.Regexp
-	if opts.include != "" {
-		globRe := globToRegex(opts.include)
-		includeRe, _ = regexp.Compile(globRe)
-	}
-
 	// Resolve effective context lines
 	beforeCtx, afterCtx := opts.beforeContext, opts.afterContext
 	if opts.combinedContext > 0 {
@@ -407,156 +471,74 @@ func (t *grepTool) goGrep(opts *grepOptions) (*ToolResponse, error) {
 	maxCollect := opts.page * opts.pageSize
 
 	var results []string
-	switch opts.outputMode {
-	case "files_with_matches":
-		results = t.goGrepFiles(re, includeRe, opts.searchPath, maxCollect)
-	case "count":
-		results = t.goGrepCount(re, includeRe, opts.searchPath, maxCollect)
-	default:
-		results = t.goGrepContent(re, includeRe, opts.searchPath, beforeCtx, afterCtx, maxPerFile, maxCollect)
-	}
+	err = walk(func(fpath string, scanner *bufio.Scanner) error {
+		if opts.outputMode == "files_with_matches" || opts.outputMode == "count" {
+			count := 0
+			for scanner.Scan() {
+				if re.MatchString(scanner.Text()) {
+					count++
+					if opts.outputMode == "files_with_matches" {
+						break
+					}
+				}
+			}
+			if count > 0 {
+				if opts.outputMode == "count" {
+					fpath = fmt.Sprintf("%s:%d", fpath, count)
+				}
+				results = append(results, fpath)
+			}
+		} else {
+			var allLines []string
+			for scanner.Scan() {
+				allLines = append(allLines, scanner.Text())
+			}
 
+			matchesInFile := 0
+			for lineNo, line := range allLines {
+				if matchesInFile >= maxPerFile || len(results) >= maxCollect {
+					break
+				}
+				if re.MatchString(line) {
+					if beforeCtx > 0 || afterCtx > 0 {
+						// Add context lines
+						start := lineNo - beforeCtx
+						if start < 0 {
+							start = 0
+						}
+						end := lineNo + afterCtx + 1
+						if end > len(allLines) {
+							end = len(allLines)
+						}
+						for i := start; i < end; i++ {
+							prefix := "-"
+							if i == lineNo {
+								prefix = ":"
+							}
+							results = append(results, fmt.Sprintf("%s%s%d%s%s", fpath, prefix, i+1, prefix, allLines[i]))
+						}
+						if end < len(allLines) {
+							results = append(results, "--")
+						}
+					} else {
+						results = append(results, fmt.Sprintf("%s:%d:%s", fpath, lineNo+1, line))
+					}
+					matchesInFile++
+				}
+			}
+		}
+		if len(results) >= maxCollect {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if err != nil && err != filepath.SkipAll {
+		return NewErrorResponse(fmt.Errorf("grep: %w", err)), nil
+	}
 	if len(results) == 0 {
 		return NewTextResponse("No matches found."), nil
 	}
-
 	return t.paginateResults(results, opts), nil
-}
-
-func (t *grepTool) goGrepContent(re *regexp.Regexp, includeRe *regexp.Regexp, searchPath string, beforeCtx, afterCtx, maxPerFile, maxResults int) []string {
-	var results []string
-	_ = filepath.Walk(searchPath, func(fpath string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || len(results) >= maxResults {
-			if len(results) >= maxResults {
-				return filepath.SkipAll
-			}
-			return nil
-		}
-		if includeRe != nil && !includeRe.MatchString(info.Name()) {
-			return nil
-		}
-		if info.Size() > MaxFileSize {
-			return nil
-		}
-
-		f, err := os.Open(fpath)
-		if err != nil {
-			return nil
-		}
-		defer f.Close() //nolint:errcheck
-
-		scanner := bufio.NewScanner(f)
-		var allLines []string
-		for scanner.Scan() {
-			allLines = append(allLines, scanner.Text())
-		}
-
-		matchesInFile := 0
-		for lineNo, line := range allLines {
-			if matchesInFile >= maxPerFile || len(results) >= maxResults {
-				break
-			}
-			if re.MatchString(line) {
-				if beforeCtx > 0 || afterCtx > 0 {
-					// Add context lines
-					start := lineNo - beforeCtx
-					if start < 0 {
-						start = 0
-					}
-					end := lineNo + afterCtx + 1
-					if end > len(allLines) {
-						end = len(allLines)
-					}
-					for i := start; i < end; i++ {
-						prefix := "-"
-						if i == lineNo {
-							prefix = ":"
-						}
-						results = append(results, fmt.Sprintf("%s%s%d%s%s", fpath, prefix, i+1, prefix, allLines[i]))
-					}
-					if end < len(allLines) {
-						results = append(results, "--")
-					}
-				} else {
-					results = append(results, fmt.Sprintf("%s:%d:%s", fpath, lineNo+1, line))
-				}
-				matchesInFile++
-			}
-		}
-		return nil
-	})
-	return results
-}
-
-func (t *grepTool) goGrepFiles(re *regexp.Regexp, includeRe *regexp.Regexp, searchPath string, maxResults int) []string {
-	var results []string
-	_ = filepath.Walk(searchPath, func(fpath string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || len(results) >= maxResults {
-			if len(results) >= maxResults {
-				return filepath.SkipAll
-			}
-			return nil
-		}
-		if includeRe != nil && !includeRe.MatchString(info.Name()) {
-			return nil
-		}
-		if info.Size() > MaxFileSize {
-			return nil
-		}
-
-		f, err := os.Open(fpath)
-		if err != nil {
-			return nil
-		}
-		defer f.Close() //nolint:errcheck
-
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			if re.MatchString(scanner.Text()) {
-				results = append(results, fpath)
-				return nil
-			}
-		}
-		return nil
-	})
-	return results
-}
-
-func (t *grepTool) goGrepCount(re *regexp.Regexp, includeRe *regexp.Regexp, searchPath string, maxResults int) []string {
-	var results []string
-	_ = filepath.Walk(searchPath, func(fpath string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() || len(results) >= maxResults {
-			if len(results) >= maxResults {
-				return filepath.SkipAll
-			}
-			return nil
-		}
-		if includeRe != nil && !includeRe.MatchString(info.Name()) {
-			return nil
-		}
-		if info.Size() > MaxFileSize {
-			return nil
-		}
-
-		f, err := os.Open(fpath)
-		if err != nil {
-			return nil
-		}
-		defer f.Close() //nolint:errcheck
-
-		count := 0
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			if re.MatchString(scanner.Text()) {
-				count++
-			}
-		}
-		if count > 0 {
-			results = append(results, fmt.Sprintf("%s:%d", fpath, count))
-		}
-		return nil
-	})
-	return results
 }
 
 func (t *grepTool) paginateResults(lines []string, opts *grepOptions) *ToolResponse {
