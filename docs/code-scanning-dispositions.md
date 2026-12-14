@@ -183,8 +183,9 @@ that is re-triaged when the fix merges and main is re-analyzed.
 - **Vulnerabilities (#28)**: Scorecard checks the dependency graph against
   OSV. At `b81fddf`, the separate `govulncheck` workflow was advisory while
   Go 1.25 support prevented the standard-library and `x/net` upgrades.
-  The unreleased module includes the Echo, gRPC and quic-go updates from
-  PR #274, raises the minimum to Go 1.26.12 and selects `x/net` v0.64.0.
+  The unreleased module raises the minimum to Go 1.26.12 and selects
+  `x/net` v0.64.0. Follow-up updates to Echo, gRPC and OpenTelemetry address
+  package and module matches left after PR #274 and the toolchain upgrade.
   The security job now fails on reachable findings from `govulncheck ./pkg/...`
   or a scan error. A clean run can still leave OSV matches in unused code.
   Recheck Scorecard on the updated default branch before closing this alert

@@ -13,9 +13,10 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ### Security — dependency bumps
 
-- Bump `github.com/labstack/echo/v4` to v4.16.0, `google.golang.org/grpc` to
-  v1.83.1 and `github.com/quic-go/quic-go` to v0.59.1 to clear their
-  govulncheck-called advisories.
+- Upgrade Echo v4 to v4.16.3, gRPC to v1.83.2, quic-go to v0.59.1 and the
+  OpenTelemetry API and trace modules to v1.47.0. These updates address
+  both reachable vulnerabilities and additional advisories that
+  `govulncheck` flagged only at the package or module level.
 - **BREAKING (build requirement)** Raise the Go minimum from 1.25.0 to
   1.26.12 and upgrade `golang.org/x/net` to v0.64.0 for the standard-library
   and HTTP/2 fixes tracked in #170 (Scorecard alert #28). Update local and
