@@ -351,7 +351,14 @@ The `rag/parser` package converts common file formats into `rag.Document` slices
 | `PDFParser` | `.pdf` | Stream-based text extraction (FlateDecode + plain text) |
 | `WordParser` | `.docx` | Extracts Word run text, preserving tabs and line breaks |
 | `ExcelParser` | `.xlsx` | Row-based text extraction from spreadsheets |
-| `PPTParser` | `.pptx` | Slide text extraction from Strict and Transitional PowerPoint files |
+| `PPTParser` | `.pptx` | Slide text in presentation order from Strict and Transitional PowerPoint files |
+
+`PPTParser` uses the one-based position in the presentation for `slide_number`
+and the slide portion of the document ID. Blank slides count toward the
+position but produce no chunks. If the slide list or its relationships cannot
+be resolved, the parser falls back to numbered slide filenames. Replace old
+index entries when reindexing decks whose slide order differs from those
+filenames to avoid stale references.
 
 ### Usage
 
@@ -425,6 +432,9 @@ The `rag` package supports multiple vector store backends for document retrieval
 
 `InMemoryIndex.Query` requires a positive `topK`. A positive value larger
 than the index size returns all available documents.
+The index does not compute relevance, so results have a zero `Score`
+even if the documents came from a previous search. `AddDocuments` leaves
+the caller's scores unchanged.
 
 ```go
 index := rag.NewInMemoryIndex()
@@ -498,7 +508,13 @@ idx := rag.NewRerankedIndex(baseIndex, rr, 3)
 ```
 
 The prompt bound shrinks the per-document budget rather than dropping candidates,
-because a dropped candidate would score 0 and sink in the ranking. Document text
+because a dropped candidate would score 0 and sink in the ranking. It counts
+the instruction, query, labels, line breaks and any truncation marks. Cached
+scores need no prompt space. If even one rune per nonempty uncached document
+cannot fit alongside the fixed text, reranking returns an error before calling
+the model. Increase the limit, shorten the query or fetch fewer candidates.
+
+Document text
 is interpolated into the judge prompt as-is, so adversarial corpus content can
 influence scores. Compared with a real cross-encoder this costs more latency and
 tokens per uncached batch, and the scores are only as calibrated as the judge
