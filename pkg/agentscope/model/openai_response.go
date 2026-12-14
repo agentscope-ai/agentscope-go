@@ -14,11 +14,15 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/formatter"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
 
 // OpenAIResponseConfig configures the OpenAI Responses API model.
 type OpenAIResponseConfig struct {
+	// RaiseOnContentPolicy classifies explicit Responses policy codes. Default false.
+	RaiseOnContentPolicy bool
+
 	APIKey          string
 	SecretAPIKey    SecretStr // Preferred over APIKey. Use model.NewSecretStr(key).
 	Model           string
@@ -312,6 +316,19 @@ func (m *openaiResponseModel) doRequest(ctx context.Context, body map[string]any
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
+		if m.cfg.RaiseOnContentPolicy {
+			status := &httpx.StatusError{StatusCode: resp.StatusCode, Body: b}
+			if policy, ok := normalizeContentPolicy(status, "openai", true).(*ContentPolicyError); ok {
+				switch strings.ToLower(policy.OriginalCode) {
+				case "bio_policy", "misalignment_policy_violation":
+					policy.RequiresReview = true
+				}
+				if policy.RequestID == "" {
+					policy.RequestID = resp.Header.Get("x-request-id")
+				}
+				return nil, policy
+			}
+		}
 		return nil, fmt.Errorf("openai response: HTTP %d: %s", resp.StatusCode, string(b))
 	}
 	return resp.Body, nil

@@ -14,6 +14,8 @@ const defaultDashScopeBaseURL = "https://dashscope.aliyuncs.com/compatible-mode/
 
 // DashScopeChatModel calls Alibaba Cloud DashScope (Qwen) models via the OpenAI-compatible API.
 type DashScopeChatModel struct {
+	raiseOnContentPolicy bool
+
 	apiKey         string
 	baseURL        string
 	model          string
@@ -23,6 +25,9 @@ type DashScopeChatModel struct {
 
 // DashScopeConfig configures DashScopeChatModel.
 type DashScopeConfig struct {
+	// RaiseOnContentPolicy classifies explicit input-policy rejections. Default false.
+	RaiseOnContentPolicy bool
+
 	APIKey       string
 	SecretAPIKey SecretStr // Preferred over APIKey. Use model.NewSecretStr(key).
 	BaseURL      string    // Optional, defaults to DashScope compatible endpoint
@@ -50,11 +55,12 @@ func NewDashScopeChatModel(cfg DashScopeConfig) (*DashScopeChatModel, error) { /
 		defHeaders = cfg.ClientOptions.DefaultHeaders
 	}
 	return &DashScopeChatModel{
-		apiKey:         apiKey,
-		baseURL:        base,
-		model:          cfg.Model,
-		defaultHeaders: defHeaders,
-		httpClient:     defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions),
+		raiseOnContentPolicy: cfg.RaiseOnContentPolicy,
+		apiKey:               apiKey,
+		baseURL:              base,
+		model:                cfg.Model,
+		defaultHeaders:       defHeaders,
+		httpClient:           defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions),
 	}, nil
 }
 
@@ -97,7 +103,7 @@ func (m *DashScopeChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts
 			"Authorization": "Bearer " + m.apiKey,
 		}, m.defaultHeaders),
 	); err != nil {
-		return nil, fmt.Errorf("dashscope: %w", err)
+		return nil, normalizeContentPolicy(fmt.Errorf("dashscope: %w", err), "dashscope", m.raiseOnContentPolicy)
 	}
 
 	return parseOpenAIResponse(&parsed, msgs)
@@ -133,7 +139,7 @@ func (m *DashScopeChatModel) ChatStream(ctx context.Context, msgs []*message.Msg
 		}, m.defaultHeaders),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("dashscope: %w", err)
+		return nil, normalizeContentPolicy(fmt.Errorf("dashscope: %w", err), "dashscope", m.raiseOnContentPolicy)
 	}
 
 	outCh := make(chan ChatResponse, 16)
