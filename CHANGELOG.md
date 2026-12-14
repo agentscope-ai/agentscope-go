@@ -16,6 +16,24 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   and HTTP causes. Responses safety codes retain unknown phase and explicit
   review requirements.
 
+### Changed — AgentScope Studio web UI refactor
+
+- Rebuilt the embedded Studio frontend as native ES modules (no build step) with
+  a reactive store and per-message views that own their DOM, fixing the
+  session-switch / concurrent-stream cross-wiring bug class. Streaming appends
+  text incrementally and renders Markdown once per block, preserving selection
+  and scroll position.
+- New spectral brand design system (AgentScope cyan→blue→violet), embedded Inter
+  and Space Grotesk fonts, editorial welcome with a live agent-loop preview,
+  elevated answer containers, code blocks with language tags and copy buttons,
+  and collapsible thinking / tool / result cards.
+- Accessibility: proper list/dialog/alertdialog roles, dialog focus trap and
+  restore, `role=log` transcript with a separate polite status, AA contrast,
+  skip link, keyboard support and reduced-motion handling.
+- Frontend unit tests (`node --test` with a dependency-free dev-only DOM shim,
+  `tests/dom-shim.js`; no `npm install`) run in a new `webui-frontend` CI job. The shipped UI remains dependency-free with no build
+  step; see `docs/webui.md`.
+
 ### Fixed — loop rejects non-positive MaxIters
 
 - `loop.Loop` now fails fast with a clear error when `MaxIters` is zero or

@@ -1,144 +1,90 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <title>AgentScope Studio</title>
-  <link rel="stylesheet" href="/static/style.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#x1F916;</text></svg>">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/img/agentscope.svg" type="image/svg+xml">
 </head>
 <body>
+  <a class="skip-link" href="#chat-input">Skip to composer</a>
   <div id="app">
-    <!-- Sidebar -->
-    <aside id="sidebar">
+    <aside id="sidebar" aria-label="Sessions">
       <div class="sidebar-header">
-        <h1 class="logo">AgentScope<span class="logo-accent">Studio</span></h1>
+        <h1 class="logo">
+          <img src="/img/agentscope.svg" alt="">
+          <span class="logo-text">AgentScope</span><span class="logo-accent">Studio</span>
+        </h1>
         <span class="version">Go</span>
       </div>
-
-      <button id="btn-new-session" class="btn btn-primary btn-block">
-        + New Session
-      </button>
-
+      <div class="sidebar-cta">
+        <button id="btn-new-session" class="btn btn-primary btn-block" type="button"></button>
+      </div>
       <div class="sidebar-section">
         <h3 class="section-title">Sessions</h3>
-        <div id="session-list" class="session-list">
-          <div class="empty-state">No sessions yet</div>
-        </div>
+        <div id="session-list" class="session-list" role="list"></div>
       </div>
-
       <div class="sidebar-footer">
-        <button id="btn-models" class="btn btn-ghost btn-block btn-sm">
-          Models
-        </button>
+        <button id="btn-models" class="btn btn-ghost btn-block btn-sm" type="button"></button>
         <div class="footer-info">
-          <span id="connection-status" class="status-dot status-ok"></span>
-          <span class="footer-text">agentscope-go</span>
+          <span id="connection-status" class="status-dot" role="status"></span>
+          <span class="footer-text" id="connection-text">agentscope-go</span>
         </div>
       </div>
     </aside>
 
-    <!-- Main Content -->
     <main id="main">
-      <!-- Welcome Screen -->
       <div id="welcome-screen" class="welcome">
-        <div class="welcome-content">
-          <div class="welcome-icon">AS</div>
-          <h2>AgentScope Studio</h2>
-          <p>Create a new session to start chatting with an AI agent.</p>
-          <p class="welcome-sub">
-            Supports streaming responses, thinking blocks, tool calls, and human-in-the-loop confirmation.
-          </p>
-          <button class="btn btn-primary" onclick="showNewSessionDialog()">
-            Create Session
-          </button>
+        <div class="welcome-grid">
+          <div class="welcome-copy">
+            <span class="welcome-eyebrow">AgentScope · Go</span>
+            <h2>Observe every<br><span class="grad">reasoning step.</span></h2>
+            <p class="welcome-sub">A precision console for steering agents — streaming thought, live tool calls and human-in-the-loop control.</p>
+            <p class="welcome-hint">Create a session to begin. Nothing leaves your service.</p>
+            <div class="welcome-actions">
+              <button id="btn-welcome-create" class="btn btn-primary" type="button"></button>
+            </div>
+            <div class="feature-row" id="feature-row"></div>
+          </div>
+          <div class="welcome-preview" aria-hidden="true">
+            <div class="preview-title"><span class="live-dot"></span> agent loop · preview</div>
+            <div class="preview-step"><span class="step-icon think"></span><span class="step-body"><span class="step-label">Reasoning</span><span class="step-text">plan → check conditions for Paris…</span></span></div>
+            <div class="preview-step"><span class="step-icon tool"></span><span class="step-body"><span class="step-label">get_weather</span><span class="step-text">{"location":"Paris"} → 22°C sunny</span></span></div>
+            <div class="preview-step"><span class="step-icon answer"></span><span class="step-body"><span class="step-label">Answer</span><span class="step-text">Sunny, 22°C — perfect for a walk.</span></span></div>
+          </div>
         </div>
       </div>
 
-      <!-- Chat View (hidden by default) -->
       <div id="chat-view" class="chat-view hidden">
         <div class="chat-header">
           <div class="chat-header-info">
+            <button id="btn-sidebar-toggle" class="btn btn-ghost btn-icon btn-sm sidebar-toggle" type="button" aria-label="Toggle sessions"></button>
             <h2 id="chat-session-name">Session</h2>
             <span id="chat-session-id" class="session-id-badge"></span>
           </div>
           <div class="chat-header-actions">
-            <button id="btn-stop" class="btn btn-danger btn-sm hidden" onclick="stopGeneration()">
-              Stop
-            </button>
-            <button class="btn btn-ghost btn-sm" onclick="deleteCurrentSession()">
-              Delete
-            </button>
+            <button id="btn-stop" class="btn btn-danger btn-sm hidden" type="button"></button>
+            <button id="btn-delete-session" class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Delete session"></button>
           </div>
         </div>
-
-        <div id="chat-messages" class="chat-messages">
-          <!-- Messages will be appended here -->
-        </div>
-
-        <div id="confirm-bar" class="confirm-bar hidden">
-          <div class="confirm-content">
-            <span class="confirm-label">Agent wants to execute tool calls:</span>
-            <div id="confirm-tools" class="confirm-tools"></div>
-            <div class="confirm-actions">
-              <button class="btn btn-primary btn-sm" onclick="confirmAllTools(true)">Approve All</button>
-              <button class="btn btn-danger btn-sm" onclick="confirmAllTools(false)">Reject All</button>
+        <div id="chat-messages" class="chat-messages" role="log" aria-live="off"></div>
+        <div id="confirm-bar" class="confirm-bar hidden"></div>
+        <div class="composer">
+          <div class="composer-inner">
+            <div class="composer-field">
+              <textarea id="chat-input" rows="1" placeholder="Message the agent…" aria-label="Message"></textarea>
             </div>
+            <button id="btn-send" class="btn btn-primary btn-icon" type="button" aria-label="Send message"></button>
           </div>
-        </div>
-
-        <div class="chat-input-container">
-          <div class="chat-input-wrapper">
-            <textarea
-              id="chat-input"
-              placeholder="Type a message..."
-              rows="1"
-              onkeydown="handleInputKeydown(event)"
-              oninput="autoResize(this)"
-            ></textarea>
-            <button id="btn-send" class="btn btn-send" onclick="sendMessage()">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
-              </svg>
-            </button>
-          </div>
+          <div class="composer-hint"><kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line</div>
         </div>
       </div>
     </main>
   </div>
-
-  <!-- New Session Dialog -->
-  <div id="dialog-overlay" class="dialog-overlay hidden" onclick="closeDialog(event)">
-    <div class="dialog" onclick="event.stopPropagation()">
-      <h3 class="dialog-title">New Session</h3>
-      <div class="form-group">
-        <label for="input-agent-name">Agent Name</label>
-        <input type="text" id="input-agent-name" value="assistant" placeholder="assistant">
-      </div>
-      <div class="form-group">
-        <label for="input-system-prompt">System Prompt</label>
-        <textarea id="input-system-prompt" rows="3" placeholder="You are a helpful assistant.">You are a helpful assistant.</textarea>
-      </div>
-      <div class="dialog-actions">
-        <button class="btn btn-ghost" onclick="hideDialog()">Cancel</button>
-        <button class="btn btn-primary" onclick="createSession()">Create</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Models Dialog -->
-  <div id="models-overlay" class="dialog-overlay hidden" onclick="closeModelsDialog(event)">
-    <div class="dialog dialog-wide" onclick="event.stopPropagation()">
-      <h3 class="dialog-title">Available Models</h3>
-      <div id="models-content" class="models-content">
-        <div class="loading">Loading models...</div>
-      </div>
-      <div class="dialog-actions">
-        <button class="btn btn-ghost" onclick="hideModelsDialog()">Close</button>
-      </div>
-    </div>
-  </div>
-
-  <script src="/static/app.js"></script>
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite"></div>
+  <span id="sr-status" class="sr-only" role="status" aria-live="polite"></span>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>
