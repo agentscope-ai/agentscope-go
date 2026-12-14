@@ -58,11 +58,41 @@ an error result, and the goal pipeline's agent adapters fail the step.
 The loop bridge, compression and structured-output helper calls retain their
 existing buffered paths. A stream-aware middleware API is separate future work.
 
+## One-time text continuation
+
+For ordinary reasoning steps using a `*model.OpenAIChatModel`, opt in with
+`agent.WithLengthContinuation(firstTokens, totalTokens)`:
+
+```go
+// chat is a *model.OpenAIChatModel.
+a := agent.NewUnifiedAgent("writer", "Write a short report.", chat,
+    agent.WithLengthContinuation(1024, 1536))
+```
+
+The first request sets `max_completion_tokens` to the smaller limit. If it
+returns only text, stops for `length` and reports 900 output tokens, the
+second request can use at most 636. Either nonpositive limit disables the
+option. Missing, zero or over-limit usage on a truncated response prevents
+continuation. A second `length` stop, a spent budget or a failed continuation
+ends the reply with an error. The provider must honor the limits and report
+usage; the agent cannot retract deltas already displayed.
+
+The second request includes the partial answer and asks for just the suffix.
+It sends no tools. The SDK appends new text to the same block and stores one
+assistant reply, without the temporary prompt. It does not guess whether the
+model itself repeated words. Both requests share one iteration and one model
+operation: `ModelCallEnd` reports combined usage, while `turn_stats` counts
+two calls. There is no compression, retry or fallback between the two.
+
+Structured output, forced final summaries and buffered paths keep their
+existing behavior. Tool calls, thinking and refusals are not continuable.
+This is a narrower version of [Python's bounded continuation](https://github.com/agentscope-ai/agentscope/pull/4527).
+
 ## Failure and cancellation
 
 Once a stream is established, the agent does not retry or switch models after
 failure. A terminal error, channel closure without a final response, inconsistent
-final content, length-limited completion or content-filtered completion ends the
+final content, uncontinued length stop or content-filtered completion ends the
 model operation with an error. The failing generation is not committed to Agent
 history; earlier successful tool rounds remain. Already displayed text cannot be
 retracted and must be treated as incomplete when `ReplyEndEvent` reports failure.

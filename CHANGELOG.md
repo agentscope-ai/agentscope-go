@@ -11,6 +11,68 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Volcengine input policy errors
+
+- Set `VolcengineConfig.RaiseOnContentPolicy` to receive a typed
+  `ContentPolicyError` for explicit Ark input text and image blocks in
+  `Chat` and during `ChatStream` setup. The option defaults to false.
+
+### Fixed — Reranker prompt size
+
+- `LLMReranker` now includes the full prompt header, candidate labels, line
+  breaks and ellipses in `WithLLMRerankerPromptRunes`. If the minimum prompt
+  cannot fit, it returns an error before calling the model.
+
+### Fixed — Redis message history
+
+- `RedisFullStorage` uses atomic updates for the ordered JSON message index
+  when the injected client implements `RedisAtomicUpdater`. Legacy clients
+  retain per-instance locking (#239, item 14).
+
+### Fixed — MCP tool results
+
+- Preserve embedded resource text, blobs and audio in tool results across the
+  stdio, bare HTTP and Streamable HTTP clients.
+
+### Added — Zhipu (GLM) Chat Completions adapter
+
+- `model.NewZhipuChatModel` targets the BigModel OpenAI-compatible endpoint with
+  GLM request rules: the thinking toggle applies to GLM-4.5 and newer, GLM-5.3/5.4
+  reject disabling it, `reasoning_effort` is forwarded from GLM-5.2, and
+  `tool_choice` is downgraded to `auto` (with `ToolChoice.Tools` filtering)
+  because GLM accepts no other mode. `reasoning_content` becomes thinking blocks
+  and the `sensitive` finish reason normalizes to `content_filter`.
+- Four `zhipu` model cards (`glm-4.6`, `glm-5.2`, `glm-5.3`, `glm-5.4`) join the
+  embedded catalog alongside the existing DashScope GLM cards. App/credential
+  registration for `zhipu` is not part of this change.
+
+### Added — local workspace snapshots
+
+- Local workspaces can capture, compare and restore selected files through the optional `Snapshotter` interface (#241, item 1).
+
+### Fixed — Studio session switching
+
+- Returning to a previously visited session clears the previous session's
+  messages from the chat pane. Reselecting the active session keeps its messages.
+
+### Fixed — PDF page citations
+
+- PDF retrieval chunks are created per physical page and carry a one-based page
+  number. ReAct includes the page in retrieved context; older indexes remain
+  readable and must be rebuilt to add page numbers.
+
+### Added
+
+- `agent.WithLengthContinuation` lets `UnifiedAgent` continue a length-limited
+  OpenAI Chat Completions text stream once within a shared output budget.
+  See [agent streaming](docs/streaming.md#one-time-text-continuation).
+
+### Fixed — queued conversation compaction
+
+- When `WithReplyRecovery` is enabled, a failed checkpoint of steered input
+  returns its error to `Conversation.Compact` callers in the same batch
+  instead of leaving them waiting after the turn ends.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
@@ -35,6 +97,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   retries and failover; established streams never replay a blocked response.
   Compression and structured-output helpers preserve the error, and the OpenAI
   server reports `400 content_filter`. Provider detection remains opt-in.
+
+### Fixed — inline text in Excel workbooks
+
+- `ExcelParser` now reads plain and rich inline strings from the first worksheet.
+  Previously, it dropped those cells' text and could return no documents for
+  a sheet containing only inline strings.
 
 ### Fixed — file memory append boundaries
 
@@ -167,6 +235,18 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - Add opt-in output content-policy classification for OpenAI Chat, Anthropic and
   Gemini. Check `ChatResponse.Error` for `*model.ContentPolicyError`; the agent
   retry/failover policy and input-side provider mapping remain future work.
+
+### Fixed — Qdrant text indexing
+
+- `QdrantTextIndex.AddDocuments` keeps each document's text and vector with
+  its ID when several documents share metadata. It also leaves the caller's
+  metadata unchanged.
+
+### Fixed — PowerPoint slide references
+
+- `PPTParser` now follows the presentation order for text, slide numbers
+  and document IDs after slides are moved. Rebuild affected indexes to
+  replace entries that used slide filenames for numbering.
 
 ## [v2.0.12] - 2026-11-26
 
@@ -654,7 +734,6 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   kimi-k3.1-pro/-highspeed, dashscope, ollama, deepseek and xAI additions,
   MiniMax cards, and a new `volcengine` set. `claude-sonnet-4-5` is now
   deprecated per upstream. 112 cards total across 10 providers. Part of #138.
-
 
 ### Fixed — Anthropic tool-result history
 
@@ -1880,7 +1959,6 @@ so a truncated stream is reported but not retried.
   20-goroutine `-race` test
 - **`hub` client-name sanitization collapses invalid-character runs**
   (exact Python `re.sub` parity: `a..b` → `a-b`)
-
 
 ### Added — workspace sharing + artifacts (Phase 3)
 - **Workspace sharing** (Python #1951 semantics): `WorkspaceManager` now
