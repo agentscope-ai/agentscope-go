@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -345,6 +346,75 @@ func TestQdrantTextIndexIngestionDoesNotPanic(t *testing.T) {
 	docs := []Document{{ID: "00000000-0000-0000-0000-000000000001", Content: "hello", Meta: map[string]any{"tenant": "alpha"}}}
 	if err := idx.AddDocuments(ctx, docs); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type qdrantBatchEmbedder map[string][]float32
+
+func (e qdrantBatchEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	vectors := make([][]float32, len(texts))
+	for i, text := range texts {
+		vectors[i] = e[text]
+	}
+	return vectors, nil
+}
+
+func TestQdrantTextIndexSharedMetadata(t *testing.T) {
+	client, s := newFilterClient(t)
+	embed := qdrantBatchEmbedder{"red": {1, 0}, "blue": {0, 1}, "green": {1, 1}}
+	idx, err := NewQdrantTextIndex(QdrantTextConfig{
+		Client: client, Collection: "test", VectorMetaKey: "embedding", Embedder: embed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	shared := map[string]any{"category": "colors", "content": "original", "embedding": "old"}
+	docs := []Document{
+		{ID: "00000000-0000-0000-0000-000000000001", Content: "red", Meta: shared},
+		{ID: "00000000-0000-0000-0000-000000000002", Content: "blue", Meta: shared},
+		{ID: "00000000-0000-0000-0000-000000000003", Content: "green"},
+	}
+	if err := idx.AddDocuments(ctx, docs); err != nil {
+		t.Fatal(err)
+	}
+	var req *qdrant.UpsertPoints
+	select {
+	case req = <-s.upserts:
+	case <-ctx.Done():
+		t.Fatal("missing upsert request:", ctx.Err())
+	}
+	if len(req.Points) != len(docs) {
+		t.Fatalf("got %d points, want %d", len(req.Points), len(docs))
+	}
+	for i, p := range req.Points {
+		doc := docs[i]
+		content := p.Payload["content"].GetStringValue()
+		vector := p.GetVectors().GetVector().GetDense().GetData()
+		if p.GetId().GetUuid() != doc.ID || content != doc.Content || !slices.Equal(vector, embed[doc.Content]) {
+			t.Errorf("point %d: got %s %q %v, want %s %q %v", i, p.GetId().GetUuid(), content, vector, doc.ID, doc.Content, embed[doc.Content])
+		}
+		if _, ok := p.Payload["embedding"]; ok {
+			t.Error("vector repeated in payload")
+		}
+		if i < 2 && p.Payload["category"].GetStringValue() != "colors" {
+			t.Error("lost shared category")
+		}
+	}
+	if docs[2].Meta != nil {
+		t.Error("allocated metadata on the caller's document")
+	}
+	for _, m := range []map[string]any{shared, docs[0].Meta, docs[1].Meta} {
+		if m["content"] != "original" || m["embedding"] != "old" || len(m) != 3 {
+			t.Errorf("modified input metadata: %v", m)
+		}
+	}
+
+	// The second vector must not hide an invalid first vector on retry.
+	embed["red"] = nil
+	if err := idx.AddDocuments(ctx, docs); err == nil || len(s.upserts) != 0 {
+		t.Fatalf("invalid batch: err=%v, upserts=%d", err, len(s.upserts))
 	}
 }
 

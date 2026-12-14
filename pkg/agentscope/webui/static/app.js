@@ -146,6 +146,10 @@ async function switchSession(sessionId) {
   // Close any active stream
   closeStream();
 
+  // Studio shares one message pane and doesn't restore history on session switches.
+  if (state.activeSession !== sessionId) {
+    document.getElementById('chat-messages').innerHTML = '';
+  }
   state.activeSession = sessionId;
   renderSessionList();
 
@@ -157,13 +161,6 @@ async function switchSession(sessionId) {
   const session = state.sessions.find(s => s.session_id === sessionId);
   document.getElementById('chat-session-name').textContent = session?.agent_name || 'Agent';
   document.getElementById('chat-session-id').textContent = sessionId;
-
-  // Clear messages (sessions are server-side, we don't persist chat history in UI yet)
-  const messagesEl = document.getElementById('chat-messages');
-  if (!messagesEl.dataset[sessionId]) {
-    messagesEl.innerHTML = '';
-    messagesEl.dataset[sessionId] = '1';
-  }
 
   document.getElementById('chat-input').focus();
 }
@@ -257,7 +254,6 @@ function startStream(sessionId, message) {
   // Create assistant message container
   const msgDiv = document.createElement('div');
   msgDiv.className = 'message';
-  msgDiv.id = 'streaming-msg';
 
   const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   msgDiv.innerHTML = `
@@ -266,7 +262,7 @@ function startStream(sessionId, message) {
       <span class="message-name">Assistant</span>
       <span class="message-time">${time}</span>
     </div>
-    <div class="message-body" id="streaming-body">
+    <div class="message-body">
       <div class="typing-indicator"><span></span><span></span><span></span></div>
     </div>
   `;
@@ -275,6 +271,7 @@ function startStream(sessionId, message) {
 
   // Tracking state for the current stream
   const streamState = {
+    body: msgDiv.querySelector('.message-body'),
     textContent: '',
     thinkingContent: '',
     currentBlock: null,       // 'text' | 'thinking' | null
@@ -325,7 +322,7 @@ function handleStreamEvent(type, rawData, ss) {
     return;
   }
 
-  const body = document.getElementById('streaming-body');
+  const { body } = ss;
   if (!body) return;
 
   switch (type) {
@@ -565,8 +562,8 @@ function endStream(ss) {
   clearStreamingCursors();
 
   // If no content was generated, show a note
-  const body = document.getElementById('streaming-body');
-  if (body && !ss?.hasContent) {
+  const { body } = ss;
+  if (body && !ss.hasContent) {
     body.innerHTML = '<span style="color:var(--text-muted);font-style:italic">(No response)</span>';
   }
 }

@@ -206,7 +206,9 @@ func (c *Conversation) Interrupt() bool {
 
 // Compact forces a context compression, queued behind the active turn's
 // certified boundary when a turn is running, or run immediately when idle.
-// It returns once the compression (or a no-op) completed.
+// It waits for compression (or a no-op) to complete. With reply recovery,
+// if checkpointing steered input in the same batch fails, Compact returns
+// that error without running compression.
 func (c *Conversation) Compact(ctx context.Context) error {
 	ack := make(chan error, 1)
 	c.mu.Lock()
@@ -504,6 +506,13 @@ func (a *UnifiedAgent) drainConversationOps(ctx context.Context, ch chan<- event
 		// before the next boundary checkpoint would silently drop input the
 		// queue already consumed.
 		if err := a.checkpointBoundary(ctx); err != nil {
+			// takePending removed these requests from the queue. Their
+			// callers wait on the conversation, not the failed turn.
+			for _, ack := range compacts {
+				if ack != nil {
+					ack <- err
+				}
+			}
 			return err
 		}
 	}

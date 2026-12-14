@@ -27,6 +27,35 @@ func TestInMemoryIndexAddAndQuery(t *testing.T) {
 	}
 }
 
+func TestInMemoryIndexDropsPreviousScores(t *testing.T) {
+	ctx := context.Background()
+	idx := NewInMemoryIndex()
+	docs := []Document{
+		{ID: "a", Content: "first", Meta: map[string]any{"tag": "keep"}, Score: 0.9},
+		{ID: "b", Content: "second", Score: -0.4},
+	}
+	if err := idx.AddDocuments(ctx, docs[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.AddDocuments(ctx, docs[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if docs[0].Score != 0.9 || docs[1].Score != -0.4 {
+		t.Fatalf("AddDocuments changed input scores: %v", docs)
+	}
+
+	got, err := idx.Query(ctx, "another query", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "a" || got[0].Content != "first" || got[0].Meta["tag"] != "keep" || got[1].ID != "b" {
+		t.Fatalf("unexpected documents: %v", got)
+	}
+	if got[0].Score != 0 || got[1].Score != 0 {
+		t.Errorf("scores = [%v, %v], want [0, 0]", got[0].Score, got[1].Score)
+	}
+}
+
 func TestInMemoryIndexQueryRequiresPositiveTopK(t *testing.T) {
 	ctx := context.Background()
 	idx := NewInMemoryIndex()

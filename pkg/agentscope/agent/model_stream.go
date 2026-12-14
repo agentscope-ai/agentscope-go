@@ -39,6 +39,7 @@ type replyContentStream struct {
 	replyID string
 	blocks  map[replyStreamKey]*replyStreamBlock
 	order   []replyStreamKey
+	prefix  string // non-empty only while receiving the single text continuation
 }
 
 type replyStreamKey struct{ kind, sourceID string }
@@ -202,6 +203,12 @@ func (a *UnifiedAgent) callModelStreaming(ctx context.Context, msgs []*message.M
 	}
 	var lastErr error
 	for index, target := range targets {
+		requestOpts := opts
+		_, openAI := target.(*model.OpenAIChatModel)
+		canContinue := openAI && a.continuation.enabled(opts)
+		if canContinue {
+			requestOpts = append(requestOpts, model.WithMaxTokens(a.continuation.first))
+		}
 		n := attempts
 		if index > 0 {
 			n = 1
@@ -219,9 +226,12 @@ func (a *UnifiedAgent) callModelStreaming(ctx context.Context, msgs []*message.M
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			resp, established, err := streamModelAttempt(ctx, target, msgs, opts, s, idleTimeout)
+			resp, established, err := streamModelAttempt(ctx, target, msgs, requestOpts, s, idleTimeout)
 			if ctx.Err() != nil {
 				return resp, ctx.Err()
+			}
+			if canContinue && err == nil && resp.Usage != nil && resp.Usage.OutputTokens > a.continuation.first {
+				return resp, errors.New("agent: output exceeded the first request limit")
 			}
 			if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return resp, err
@@ -239,6 +249,9 @@ func (a *UnifiedAgent) callModelStreaming(ctx context.Context, msgs []*message.M
 			}
 			var tse *terminalStreamError
 			if errors.As(err, &tse) {
+				if canContinue && a.continuation.eligible(resp) {
+					return a.continueText(target, msgs, resp, s, idleTimeout)
+				}
 				return resp, err
 			}
 			if errors.Is(err, errNilStream) {
@@ -356,6 +369,11 @@ func streamModelAttempt(ctx context.Context, target model.ChatModel, msgs []*mes
 				}
 				return finishModelStream(&chunk, s)
 			}
+			// Do not publish thinking, refusal or other non-text deltas and
+			// only discover at the final chunk that the suffix was invalid.
+			if s.prefix != "" && !plainCompletion(&chunk) {
+				return &chunk, true, errors.New("agent: expected a plain text continuation delta")
+			}
 			s.consume(chunk.Content)
 		}
 	}
@@ -373,6 +391,14 @@ func finishModelStream(resp *model.ChatResponse, s *replyContentStream) (*model.
 	}
 	if err := s.ctx.Err(); err != nil {
 		return resp, true, err
+	}
+	if s.prefix != "" {
+		if resp.StopReason != model.StopReasonStop || !plainCompletion(resp) {
+			return resp, true, &terminalStreamError{errors.New("agent: expected a complete text continuation")}
+		}
+		text := resp.Content[0].(message.TextBlock)
+		text.Text = s.prefix + text.Text
+		resp.Content[0] = text
 	}
 	if err := s.finish(resp); err != nil {
 		return resp, true, &terminalStreamError{err}
