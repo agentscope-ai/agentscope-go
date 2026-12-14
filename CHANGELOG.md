@@ -26,6 +26,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `DataBlock.GetMediaType`, wire output and event round-trips keep the raw
   media type.
 
+### Fixed — Gemini schema sanitizer inlines local $ref
+
+- `SanitizeSchemaForGemini` now resolves local `#/...` `$ref` pointers (into
+  `$defs`/`definitions`) before stripping unsupported keywords, so referenced
+  subschemas are preserved instead of dropped. Cyclic references terminate via
+  a path-scoped visited set (the cyclic `$ref` is left for stripping) and
+  deep-copied merges; unresolvable pointers are still stripped.
+
 ### Added — Volcengine input policy errors
 
 - Set `VolcengineConfig.RaiseOnContentPolicy` to receive a typed
