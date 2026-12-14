@@ -98,6 +98,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   Compression and structured-output helpers preserve the error, and the OpenAI
   server reports `400 content_filter`. Provider detection remains opt-in.
 
+### Fixed — Excel column alignment
+
+- `ExcelParser` now keeps values under their original columns when a worksheet
+  omits empty cells. Reindex affected workbooks to update existing chunks.
+
 ### Fixed — inline text in Excel workbooks
 
 - `ExcelParser` now reads plain and rich inline strings from the first worksheet.
