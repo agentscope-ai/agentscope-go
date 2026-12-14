@@ -46,6 +46,10 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   embedded catalog alongside the existing DashScope GLM cards. App/credential
   registration for `zhipu` is not part of this change.
 
+### Added — local workspace snapshots
+
+- Local workspaces can capture, compare and restore selected files through the optional `Snapshotter` interface (#241, item 1).
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
