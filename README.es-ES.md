@@ -115,7 +115,7 @@ para configuración y siguientes pasos, consulta [Primeros pasos](docs/getting-s
 ## Proveedores de modelos
 
 Hay adaptadores para **OpenAI** (Chat Completions y Responses), **Anthropic**,
-**DashScope**, **DeepSeek**, **Gemini**, **Moonshot**, **xAI**, **Ollama**, **Volcengine Ark** y **MiniMax**.
+**DashScope**, **DeepSeek**, **Gemini**, **Moonshot**, **xAI**, **Ollama**, **Volcengine Ark**, **MiniMax** y **Zhipu (GLM)**.
 Consulta la [configuración de proveedores](docs/model-providers.md) y el
 [código de los adaptadores](pkg/agentscope/model/) para ver sus opciones y valores
 predeterminados.
