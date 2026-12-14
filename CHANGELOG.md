@@ -11,12 +11,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
-### Fixed — PowerShell reports a failed last statement
+### Fixed — PowerShell preserves native exit codes
 
 - `platform.Shell.DeriveExecArgs` appends an exit-status guard for PowerShell so
-  a non-terminating error or non-zero `$LASTEXITCODE` in the last statement
-  propagates as a non-zero process exit (previously exit 0 / reported success).
-  Bash/zsh/sh/cmd are unchanged.
+  a failing trailing native command keeps its own exit code (previously reported
+  as 1) and a stale `$LASTEXITCODE` no longer overrides a succeeding final
+  statement. A directly written failing last statement already exited non-zero.
+  Residual limitations: a scriptblock-wrapped failure (`& { ... }`) still exits 0,
+  and a failing cmdlet after an earlier native command failure inherits the stale
+  native exit code (non-zero, but not necessarily 1). Bash/zsh/sh/cmd are unchanged.
 
 ### Added — Volcengine input policy errors
 
