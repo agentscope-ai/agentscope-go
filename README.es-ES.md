@@ -115,7 +115,7 @@ para configuración y siguientes pasos, consulta [Primeros pasos](docs/getting-s
 ## Proveedores de modelos
 
 Hay adaptadores para **OpenAI** (Chat Completions y Responses), **Anthropic**,
-**DashScope**, **DeepSeek**, **Gemini**, **Moonshot**, **xAI**, **Ollama**, **Volcengine Ark** y **MiniMax**.
+**DashScope**, **DeepSeek**, **Gemini**, **Moonshot**, **xAI**, **Ollama**, **Volcengine Ark**, **MiniMax** y **Zhipu (GLM)**.
 Consulta la [configuración de proveedores](docs/model-providers.md) y el
 [código de los adaptadores](pkg/agentscope/model/) para ver sus opciones y valores
 predeterminados.
@@ -127,7 +127,9 @@ eventos del ciclo de ejecución y deltas de texto y razonamiento mediante
 `ChatStream` de forma predeterminada cuando no hay middleware. Las cadenas de
 middleware existentes conservan llamadas `Chat` con respuesta completa para
 filtrar el contenido antes de publicarlo. Usa `agent.WithModelStreaming(false)`
-para conservar el comportamiento anterior. Consulta [streaming del agente](docs/streaming.md)
+para conservar el comportamiento anterior. Con `agent.WithLengthContinuation(firstTokens, totalTokens)`
+puedes continuar una vez el texto truncado de OpenAI Chat Completions dentro
+de un límite total de tokens. Consulta [streaming del agente](docs/streaming.md)
 para los detalles de finalización, cancelación y fallback.
 
 Para modelos locales, configura la ventana de contexto y el tiempo de espera

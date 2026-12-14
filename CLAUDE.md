@@ -30,7 +30,7 @@ feature is wired into every execution path.
 | Message formatting | [formatter/](pkg/agentscope/formatter/) | Provider-specific message and multimodal formats |
 | Middleware | [middleware.go](pkg/agentscope/middleware/middleware.go), [middleware/](pkg/agentscope/middleware/) | Lifecycle hooks, budgets, tracing, guardrails and memory integration |
 | Tools and permissions | [tool.go](pkg/agentscope/tool/tool.go), [orchestrator.go](pkg/agentscope/tool/orchestrator.go), [permission/](pkg/agentscope/permission/) | Tool contracts, execution and permission decisions |
-| Execution backends | [tool/backend.go](pkg/agentscope/tool/backend.go), [workspace/](pkg/agentscope/workspace/) | Local or remote filesystem/command execution and workspace lifecycle |
+| Execution backends | [tool/backend.go](pkg/agentscope/tool/backend.go), [workspace/](pkg/agentscope/workspace/) | Local or remote filesystem/command execution, workspace lifecycle, and opt-in [local snapshots](pkg/agentscope/workspace/snapshot.go) |
 | State and sessions | [storage/](pkg/agentscope/storage/), [session/](pkg/agentscope/session/) | Storage interfaces, implementations and session state |
 | Service and UI | [app/](pkg/agentscope/app/), [service/](pkg/agentscope/service/), [webui/](pkg/agentscope/webui/), [console/](pkg/agentscope/console/) | Application wiring, HTTP handlers and interaction frontends |
 | OpenAI-compatible serving | [openaiserver/](pkg/agentscope/openaiserver/) | Experimental stateless text Chat Completions, server-owned tools and request admission; [guide](docs/openai-serving.md) |
@@ -76,11 +76,16 @@ installed. `agent/model_stream.go` converts text/thinking deltas to events, chec
 final consistency and rejects incomplete streams before tool execution. Streams
 that fail before publishing any delta are replayed (bounded, transient errors
 only); streams that fail after publishing, and completed-but-errored responses,
-are terminal. Tool calls with broken streamed arguments are answered with a
+are terminal. The opt-in `WithLengthContinuation` path in `agent/length_continuation.go`
+can continue a length-limited OpenAI text stream once in the same iteration;
+an overflow on that continuation is terminal to avoid replaying published text.
+Tool calls with broken streamed arguments are answered with a
 parse-error result instead of failing the reply; nameless calls still fail.
 Opt-in typed content-policy blocks stop established streams without replay; buffered
 calls apply the phase/partial-output/review retry policy before saving history.
-Compression and structured helpers preserve these errors. See
+Volcengine can also report typed input blocks as returned errors before a
+response or stream is available. Compression and structured helpers preserve
+policy errors. See
 [content policy signals](docs/model-providers.md#content-policy-signals-unreleased).
 Provider context-window rejections trigger bounded in-reply recovery (tool-result
 truncation, then forced compaction) instead of failing the reply. Legacy

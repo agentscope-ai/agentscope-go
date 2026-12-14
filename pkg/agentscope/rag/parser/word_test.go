@@ -47,9 +47,10 @@ func TestWordParserPreservesRunWhitespace(t *testing.T) {
 		<w:p>
 			<w:pPr><w:tabs><w:tab w:pos="720"/></w:tabs></w:pPr>
 			<w:r><w:t>A</w:t><w:tab/><w:t>B</w:t><a:br/><w:br/><w:t>C</w:t></w:r>
-			<w:r><w:instrText>DO NOT EMIT</w:instrText><w:t xml:space="preserve"> </w:t><w:t>D</w:t></w:r>
+			<w:r><w:instrText>DO NOT EMIT</w:instrText><w:t xml:space="preserve"> </w:t><w:t>D</w:t><a:cr/><w:cr/></w:r>
+			<w:r><w:cr/><w:t>E</w:t></w:r>
 		</w:p>
-		<w:p><w:r><w:t>E</w:t></w:r></w:p>
+		<w:p><w:r><w:t>F</w:t></w:r></w:p>
 	</w:body>
 	</w:document>`
 	for _, tt := range []struct{ name, namespace string }{
@@ -59,7 +60,7 @@ func TestWordParserPreservesRunWhitespace(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			doc := buildMinimalDocx(strings.ReplaceAll(fixture, "WORD_NAMESPACE", tt.namespace))
 			docs, err := NewWordParser(DefaultChunkConfig()).Parse(context.Background(), doc, "runs.docx")
-			if err != nil || len(docs) != 1 || docs[0].Content != "A\tB\nC D\nE\n" {
+			if err != nil || len(docs) != 1 || docs[0].Content != "A\tB\nC D\n\nE\nF\n" {
 				t.Fatalf("docs=%+v err=%v", docs, err)
 			}
 		})
