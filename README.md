@@ -115,7 +115,7 @@ steps, see [Getting started](docs/getting-started.md).
 
 Adapters are available for **OpenAI** (Chat Completions and Responses),
 **Anthropic**, **DashScope**, **DeepSeek**, **Gemini**, **Moonshot**, **xAI**,
-**Ollama**, **Volcengine Ark** and **MiniMax**. See [provider configuration](docs/model-providers.md) and the
+**Ollama**, **Volcengine Ark**, **MiniMax** and **Zhipu (GLM)**. See [provider configuration](docs/model-providers.md) and the
 [adapter source](pkg/agentscope/model/) for options and defaults.
 
 Tool calling, multimodal input, thinking and usage reporting depend on the
@@ -264,6 +264,25 @@ For deployments that execute shell commands or access files, configure and test
 the appropriate workspace backend and permissions. Permission checks alone do
 not provide complete process, network or resource isolation. Deployment
 requirements depend on the selected providers and backends.
+
+### Local workspace snapshots
+
+A caller can assert `ws.(workspace.Snapshotter)` on a `workspace.Workspace`.
+Call `Snapshot(ctx, paths)` before a turn, inspect `snapshot.Skipped()`, then
+use `Diff(ctx, snapshot)` or `Restore(ctx, snapshot)` on the same workspace.
+Use clean, workspace-relative file paths whose parent directories can be listed.
+On Windows and macOS, differently cased spellings of the same absent path are
+rejected when its nearest existing parent directory is case-insensitive.
+Include anticipated new files to undo their creation. Restore is authoritative
+for the selected names, including edits made by a shell or by a user after
+capture. Coordinate writers during each call.
+
+Snapshots hold private, in-memory copies of selected regular files and their
+permission bits. Snapshot memory grows with the total captured bytes. Untracked
+files over 2 MiB are reported and excluded. Restore preflights the plan, creates
+missing parent directories for files it recreates, and returns completed file
+paths if a later write fails. Directories, symlinks, and Git metadata are outside
+the supported selection.
 
 ## Contributing
 
