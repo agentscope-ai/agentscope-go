@@ -55,6 +55,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - Returning to a previously visited session clears the previous session's
   messages from the chat pane. Reselecting the active session keeps its messages.
 
+### Fixed — PDF page citations
+
+- PDF retrieval chunks are created per physical page and carry a one-based page
+  number. ReAct includes the page in retrieved context; older indexes remain
+  readable and must be rebuilt to add page numbers.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for

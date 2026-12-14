@@ -353,7 +353,7 @@ The `rag/parser` package converts common file formats into `rag.Document` slices
 | Parser | Extensions | Description |
 |--------|-----------|-------------|
 | `TextParser` | `.txt`, `.md`, `.csv`, `.log` | Plain text with configurable chunking; removes a leading UTF-8 BOM |
-| `PDFParser` | `.pdf` | Stream-based text extraction (FlateDecode + plain text) |
+| `PDFParser` | `.pdf` | PDF 1.x and 2.0 text extraction and chunking per physical page |
 | `WordParser` | `.docx` | Extracts Word run text, preserving tabs and line breaks |
 | `ExcelParser` | `.xlsx` | Row-based text extraction from spreadsheets |
 | `PPTParser` | `.pptx` | Slide text in presentation order from Strict and Transitional PowerPoint files |
@@ -375,11 +375,16 @@ p := &parser.PDFParser{Cfg: parser.DefaultChunkConfig()}
 f, _ := os.Open("report.pdf")
 docs, _ := p.Parse(ctx, f, "report.pdf")
 
-// Each doc has Content (text) and Meta (source, page, etc.)
 for _, doc := range docs {
-    fmt.Printf("Chunk: %s... (source: %s)\n", doc.Content[:80], doc.Meta["source"])
+    fmt.Printf("Page %v: %s\n", doc.Meta["page"], doc.Content)
 }
 ```
+
+PDF chunks carry a one-based physical page number. Blank or image-only pages
+do not emit chunks or shift subsequent page numbers. `ReActAgent.WithKnowledge`
+includes the page when available in retrieved context. Rebuild the index or
+replace the previous entries for each PDF when importing it again, because the
+number of chunks can change. The parser reads the text layer of unencrypted PDFs.
 
 ### Chunk Configuration
 
