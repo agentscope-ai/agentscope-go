@@ -40,7 +40,12 @@ func NewInMemoryIndex() *InMemoryIndex {
 }
 
 func (i *InMemoryIndex) AddDocuments(_ context.Context, docs []Document) error {
+	start := len(i.docs)
 	i.docs = append(i.docs, docs...)
+	// Scores from a previous query are irrelevant to this unscored index.
+	for j := start; j < len(i.docs); j++ {
+		i.docs[j].Score = 0
+	}
 	return nil
 }
 
