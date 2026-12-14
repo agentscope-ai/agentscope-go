@@ -58,6 +58,13 @@ tool.BashTool(
 )
 ```
 
+When `tool.WithBackend` sets a backend, `Bash.ExecuteStream` returns a final
+error chunk because the backend interface has no streaming method. It does not
+run the command on the host. Foreground non-streaming `Bash.Execute` continues
+to use the configured backend. Background Bash tasks can still run commands on
+the host if their task context does not retain the backend; `Glob` and `Grep`
+can likewise access host files. This change does not alter those operations.
+
 ## AskUser
 
 `tool.AskUserTool()` lets a model ask structured questions through your

@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — streaming Bash with an explicit backend
+
+- Return an error instead of running a streaming Bash command on the host when
+  a tool backend is configured. The backend interface has no streaming method.
+
 ### Changed — AgentScope Studio web UI refactor
 
 - Rebuilt the embedded Studio frontend as native ES modules (no build step) with

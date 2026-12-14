@@ -115,6 +115,19 @@ func (t *bashTool) ExecuteStream(ctx context.Context, args map[string]any) (<-ch
 		return ch, nil
 	}
 
+	// The backend interface has no streaming operation. Running the local shell
+	// here would silently escape the explicitly configured workspace.
+	if _, configured := getBackendIfSet(ctx); configured {
+		ch := make(chan ToolChunk, 1)
+		ch <- ToolChunk{
+			Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "streaming shell execution is not supported with a configured backend"}},
+			IsFinal: true,
+			State:   message.ToolResultError,
+		}
+		close(ch)
+		return ch, nil
+	}
+
 	ch := make(chan ToolChunk, 64)
 
 	go func() {
