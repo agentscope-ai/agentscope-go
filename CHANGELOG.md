@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — search with an explicit backend
+
+- Return an error from `Glob` and `Grep` instead of searching host files when a
+  tool backend is configured. Backend-aware search is not yet implemented.
+
 ### Changed — AgentScope Studio web UI refactor
 
 - Rebuilt the embedded Studio frontend as native ES modules (no build step) with

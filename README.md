@@ -31,6 +31,10 @@ contexts and channels, and can be embedded in a service or command-line program.
 - **Services and experiments:** expose an HTTP service or browser UI, record
   model responses, evaluate runs and inspect traces.
 
+On `main`, `Glob` and `Grep` return an error when a tool backend is explicitly
+configured instead of searching the host. See
+[Bash tool options](docs/tools.md#bash-tool-options) for the current limitations.
+
 ## Quick start
 
 You need **Go 1.25+** and, for the program below, an Anthropic API key and an

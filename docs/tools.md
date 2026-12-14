@@ -58,6 +58,13 @@ tool.BashTool(
 )
 ```
 
+On `main`, `Glob` and `Grep` return an unsupported-operation error when a tool
+backend is explicitly configured; they do not search host files in that case.
+Without an explicit backend they keep their local search behavior. Backend-aware
+search is not yet implemented. Streaming and background Bash have separate
+backend limitations and can still execute on the host; this change does not
+alter those paths.
+
 ## AskUser
 
 `tool.AskUserTool()` lets a model ask structured questions through your

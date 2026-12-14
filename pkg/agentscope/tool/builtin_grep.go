@@ -264,6 +264,11 @@ func parseGrepOptions(args map[string]any) (*grepOptions, error) {
 }
 
 func (t *grepTool) Execute(ctx context.Context, args map[string]any) (*ToolResponse, error) {
+	// The backend interface has no grep operation. Fail before resolving host
+	// paths or starting ripgrep rather than searching a different workspace.
+	if _, configured := getBackendIfSet(ctx); configured {
+		return NewErrorResponse(fmt.Errorf("Grep is not supported with a configured backend")), nil
+	}
 	opts, err := parseGrepOptions(args)
 	if err != nil {
 		return NewErrorResponse(err), nil

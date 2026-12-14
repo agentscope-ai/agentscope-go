@@ -31,6 +31,11 @@ type globTool struct {
 }
 
 func (t *globTool) Execute(ctx context.Context, args map[string]any) (*ToolResponse, error) {
+	// Backend.Glob does not guarantee the local tool's path and ** semantics.
+	// Never search the host when a workspace backend was explicitly selected.
+	if _, configured := getBackendIfSet(ctx); configured {
+		return NewErrorResponse(fmt.Errorf("Glob is not supported with a configured backend")), nil
+	}
 	raw, ok := args["pattern"]
 	if !ok {
 		return NewErrorResponse(fmt.Errorf("pattern is required")), nil
