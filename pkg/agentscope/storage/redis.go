@@ -34,6 +34,20 @@ type RedisClient interface {
 	Close() error
 }
 
+// RedisAtomicUpdater is an optional capability for RedisClient implementations.
+// RedisFullStorage uses it to update the ordered session message index across
+// writers. A legacy client without it falls back to a lock local to one storage
+// instance. All writers sharing an index must use atomic updates for the guarantee.
+type RedisAtomicUpdater interface {
+	// UpdateKey reads and conditionally replaces one key atomically in Redis,
+	// for example with WATCH/MULTI/EXEC or a Lua compare-and-set. It applies
+	// expiration as in RedisClient.Set. A nil current value means the key is
+	// absent. It returns (false, nil) only when a conflict prevented the write,
+	// and (true, nil) after a confirmed write. Other failures, including an
+	// unknown commit result, are errors. An error from update prevents the write.
+	UpdateKey(ctx context.Context, key string, expiration time.Duration, update func(current []byte) ([]byte, error)) (bool, error)
+}
+
 // RedisStorage implements agent.StateSaver backed by Redis.
 type RedisStorage struct {
 	client    RedisClient

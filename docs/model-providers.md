@@ -758,8 +758,23 @@ not turn a successful HTTP response into a returned Go error. Anthropic
 `refusal` remains a distinct stop reason.
 
 The error records the provider, original finish reason, and whether an earlier
-stream chunk was delivered. It does not infer a review requirement. Input-side
-provider code mapping remains deferred.
+stream chunk was delivered. It does not infer a review requirement.
+
+For Volcengine Ark, set `VolcengineConfig.RaiseOnContentPolicy` (default false)
+to classify **input** blocks. On HTTP 400, the adapter matches the following
+`error.code` values case-insensitively:
+
+- `InputTextSensitiveContentDetected` and `InputTextSensitiveContentDetected.PolicyViolation`
+- `InputImageSensitiveContentDetected` and `InputImageSensitiveContentDetected.PolicyViolation`
+
+Because the request failed before a response or stream was available, check
+the Go error returned by `Chat` or `ChatStream`, not `ChatResponse.Error`.
+Use `errors.As` to obtain a `*model.ContentPolicyError` with phase
+`model.PolicyPhaseInput`, the original code and the top-level `request_id`
+when present. The underlying HTTP error remains in the error chain.
+Unlike the [Python Ark adapter](https://github.com/agentscope-ai/agentscope/blob/64e1ac65338a71e6f115461d03938d3eca522dbf/src/agentscope/model/_volcengine/_model.py#L180-L210),
+Go leaves generic `SensitiveContentDetected` codes unclassified because they
+do not identify the phase. Output codes and message text do not trigger this mapping.
 
 The buffered agent checks this error before saving assistant content. An output
 block with no partial output or review requirement may retry within the existing
@@ -775,5 +790,5 @@ compression leaves history intact when its summary is blocked. The OpenAI
 server maps them to HTTP 400 with code `content_filter`.
 
 Python AgentScope's [OpenAI adapter](https://github.com/agentscope-ai/agentscope/blob/main/src/agentscope/model/_openai_chat/_model.py)
-raises its opt-in content-block exception directly. Go retains the response and
+raises its opt-in content-block exception directly. For output blocks, Go retains the response and
 puts the typed error on it to preserve the existing `Chat` response contract.
