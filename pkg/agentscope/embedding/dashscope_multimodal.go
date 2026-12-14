@@ -250,14 +250,14 @@ func (m *DashScopeMultimodalEmbeddingModel) Embed(ctx context.Context, texts []s
 }
 
 func (m *DashScopeMultimodalEmbeddingModel) formatDataBlock(db *message.DataBlock) map[string]any {
-	mt := db.GetMediaType()
+	mt := message.NormalizeMediaType(db.GetMediaType())
 	switch {
 	case strings.HasPrefix(mt, "image/"):
 		switch src := db.Source.(type) {
 		case message.URLSource:
 			return map[string]any{"image": src.URL}
 		case message.Base64Source:
-			return map[string]any{"image": "data:" + mt + ";base64," + src.Data}
+			return map[string]any{"image": "data:" + src.MediaType + ";base64," + src.Data}
 		}
 	case strings.HasPrefix(mt, "video/"):
 		if src, ok := db.Source.(message.URLSource); ok {

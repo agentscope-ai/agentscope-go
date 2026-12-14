@@ -11,6 +11,29 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — loop rejects non-positive MaxIters
+
+- `loop.Loop` now fails fast with a clear error when `MaxIters` is zero or
+  negative, instead of silently ending the reply before any reasoning step
+  (`WithMaxIters`). Positive values are unaffected.
+
+### Fixed — media-type matching ignores case and parameters
+
+- Media-type matching is now case- and parameter-insensitive:
+  `formatter.SupportsMediaType` and the image/* / audio/* prefix checks
+  normalize candidates via the new `message.NormalizeMediaType`, accepting
+  variants such as `Image/PNG` or `image/png; charset=binary`.
+  `DataBlock.GetMediaType`, wire output and event round-trips keep the raw
+  media type.
+
+### Fixed — Gemini schema sanitizer inlines local $ref
+
+- `SanitizeSchemaForGemini` now resolves local `#/...` `$ref` pointers (into
+  `$defs`/`definitions`) before stripping unsupported keywords, so referenced
+  subschemas are preserved instead of dropped. Cyclic references terminate via
+  a path-scoped visited set (the cyclic `$ref` is left for stripping) and
+  deep-copied merges; unresolvable pointers are still stripped.
+
 ### Fixed — read-only command classification inspects write/execute flags
 
 - `tool.IsReadOnlyCommand` no longer classifies `rg --pre …` (runs a
