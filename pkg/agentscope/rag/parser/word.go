@@ -115,7 +115,7 @@ func extractDocxText(r io.Reader) (string, error) {
 					}
 					inParagraph = true
 					paragraphHasText = false
-				case "tab", "br":
+				case "tab", "br", "cr":
 					// A tab stop under paragraph properties is not run content.
 					if len(elements) > 0 && elements[len(elements)-1] == (xml.Name{Space: t.Name.Space, Local: "r"}) {
 						if t.Name.Local == "tab" {
