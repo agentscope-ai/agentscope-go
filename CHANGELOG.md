@@ -11,6 +11,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Security — dependency bumps
+
+- Bump `github.com/labstack/echo/v4` to v4.16.0, `google.golang.org/grpc` to
+  v1.83.1 and `github.com/quic-go/quic-go` to v0.59.1 to clear their
+  govulncheck-called advisories. The remaining x/net and standard-library
+  advisories require a Go 1.26 toolchain bump (#28).
+
 ### Fixed — loop rejects non-positive MaxIters
 
 - `loop.Loop` now fails fast with a clear error when `MaxIters` is zero or
