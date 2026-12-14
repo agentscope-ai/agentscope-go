@@ -323,9 +323,14 @@ The go-sdk dependency (pinned to v1.8.0) is opt-in: only importing
 it. See [the self-contained demo](../examples/mcp_streamable/), which includes
 an in-process spec-compliant server.
 
-Tool results that carry MCP `structuredContent` without any text block are
+All three MCP clients preserve embedded resource text as text blocks and
+embedded blobs and audio as base64 data blocks, in server order. Text-only
+tool-result formatters show a media placeholder for inline data. Resource
+references are never fetched by this conversion.
+
+Tool results that carry MCP `structuredContent` without a top-level MCP text block are
 surfaced as a JSON text block in the `ToolResponse`, on all three clients;
-results that already include text content are returned unchanged. On the
+a top-level text block suppresses this fallback. On the
 Streamable HTTP client, numbers in that fallback JSON pass through the go-sdk
 decode (`float64`), so integers beyond 2^53 lose precision; the stdio and
 bare-HTTP clients carry the wire JSON verbatim.
@@ -351,7 +356,14 @@ The `rag/parser` package converts common file formats into `rag.Document` slices
 | `PDFParser` | `.pdf` | PDF 1.x and 2.0 text extraction and chunking per physical page |
 | `WordParser` | `.docx` | Extracts Word run text, preserving tabs and line breaks |
 | `ExcelParser` | `.xlsx` | Row-based text extraction from spreadsheets |
-| `PPTParser` | `.pptx` | Slide text extraction from Strict and Transitional PowerPoint files |
+| `PPTParser` | `.pptx` | Slide text in presentation order from Strict and Transitional PowerPoint files |
+
+`PPTParser` uses the one-based position in the presentation for `slide_number`
+and the slide portion of the document ID. Blank slides count toward the
+position but produce no chunks. If the slide list or its relationships cannot
+be resolved, the parser falls back to numbered slide filenames. Replace old
+index entries when reindexing decks whose slide order differs from those
+filenames to avoid stale references.
 
 ### Usage
 
@@ -430,6 +442,9 @@ The `rag` package supports multiple vector store backends for document retrieval
 
 `InMemoryIndex.Query` requires a positive `topK`. A positive value larger
 than the index size returns all available documents.
+The index does not compute relevance, so results have a zero `Score`
+even if the documents came from a previous search. `AddDocuments` leaves
+the caller's scores unchanged.
 
 ```go
 index := rag.NewInMemoryIndex()
@@ -503,7 +518,13 @@ idx := rag.NewRerankedIndex(baseIndex, rr, 3)
 ```
 
 The prompt bound shrinks the per-document budget rather than dropping candidates,
-because a dropped candidate would score 0 and sink in the ranking. Document text
+because a dropped candidate would score 0 and sink in the ranking. It counts
+the instruction, query, labels, line breaks and any truncation marks. Cached
+scores need no prompt space. If even one rune per nonempty uncached document
+cannot fit alongside the fixed text, reranking returns an error before calling
+the model. Increase the limit, shorten the query or fetch fewer candidates.
+
+Document text
 is interpolated into the judge prompt as-is, so adversarial corpus content can
 influence scores. Compared with a real cross-encoder this costs more latency and
 tokens per uncached batch, and the scores are only as calibrated as the judge
