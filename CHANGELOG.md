@@ -67,6 +67,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   OpenAI Chat Completions text stream once within a shared output budget.
   See [agent streaming](docs/streaming.md#one-time-text-continuation).
 
+### Fixed — queued conversation compaction
+
+- When `WithReplyRecovery` is enabled, a failed checkpoint of steered input
+  returns its error to `Conversation.Compact` callers in the same batch
+  instead of leaving them waiting after the turn ends.
+
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
 - `AnthropicChatModel` sends adaptive thinking with summarized display for
