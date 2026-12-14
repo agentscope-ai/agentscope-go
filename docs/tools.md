@@ -58,6 +58,13 @@ tool.BashTool(
 )
 ```
 
+On `main`, background `Bash` tasks retain an explicitly configured tool backend
+while using the background manager's own cancellation context. The backend must
+remain valid until the task finishes. Existing background task status may still
+report completion after a backend execution error. With an explicit backend,
+streaming Bash can still run a host command, and `Glob` / `Grep` can access host
+files; this change does not alter those operations.
+
 ## AskUser
 
 `tool.AskUserTool()` lets a model ask structured questions through your

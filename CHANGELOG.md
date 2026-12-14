@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — background Bash backend
+
+- Preserve the explicitly configured tool backend in background Bash tasks and
+  reject already-canceled submissions. The backend must outlive the task.
+
 ### Changed — AgentScope Studio web UI refactor
 
 - Rebuilt the embedded Studio frontend as native ES modules (no build step) with

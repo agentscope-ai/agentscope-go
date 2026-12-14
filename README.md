@@ -31,6 +31,10 @@ contexts and channels, and can be embedded in a service or command-line program.
 - **Services and experiments:** expose an HTTP service or browser UI, record
   model responses, evaluate runs and inspect traces.
 
+On `main`, background `Bash` tasks retain an explicitly configured tool backend;
+see [Bash tool options](docs/tools.md#bash-tool-options) for lifecycle and status
+limitations.
+
 ## Quick start
 
 You need **Go 1.25+** and, for the program below, an Anthropic API key and an

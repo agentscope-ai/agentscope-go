@@ -91,7 +91,14 @@ func (t *bashTool) Execute(ctx context.Context, args map[string]any) (*ToolRespo
 	}
 
 	if runBg && t.bgManager != nil {
+		if err := ctx.Err(); err != nil {
+			return NewErrorResponse(err), nil
+		}
+		backend, configured := getBackendIfSet(ctx)
 		taskID := t.bgManager.Submit(cmdStr, func(bgCtx context.Context) error {
+			if configured {
+				bgCtx = WithBackend(bgCtx, backend)
+			}
 			_, execErr := t.runCommand(bgCtx, cmdStr, timeoutMs)
 			return execErr
 		})
