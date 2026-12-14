@@ -29,6 +29,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   when the injected client implements `RedisAtomicUpdater`. Legacy clients
   retain per-instance locking (#239, item 14).
 
+### Fixed — MCP tool results
+
+- Preserve embedded resource text, blobs and audio in tool results across the
+  stdio, bare HTTP and Streamable HTTP clients.
+
 ### Added — Zhipu (GLM) Chat Completions adapter
 
 - `model.NewZhipuChatModel` targets the BigModel OpenAI-compatible endpoint with
