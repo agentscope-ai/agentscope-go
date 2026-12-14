@@ -34,6 +34,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   a path-scoped visited set (the cyclic `$ref` is left for stripping) and
   deep-copied merges; unresolvable pointers are still stripped.
 
+### Fixed — read-only command classification inspects write/execute flags
+
+- `tool.IsReadOnlyCommand` no longer classifies `rg --pre …` (runs a
+  preprocessor) or `tree -o …` / `--output=…` (writes a file) as read-only, so
+  they are not auto-allowed. Plain `rg` / `tree` usage is unaffected.
+
 ### Added — Volcengine input policy errors
 
 - Set `VolcengineConfig.RaiseOnContentPolicy` to receive a typed
