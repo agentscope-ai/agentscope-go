@@ -551,13 +551,15 @@ function updateTextContent(body, ss) {
   textEl.innerHTML = renderMarkdown(ss.textContent);
 }
 
-function endStream(ss) {
-  closeStream();
-
-  // Remove any remaining streaming cursors
+function clearStreamingCursors() {
   document.querySelectorAll('.streaming-cursor').forEach(el => {
     el.classList.remove('streaming-cursor');
   });
+}
+
+function endStream(ss) {
+  closeStream();
+  clearStreamingCursors();
 
   // If no content was generated, show a note
   const { body } = ss;
@@ -577,7 +579,17 @@ function closeStream() {
 }
 
 function stopGeneration() {
+  if (!state.streaming) return;
   closeStream();
+  clearStreamingCursors();
+
+  // The active assistant message is appended last. Keep any content already shown.
+  const body = document.getElementById('chat-messages').lastElementChild?.querySelector('.message-body');
+  if (!body) return;
+  body.querySelector('.typing-indicator')?.remove();
+  if (!body.children.length && !body.textContent.trim()) {
+    body.innerHTML = '<span style="color:var(--text-muted);font-style:italic">(Stopped)</span>';
+  }
 }
 
 // ---------------------------------------------------------------------------
