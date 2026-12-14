@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
 
@@ -59,6 +60,65 @@ func volcengineTestCall(t *testing.T, m ChatModel, stream bool, msgs []*message.
 		t.Fatalf("missing final response: %v", ctx.Err())
 	}
 	return last
+}
+
+func TestVolcengineInputPolicy(t *testing.T) {
+	const blocked = `{"error":{"code":"InputTextSensitiveContentDetected","message":"500 tokens blocked"},"request_id":"req-1"}`
+	for _, tc := range []struct {
+		name             string
+		status           int
+		body             string
+		enabled          bool
+		wantCode, wantID string
+	}{
+		{"text", 400, blocked, true, "InputTextSensitiveContentDetected", "req-1"},
+		{"text policy", 400, `{"error":{"code":"InputTextSensitiveContentDetected.PolicyViolation"}}`, true, "InputTextSensitiveContentDetected.PolicyViolation", ""},
+		{"image", 400, `{"error":{"code":"InputImageSensitiveContentDetected"}}`, true, "InputImageSensitiveContentDetected", ""},
+		{"image policy", 400, `{"error":{"code":"inputimagesensitivecontentdetected.policyviolation"}}`, true, "inputimagesensitivecontentdetected.policyviolation", ""},
+		{"disabled", 400, blocked, false, "", ""},
+		{"other status", 403, blocked, true, "", ""},
+		{"output", 400, `{"error":{"code":"OutputTextSensitiveContentDetected"}}`, true, "", ""},
+		{"ambiguous", 400, `{"error":{"code":"SensitiveContentDetected"}}`, true, "", ""},
+		{"unknown suffix", 400, `{"error":{"code":"InputTextSensitiveContentDetected.Other"}}`, true, "", ""},
+		{"message only", 400, `{"error":{"message":"InputTextSensitiveContentDetected"}}`, true, "", ""},
+		{"malformed", 400, `{"error":`, true, "", ""},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
+				client := &http.Client{Transport: volcengineTestTransport(func(r *http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body)), Request: r}, nil
+				})}
+				m := newVolcengineTestModel(t, &VolcengineConfig{APIKey: "key", Model: "test", HTTPClient: client, RaiseOnContentPolicy: tc.enabled})
+				msgs := []*message.Msg{message.UserMsg("user", "hello")}
+				var err error
+				if stream {
+					_, err = m.ChatStream(t.Context(), msgs)
+				} else {
+					_, err = m.Chat(t.Context(), msgs)
+				}
+				var status *httpx.StatusError
+				if !errors.As(err, &status) || status.StatusCode != tc.status || string(status.Body) != tc.body {
+					t.Fatalf("lost HTTP error: %v", err)
+				}
+				var policy *ContentPolicyError
+				if tc.wantCode == "" {
+					if errors.As(err, &policy) || err.Error() != "volcengine: "+status.Error() {
+						t.Fatalf("unexpected classification: %v", err)
+					}
+					return
+				}
+				if !errors.As(err, &policy) || !errors.Is(err, ErrModelContentPolicy) {
+					t.Fatalf("expected input policy error, got %v", err)
+				}
+				if policy.Phase != PolicyPhaseInput || policy.Provider != "volcengine" || policy.OriginalCode != tc.wantCode || policy.RequestID != tc.wantID {
+					t.Fatalf("unexpected policy fields: %+v", policy)
+				}
+				if IsRetryableError(err) || policy.RetrySamePayload() || !policy.AllowFailover() {
+					t.Fatal("input block should veto same-model retries but allow failover")
+				}
+			})
+		}
+	}
 }
 
 func TestVolcengineConfiguration(t *testing.T) {

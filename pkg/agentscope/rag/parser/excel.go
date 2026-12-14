@@ -87,6 +87,18 @@ type xlsxR struct {
 	T string `xml:"t"`
 }
 
+// Shared strings and inline strings use the same plain or rich text layout.
+func (si xlsxSI) text() string {
+	if si.T != "" {
+		return si.T
+	}
+	var sb strings.Builder
+	for _, r := range si.R {
+		sb.WriteString(r.T)
+	}
+	return sb.String()
+}
+
 // readSharedStrings parses xl/sharedStrings.xml from the ZIP.
 func readSharedStrings(zr *zip.Reader) ([]string, error) {
 	var file *zip.File
@@ -111,20 +123,11 @@ func readSharedStrings(zr *zip.Reader) ([]string, error) {
 		return nil, err
 	}
 
-	strings := make([]string, 0, len(sst.SI))
+	values := make([]string, 0, len(sst.SI))
 	for _, si := range sst.SI {
-		if si.T != "" {
-			strings = append(strings, si.T)
-		} else {
-			// Concatenate rich text runs
-			var sb bytes.Buffer
-			for _, r := range si.R {
-				sb.WriteString(r.T)
-			}
-			strings = append(strings, sb.String())
-		}
+		values = append(values, si.text())
 	}
-	return strings, nil
+	return values, nil
 }
 
 // xlsxWorksheet represents the worksheet XML structure.
@@ -141,8 +144,9 @@ type xlsxRow struct {
 }
 
 type xlsxCell struct {
-	Type  string `xml:"t,attr"`
-	Value string `xml:"v"`
+	Type   string  `xml:"t,attr"`
+	Value  string  `xml:"v"`
+	Inline *xlsxSI `xml:"is"`
 }
 
 // readSheet parses xl/worksheets/sheet1.xml and converts rows to tab-separated text.
@@ -174,8 +178,9 @@ func readSheet(zr *zip.Reader, sharedStrings []string) (string, error) {
 		var cells []string
 		for _, cell := range row.Cells {
 			val := cell.Value
-			// If type is "s", the value is an index into shared strings
-			if cell.Type == "s" && sharedStrings != nil {
+			if cell.Type == "inlineStr" && cell.Inline != nil {
+				val = cell.Inline.text()
+			} else if cell.Type == "s" && sharedStrings != nil {
 				idx := 0
 				for _, ch := range val {
 					idx = idx*10 + int(ch-'0')

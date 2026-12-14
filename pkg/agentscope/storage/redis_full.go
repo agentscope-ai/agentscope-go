@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -278,10 +279,14 @@ func (s *RedisFullStorage) AppendMessage(ctx context.Context, r *MessageRecord) 
 	if err := s.client.Set(ctx, revKey, []byte(fullKey), s.ttl); err != nil {
 		return err
 	}
-	// Maintain ordered ID index per session (lock to prevent race on read-modify-write)
+	idxKey := s.key("msgidx", r.SessionID)
+	if updater, ok := s.client.(RedisAtomicUpdater); ok {
+		return s.appendMessageIndex(ctx, updater, idxKey, r.ID)
+	}
+
+	// Legacy clients can serialize index writes only within this instance.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	idxKey := s.key("msgidx", r.SessionID)
 	var ids []string
 	data, err := s.client.Get(ctx, idxKey)
 	if err == nil {
@@ -289,6 +294,41 @@ func (s *RedisFullStorage) AppendMessage(ctx context.Context, r *MessageRecord) 
 	}
 	ids = append(ids, r.ID)
 	return s.putJSON(ctx, idxKey, ids)
+}
+
+const redisIndexUpdateAttempts = 8
+
+func (s *RedisFullStorage) appendMessageIndex(ctx context.Context, updater RedisAtomicUpdater, key, id string) error {
+	for attempt := range redisIndexUpdateAttempts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if attempt != 0 {
+			// Jitter keeps competing writers from retrying in lockstep.
+			delay := time.Millisecond << min(attempt, 6)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(rand.N(delay)):
+			}
+		}
+		committed, err := updater.UpdateKey(ctx, key, s.ttl, func(current []byte) ([]byte, error) {
+			var ids []string
+			if current != nil {
+				if err := json.Unmarshal(current, &ids); err != nil {
+					return nil, fmt.Errorf("decode JSON: %w", err)
+				}
+			}
+			return json.Marshal(append(ids, id))
+		})
+		if err != nil {
+			return fmt.Errorf("redis: update message index: %w", err)
+		}
+		if committed {
+			return nil
+		}
+	}
+	return fmt.Errorf("redis: message index update conflicted after %d attempts", redisIndexUpdateAttempts)
 }
 
 func (s *RedisFullStorage) LoadMessage(ctx context.Context, id string) (*MessageRecord, error) {
