@@ -254,3 +254,66 @@ func TestSanitizeSchemaForGeminiDenseDefsBounded(t *testing.T) {
 		t.Fatalf("output exceeds budget bound: %d bytes", len(out))
 	}
 }
+
+// A property literally named "definitions" (or "$defs") under "properties" is a
+// property name, not the schema keyword, so its referenced type must still be
+// inlined (review regression: the keyword skip dropped it to {}).
+func TestSanitizeSchemaForGeminiPropertyNamedDefinitions(t *testing.T) {
+	raw := json.RawMessage(`{"type":"object","properties":{
+		"word":{"type":"string"},
+		"definitions":{"type":"array","items":{"$ref":"#/$defs/Definition"}},
+		"$defs":{"type":"array","items":{"$ref":"#/$defs/Definition"}},
+		"examples_of":{"type":"array","items":{"$ref":"#/$defs/Definition"}}},
+		"$defs":{"Definition":{"type":"object","properties":{"sense":{"type":"string"},"pos":{"type":"string"}}}}}`)
+	out := SanitizeSchemaForGemini(raw)
+	if strings.Contains(string(out), "$ref") {
+		t.Fatalf("output still carries $ref: %s", out)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	props := m["properties"].(map[string]any)
+	for _, name := range []string{"definitions", "$defs", "examples_of"} {
+		items, ok := props[name].(map[string]any)["items"].(map[string]any)
+		if !ok || items["type"] != "object" {
+			t.Fatalf("property %q items not inlined: %v", name, props[name])
+		}
+		inner, ok := items["properties"].(map[string]any)
+		if !ok || inner["sense"].(map[string]any)["type"] != "string" || inner["pos"].(map[string]any)["type"] != "string" {
+			t.Fatalf("property %q lost referenced fields: %v", name, items)
+		}
+	}
+}
+
+// The inline budget bounds the emitted size, not just the resolution count:
+// dense definitions with large bodies must not expand into a huge schema
+// (review regression: 18 KB of input produced 7.8 MB of output).
+func TestSanitizeSchemaForGeminiDenseLargeDefsBounded(t *testing.T) {
+	defs := map[string]any{}
+	for i := 0; i < 8; i++ {
+		props := map[string]any{}
+		for j := 0; j < 30; j++ {
+			props[fmt.Sprintf("f%d", j)] = map[string]any{"type": "string"}
+		}
+		for j := 0; j < 8; j++ {
+			if j != i {
+				props[fmt.Sprintf("p%d", j)] = map[string]any{"$ref": fmt.Sprintf("#/$defs/D%d", j)}
+			}
+		}
+		defs[fmt.Sprintf("D%d", i)] = map[string]any{"type": "object", "properties": props}
+	}
+	schema := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"d": map[string]any{"$ref": "#/$defs/D0"}},
+		"$defs":      defs,
+	}
+	raw, _ := json.Marshal(schema)
+	out := SanitizeSchemaForGemini(raw)
+	if strings.Contains(string(out), "$ref") {
+		t.Fatalf("output still carries $ref: %s", out)
+	}
+	if len(out) > 256*1024 {
+		t.Fatalf("output exceeds node-budget bound: %d bytes", len(out))
+	}
+}
