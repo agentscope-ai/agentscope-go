@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/rag"
@@ -144,9 +145,30 @@ type xlsxRow struct {
 }
 
 type xlsxCell struct {
+	Ref    string  `xml:"r,attr"`
 	Type   string  `xml:"t,attr"`
 	Value  string  `xml:"v"`
 	Inline *xlsxSI `xml:"is"`
+}
+
+// xlsxColumn returns the one-based column of an A1 reference, or zero for
+// missing or invalid references. An Excel sheet spans A1 through XFD1048576.
+func xlsxColumn(ref string) int {
+	column, i := 0, 0
+	for i < len(ref) && ref[i] >= 'A' && ref[i] <= 'Z' {
+		column = column*26 + int(ref[i]-'A') + 1
+		if column > 16384 {
+			return 0
+		}
+		i++
+	}
+	if column == 0 || i == len(ref) || ref[i] == '0' {
+		return 0
+	}
+	if row, err := strconv.ParseUint(ref[i:], 10, 32); err != nil || row > 1048576 {
+		return 0
+	}
+	return column
 }
 
 // readSheet parses xl/worksheets/sheet1.xml and converts rows to tab-separated text.
@@ -175,7 +197,7 @@ func readSheet(zr *zip.Reader, sharedStrings []string) (string, error) {
 
 	var sb strings.Builder
 	for _, row := range ws.SheetData.Rows {
-		var cells []string
+		column, written := 0, 0
 		for _, cell := range row.Cells {
 			val := cell.Value
 			if cell.Type == "inlineStr" && cell.Inline != nil {
@@ -189,9 +211,20 @@ func readSheet(zr *zip.Reader, sharedStrings []string) (string, error) {
 					val = sharedStrings[idx]
 				}
 			}
-			cells = append(cells, val)
+			// Missing or out-of-order references keep their sequential position.
+			column = max(column+1, xlsxColumn(cell.Ref))
+			if written > 0 {
+				sb.WriteByte('\t')
+			}
+			written++
+			// Fill gaps only when a value needs them. A styled blank at the
+			// far end of a row should not add thousands of trailing tabs.
+			if val != "" && column > written {
+				sb.WriteString(strings.Repeat("\t", column-written))
+				written = column
+			}
+			sb.WriteString(val)
 		}
-		sb.WriteString(strings.Join(cells, "\t"))
 		sb.WriteString("\n")
 	}
 	return sb.String(), nil
