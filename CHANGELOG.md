@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Volcengine input policy errors
+
+- Set `VolcengineConfig.RaiseOnContentPolicy` to receive a typed
+  `ContentPolicyError` for explicit Ark input text and image blocks in
+  `Chat` and during `ChatStream` setup. The option defaults to false.
+
 ### Fixed — Reranker prompt size
 
 - `LLMReranker` now includes the full prompt header, candidate labels, line
@@ -658,7 +664,6 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   kimi-k3.1-pro/-highspeed, dashscope, ollama, deepseek and xAI additions,
   MiniMax cards, and a new `volcengine` set. `claude-sonnet-4-5` is now
   deprecated per upstream. 112 cards total across 10 providers. Part of #138.
-
 
 ### Fixed — Anthropic tool-result history
 
@@ -1884,7 +1889,6 @@ so a truncated stream is reported but not retried.
   20-goroutine `-race` test
 - **`hub` client-name sanitization collapses invalid-character runs**
   (exact Python `re.sub` parity: `a..b` → `a-b`)
-
 
 ### Added — workspace sharing + artifacts (Phase 3)
 - **Workspace sharing** (Python #1951 semantics): `WorkspaceManager` now

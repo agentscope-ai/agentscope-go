@@ -425,6 +425,9 @@ The `rag` package supports multiple vector store backends for document retrieval
 
 `InMemoryIndex.Query` requires a positive `topK`. A positive value larger
 than the index size returns all available documents.
+The index does not compute relevance, so results have a zero `Score`
+even if the documents came from a previous search. `AddDocuments` leaves
+the caller's scores unchanged.
 
 ```go
 index := rag.NewInMemoryIndex()
