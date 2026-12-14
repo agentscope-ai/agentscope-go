@@ -25,8 +25,8 @@ reviews:
         This is the Go implementation of AgentScope (module
         github.com/agentscope-ai/agentscope-go/v2). Check:
         - Repository imports must keep the /v2 module suffix.
-        - Code must stay compatible with Go 1.25 (go.mod declares 1.25.0);
-          building on a newer toolchain is not proof of minimum-version
+        - Code must stay compatible with Go 1.26.12 as declared in go.mod.
+          Building on a newer toolchain is not proof of minimum-version
           support.
         - Source files must not carry SPDX or license headers.
         - Exported API, configuration default, serialized format or

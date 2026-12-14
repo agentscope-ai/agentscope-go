@@ -15,8 +15,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 - Bump `github.com/labstack/echo/v4` to v4.16.0, `google.golang.org/grpc` to
   v1.83.1 and `github.com/quic-go/quic-go` to v0.59.1 to clear their
-  govulncheck-called advisories. The remaining x/net and standard-library
-  advisories require a Go 1.26 toolchain bump (#28).
+  govulncheck-called advisories.
+- **BREAKING (build requirement)** Raise the Go minimum from 1.25.0 to
+  1.26.12 and upgrade `golang.org/x/net` to v0.64.0 for the standard-library
+  and HTTP/2 fixes tracked in #170 (Scorecard alert #28). Update local and
+  CI toolchains and rebuild binaries. On Go 1.27 use 1.27.5 or later.
+  The security workflow now fails on reachable findings in `./pkg/...`.
 
 - Add opt-in input-policy detection for DeepSeek, Moonshot, MiniMax, DashScope,
   OpenAI Responses, and Gemini prompt feedback, preserving original error codes

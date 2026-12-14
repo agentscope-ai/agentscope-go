@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        go: ['1.25']
+        go: ['1.26']
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -26,6 +26,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: ${{ matrix.go }}
+          check-latest: true
           cache: true
 
       - name: Build
@@ -46,7 +47,7 @@ jobs:
         run: go test -race -count=1 ./...
 
       - name: Coverage
-        if: matrix.os == 'ubuntu-latest' && matrix.go == '1.25'
+        if: matrix.os == 'ubuntu-latest' && matrix.go == '1.26'
         env:
           # Statement-coverage floor for the library (./pkg/...). Ratchet only:
           # raise it in the same PR that raises coverage, never lower it.
@@ -66,10 +67,10 @@ jobs:
           awk -v t="$total" -v min="$COVERAGE_MIN" 'BEGIN { if (t+0 < min+0) { print "ERROR: coverage below floor"; exit 1 } }'
 
       - name: Upload coverage profiles
-        if: always() && matrix.os == 'ubuntu-latest' && matrix.go == '1.25'
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.go == '1.26'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: coverage-ubuntu-go1.25
+          name: coverage-ubuntu-go1.26
           path: |
             coverage.out
             coverage-pkg.out
@@ -77,7 +78,7 @@ jobs:
           retention-days: 14
 
       - name: Fuzz smoke (safety parsers)
-        if: matrix.os == 'ubuntu-latest' && matrix.go == '1.25'
+        if: matrix.os == 'ubuntu-latest' && matrix.go == '1.26'
         # Count budgets avoid Go 1.25's timed-fuzz cancellation race:
         # https://github.com/golang/go/issues/75804
         # A stalled run still fails this independent step timeout.
@@ -87,7 +88,7 @@ jobs:
           go test -run=x -fuzz='FuzzUnmarshalContentBlocks$' -fuzztime=5000000x ./pkg/agentscope/message/
 
       - name: Benchmark
-        if: matrix.os == 'ubuntu-latest' && matrix.go == '1.25'
+        if: matrix.os == 'ubuntu-latest' && matrix.go == '1.26'
         run: go test -bench=. -benchmem ./pkg/agentscope/loop/
 
   cross-arch:
@@ -137,9 +138,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # Prebuilt binary via the official action: building golangci-lint from
-      # source needs Go 1.26 while this job tests the Go 1.25 module, and
-      # setup-go v7 pins GOTOOLCHAIN=local, which blocks toolchain switching.
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
