@@ -50,6 +50,7 @@ func NewQdrantTextIndex(cfg QdrantTextConfig) (*QdrantTextIndex, error) { //noli
 }
 
 // AddDocuments embeds each document's Content and stores both the vector and payload in Qdrant.
+// It leaves the input documents and their metadata unchanged.
 func (i *QdrantTextIndex) AddDocuments(ctx context.Context, docs []Document) error {
 	if len(docs) == 0 {
 		return nil
@@ -68,16 +69,21 @@ func (i *QdrantTextIndex) AddDocuments(ctx context.Context, docs []Document) err
 		return fmt.Errorf("qdrant: embedder returned %d vectors for %d docs", len(vectors), len(docs))
 	}
 
-	for idx := range docs {
-		if docs[idx].Meta == nil {
-			docs[idx].Meta = make(map[string]any)
+	// Callers may reuse one metadata map across the batch. Each point needs its
+	// own vector and content when the underlying index reads the entire batch.
+	points := make([]Document, len(docs))
+	for idx, d := range docs {
+		meta := make(map[string]any, len(d.Meta)+2)
+		for key, value := range d.Meta {
+			meta[key] = value
 		}
-		docs[idx].Meta[i.qdrant.vectorMetaKey] = vectors[idx]
-		// Also store the original content into payload for retrieval.
-		docs[idx].Meta["content"] = docs[idx].Content
+		meta[i.qdrant.vectorMetaKey] = vectors[idx]
+		meta["content"] = d.Content
+		d.Meta = meta
+		points[idx] = d
 	}
 
-	return i.qdrant.AddDocuments(ctx, docs)
+	return i.qdrant.AddDocuments(ctx, points)
 }
 
 // Query embeds the input text and performs a vector similarity search in Qdrant.
