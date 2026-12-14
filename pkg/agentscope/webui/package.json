@@ -1,0 +1,10 @@
+{
+  "name": "agentscope-studio-frontend",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Dev-only test harness for the AgentScope Studio frontend. Dependency-free (no npm install); the shipped UI has no runtime dependencies and no build step.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}
