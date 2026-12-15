@@ -29,6 +29,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `tests/dom-shim.js`; no `npm install`) run in a new `webui-frontend` CI job. The shipped UI remains dependency-free with no build
   step; see `docs/webui.md`.
 
+### Fixed — Kubernetes workspace cleanup (#289)
+
+- `K8sWorkspace.Close` now deletes only the Pod and PVC that the workspace
+  created. It preserves reused resources and checks each UID before deletion
+  to protect replacements with the same name. Callers that relied on `Close`
+  to remove pre-existing resources must now manage their cleanup separately.
+- Failed setup rolls back newly created resources. Cleanup errors are reported
+  alongside the original setup error, and `Close` reports failed deletions.
+
 ### Fixed — loop rejects non-positive MaxIters
 
 - `loop.Loop` now fails fast with a clear error when `MaxIters` is zero or

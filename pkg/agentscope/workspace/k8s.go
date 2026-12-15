@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
@@ -68,6 +70,15 @@ type K8sWorkspace struct {
 	pvcName        string
 	commandTimeout time.Duration
 	kubectlArgs    []string // base args for kubectl invocations
+
+	// Only a successful create gives this workspace ownership.
+	closeMu            sync.Mutex
+	ownedPod, ownedPVC ownedResource
+}
+
+type ownedResource struct {
+	uid      string
+	deleting bool // An accepted delete only needs another wait on retry.
 }
 
 // Compile-time interface check.
@@ -75,7 +86,7 @@ var _ Workspace = (*K8sWorkspace)(nil)
 
 // NewK8sWorkspace creates a Pod (and optionally a PVC) for workspace operations.
 func NewK8sWorkspace(cfg *K8sConfig) (*K8sWorkspace, error) {
-	if cfg.PodName == "" {
+	if cfg == nil || cfg.PodName == "" {
 		return nil, fmt.Errorf("k8s workspace: pod name is required")
 	}
 
@@ -134,12 +145,12 @@ func NewK8sWorkspace(cfg *K8sConfig) (*K8sWorkspace, error) {
 
 	// Create Pod.
 	if err := w.createPod(cfg); err != nil {
-		return nil, fmt.Errorf("k8s workspace: create pod: %w", err)
+		return nil, errors.Join(fmt.Errorf("k8s workspace: create pod: %w", err), w.Close())
 	}
 
-	// Wait for Pod to be Running.
+	// Wait for the Pod to become Ready.
 	if err := w.waitForPod(cfg.PodName); err != nil {
-		return nil, fmt.Errorf("k8s workspace: wait for pod: %w", err)
+		return nil, errors.Join(fmt.Errorf("k8s workspace: wait for pod: %w", err), w.Close())
 	}
 
 	return w, nil
@@ -249,28 +260,71 @@ func (w *K8sWorkspace) RemoveFile(ctx context.Context, path string) error {
 	return nil
 }
 
-// Close deletes the Pod and optionally the PVC.
+// Close removes only resources created by this workspace. A later call
+// retries any cleanup that failed.
 func (w *K8sWorkspace) Close() error {
+	w.closeMu.Lock()
+	defer w.closeMu.Unlock()
+
+	podErr := w.deleteOwned("pods", w.podName, &w.ownedPod)
+	pvcErr := w.deleteOwned("persistentvolumeclaims", w.pvcName, &w.ownedPVC)
+	return errors.Join(podErr, pvcErr)
+}
+
+func (w *K8sWorkspace) deleteOwned(resource, name string, owned *ownedResource) error {
+	if owned.uid == "" {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Delete the pod.
-	args := w.baseKubectlArgsCopy()
-	args = append(args, "delete", "pod", w.podName, "--grace-period=5")
-	if _, err := w.runKubectl(ctx, args, nil); err != nil {
-		return fmt.Errorf("k8s workspace: delete pod: %w", err)
-	}
-
-	// Delete PVC if one was managed by this workspace.
-	if w.pvcName != "" {
-		pvcArgs := w.baseKubectlArgsCopy()
-		pvcArgs = append(pvcArgs, "delete", "pvc", w.pvcName)
-		if _, err := w.runKubectl(ctx, pvcArgs, nil); err != nil {
-			return fmt.Errorf("k8s workspace: delete pvc: %w", err)
+	if !owned.deleting {
+		// A name can be reused between lookup and deletion. Have the API server
+		// check the UID atomically, which ordinary kubectl delete cannot express.
+		options := map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"uid": owned.uid}}
+		if resource == "pods" {
+			options["gracePeriodSeconds"] = 5
 		}
+		body, err := json.Marshal(options)
+		if err != nil {
+			return err
+		}
+		endpoint := fmt.Sprintf("/api/v1/namespaces/%s/%s/%s", w.namespace, resource, name)
+		if _, err = w.manage(ctx, body, "delete", "--raw", endpoint, "-f", "-"); err != nil {
+			return fmt.Errorf("k8s workspace: delete %s/%s: %w", resource, name, err)
+		}
+		owned.deleting = true
 	}
-
+	if _, err := w.manage(ctx, nil, "wait", "--for=delete", resource+"/"+name, "--timeout=30s"); err != nil {
+		return fmt.Errorf("k8s workspace: wait for deletion of %s/%s: %w", resource, name, err)
+	}
+	*owned = ownedResource{}
 	return nil
+}
+
+// Management commands must succeed. Exec commands instead expose the exit
+// status to their caller as part of the command result.
+func (w *K8sWorkspace) manage(ctx context.Context, stdin []byte, args ...string) (string, error) {
+	result, err := w.runKubectl(ctx, append(w.baseKubectlArgsCopy(), args...), stdin)
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if result.ExitCode != 0 {
+		return "", fmt.Errorf("kubectl %s exited %d: %s", args[0], result.ExitCode, strings.TrimSpace(result.Stderr))
+	}
+	return strings.TrimSpace(result.Stdout), nil
+}
+
+func (w *K8sWorkspace) createOwned(ctx context.Context, manifest []byte) (string, error) {
+	// Unlike apply, create fails if another caller won the race after get.
+	uid, err := w.manage(ctx, manifest, "create", "-f", "-", "-o", "jsonpath={.metadata.uid}")
+	if err == nil && uid == "" {
+		return "", errors.New("kubectl create returned no resource UID")
+	}
+	return uid, err
 }
 
 // ensurePVC creates a PVC if it does not already exist.
@@ -278,30 +332,15 @@ func (w *K8sWorkspace) ensurePVC(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Check if PVC already exists.
-	args := w.baseKubectlArgsCopy()
-	args = append(args, "get", "pvc", name, "--ignore-not-found", "-o", "name")
-	result, err := w.runKubectl(ctx, args, nil)
-	if err != nil {
+	existing, err := w.manage(ctx, nil, "get", "pvc", name, "--ignore-not-found", "-o", "name")
+	if err != nil || existing != "" {
 		return err
 	}
-	if strings.TrimSpace(result.Stdout) != "" {
-		return nil // PVC already exists.
-	}
 
-	// Create PVC via kubectl apply.
 	manifest := fmt.Sprintf(`{"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":%q,"namespace":%q},"spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"1Gi"}}}}`, name, w.namespace)
 
-	applyArgs := w.baseKubectlArgsCopy()
-	applyArgs = append(applyArgs, "apply", "-f", "-")
-	result, err = w.runKubectl(ctx, applyArgs, []byte(manifest))
-	if err != nil {
-		return err
-	}
-	if result.ExitCode != 0 {
-		return fmt.Errorf("kubectl apply pvc: %s", result.Stderr)
-	}
-	return nil
+	w.ownedPVC.uid, err = w.createOwned(ctx, []byte(manifest))
+	return err
 }
 
 // buildPodManifest constructs the JSON manifest for the workspace pod.
@@ -420,16 +459,15 @@ func (w *K8sWorkspace) createPod(cfg *K8sConfig) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Check if pod already exists and is usable.
-	args := w.baseKubectlArgsCopy()
-	args = append(args, "get", "pod", cfg.PodName, "--ignore-not-found", "-o", "jsonpath={.status.phase}")
-	result, err := w.runKubectl(ctx, args, nil)
+	phase, err := w.manage(ctx, nil, "get", "pod", cfg.PodName, "--ignore-not-found", "-o", "jsonpath={.status.phase}")
 	if err != nil {
 		return err
 	}
-	phase := strings.TrimSpace(result.Stdout)
 	if phase == "Running" || phase == "Pending" {
-		return nil // Pod already exists.
+		return nil
+	}
+	if phase != "" {
+		return fmt.Errorf("existing pod %q is in phase %s", cfg.PodName, phase)
 	}
 
 	// Build pod manifest.
@@ -438,33 +476,17 @@ func (w *K8sWorkspace) createPod(cfg *K8sConfig) error {
 		return fmt.Errorf("build manifest: %w", err)
 	}
 
-	applyArgs := w.baseKubectlArgsCopy()
-	applyArgs = append(applyArgs, "apply", "-f", "-")
-	result, err = w.runKubectl(ctx, applyArgs, manifest)
-	if err != nil {
-		return err
-	}
-	if result.ExitCode != 0 {
-		return fmt.Errorf("kubectl apply pod: %s", result.Stderr)
-	}
-	return nil
+	w.ownedPod.uid, err = w.createOwned(ctx, manifest)
+	return err
 }
 
-// waitForPod polls until the pod is Running or times out.
+// waitForPod waits for the Ready condition.
 func (w *K8sWorkspace) waitForPod(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	args := w.baseKubectlArgsCopy()
-	args = append(args, "wait", "--for=condition=Ready", "pod/"+name, "--timeout=300s")
-	result, err := w.runKubectl(ctx, args, nil)
-	if err != nil {
-		return err
-	}
-	if result.ExitCode != 0 {
-		return fmt.Errorf("pod not ready: %s", result.Stderr)
-	}
-	return nil
+	_, err := w.manage(ctx, nil, "wait", "--for=condition=Ready", "pod/"+name, "--timeout=300s")
+	return err
 }
 
 // baseKubectlArgsCopy returns a fresh copy of the base kubectl arguments.
