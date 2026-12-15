@@ -11,6 +11,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Changed — Windows sensitive-path checks
+
+- Sensitive-path checks on Windows now account for case, Win32 trailing dots
+  and spaces, alternate data streams, and resolvable short names. Ambiguous
+  device paths, UNC paths or unresolved short names require confirmation. This does not
+  resolve symlinks or junctions or prevent filesystem races.
+
 ### Security — dependency bumps
 
 - Upgrade Echo v4 to v4.16.3, gRPC to v1.83.2, quic-go to v0.59.1 and the
