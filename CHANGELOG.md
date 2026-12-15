@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+- Add opt-in input-policy detection for DeepSeek, Moonshot, MiniMax, DashScope,
+  OpenAI Responses, and Gemini prompt feedback, preserving original error codes
+  and HTTP causes. Responses safety codes retain unknown phase and explicit
+  review requirements.
+
 ### Changed — AgentScope Studio web UI refactor
 
 - Rebuilt the embedded Studio frontend as native ES modules (no build step) with

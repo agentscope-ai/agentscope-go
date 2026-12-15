@@ -13,6 +13,8 @@ const defaultDeepSeekBaseURL = "https://api.deepseek.com"
 
 // DeepSeekChatModel wraps the DeepSeek Chat API (OpenAI-compatible with reasoning_content).
 type DeepSeekChatModel struct {
+	raiseOnContentPolicy bool
+
 	apiKey         string
 	baseURL        string
 	model          string
@@ -22,6 +24,9 @@ type DeepSeekChatModel struct {
 
 // DeepSeekConfig configures DeepSeekChatModel.
 type DeepSeekConfig struct {
+	// RaiseOnContentPolicy classifies explicit input-policy rejections. Default false.
+	RaiseOnContentPolicy bool
+
 	APIKey        string
 	SecretAPIKey  SecretStr // Preferred over APIKey. Use model.NewSecretStr(key).
 	BaseURL       string
@@ -48,11 +53,12 @@ func NewDeepSeekChatModel(cfg DeepSeekConfig) (*DeepSeekChatModel, error) { //no
 		defHeaders = cfg.ClientOptions.DefaultHeaders
 	}
 	return &DeepSeekChatModel{
-		apiKey:         apiKey,
-		baseURL:        base,
-		model:          cfg.Model,
-		defaultHeaders: defHeaders,
-		httpClient:     defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions),
+		raiseOnContentPolicy: cfg.RaiseOnContentPolicy,
+		apiKey:               apiKey,
+		baseURL:              base,
+		model:                cfg.Model,
+		defaultHeaders:       defHeaders,
+		httpClient:           defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions),
 	}, nil
 }
 
@@ -92,7 +98,7 @@ func (m *DeepSeekChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts 
 			"Authorization": "Bearer " + m.apiKey,
 		}, m.defaultHeaders),
 	); err != nil {
-		return nil, fmt.Errorf("deepseek: %w", err)
+		return nil, normalizeContentPolicy(fmt.Errorf("deepseek: %w", err), "deepseek", m.raiseOnContentPolicy)
 	}
 
 	return parseOpenAIResponse(&parsed, msgs)
@@ -128,7 +134,7 @@ func (m *DeepSeekChatModel) ChatStream(ctx context.Context, msgs []*message.Msg,
 		}, m.defaultHeaders),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("deepseek: %w", err)
+		return nil, normalizeContentPolicy(fmt.Errorf("deepseek: %w", err), "deepseek", m.raiseOnContentPolicy)
 	}
 
 	outCh := make(chan ChatResponse, 16)

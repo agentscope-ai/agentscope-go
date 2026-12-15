@@ -2,7 +2,12 @@ package model
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
+	"net/http"
+	"strings"
 
 	agenterrors "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/errors"
 )
@@ -79,4 +84,48 @@ func observeContentPolicy(ctx context.Context, cancel context.CancelFunc, input 
 		}
 	}()
 	return out
+}
+
+// normalizeContentPolicy recognizes explicit request-rejection codes only.
+func normalizeContentPolicy(err error, provider string, enabled bool) error {
+	var status *httpx.StatusError
+	if !enabled || !errors.As(err, &status) || status.StatusCode != http.StatusBadRequest {
+		return err
+	}
+	var body struct {
+		Code      string `json:"code"`
+		RequestID string `json:"request_id"`
+		Error     struct {
+			Code string `json:"code"`
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(status.Body, &body) != nil {
+		return err
+	}
+	code := body.Error.Code
+	if provider == "dashscope" && code == "" {
+		code = body.Code
+	}
+	if provider == "minimax" && code == "" {
+		code = body.Error.Type
+	}
+	phase := PolicyPhaseInput
+	matched := false
+	switch provider {
+	case "deepseek", "moonshot", "minimax":
+		matched = strings.EqualFold(code, "content_filter")
+	case "dashscope":
+		matched = strings.EqualFold(code, "data_inspection_failed")
+	case "openai":
+		phase = PolicyPhaseUnknown
+		switch strings.ToLower(code) {
+		case "bio_policy", "misalignment_policy_violation", "image_content_policy_violation":
+			matched = true
+		}
+	}
+	if !matched {
+		return err
+	}
+	return &ContentPolicyError{AgentError: agenterrors.Wrap(err, agenterrors.CategoryModel, ErrModelContentPolicy.Code, fmt.Sprintf("%s: content policy (%s)", provider, code)), Phase: phase, Provider: provider, OriginalCode: code, RequestID: body.RequestID}
 }

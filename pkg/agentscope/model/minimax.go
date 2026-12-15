@@ -17,6 +17,9 @@ const (
 
 // MiniMaxConfig configures MiniMax's Anthropic-compatible Messages endpoint.
 type MiniMaxConfig struct {
+	// RaiseOnContentPolicy classifies explicit input-policy rejections. Default false.
+	RaiseOnContentPolicy bool
+
 	APIKey          string
 	SecretAPIKey    SecretStr // Preferred over APIKey.
 	Model           string
@@ -30,6 +33,8 @@ type MiniMaxConfig struct {
 // Thinking/effort constraints depend on the selected model and are enforced by
 // the provider. Positive thinking-token budgets are rejected before dispatch.
 type MiniMaxChatModel struct {
+	raiseOnContentPolicy bool
+
 	model           string
 	baseURL         string
 	maxOutputTokens int
@@ -68,7 +73,7 @@ func NewMiniMaxChatModel(cfg *MiniMaxConfig) (*MiniMaxChatModel, error) {
 	}
 	headers["Authorization"] = "Bearer " + key
 	headers["Content-Type"] = "application/json"
-	return &MiniMaxChatModel{model: cfg.Model, baseURL: strings.TrimRight(base, "/"), maxOutputTokens: maxTokens, headers: headers, httpClient: defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions)}, nil
+	return &MiniMaxChatModel{raiseOnContentPolicy: cfg.RaiseOnContentPolicy, model: cfg.Model, baseURL: strings.TrimRight(base, "/"), maxOutputTokens: maxTokens, headers: headers, httpClient: defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions)}, nil
 }
 
 func (m *MiniMaxChatModel) request(ctx context.Context, msgs []*message.Msg, stream bool, opts []CallOption) (*anthropicRequest, error) {
@@ -151,7 +156,7 @@ func (m *MiniMaxChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts .
 	}
 	var parsed anthropicResponse
 	if err := httpx.DoJSONRequest(ctx, m.httpClient, http.MethodPost, m.baseURL+"/v1/messages", r, &parsed, m.headers); err != nil {
-		return nil, fmt.Errorf("minimax: %w", err)
+		return nil, normalizeContentPolicy(fmt.Errorf("minimax: %w", err), "minimax", m.raiseOnContentPolicy)
 	}
 	response, err := parseAnthropicResponse(&parsed)
 	if err != nil {
@@ -172,7 +177,7 @@ func (m *MiniMaxChatModel) ChatStream(ctx context.Context, msgs []*message.Msg, 
 	sse, err := httpx.DoSSERequest(streamCtx, m.httpClient, http.MethodPost, m.baseURL+"/v1/messages", r, m.headers)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("minimax: %w", err)
+		return nil, normalizeContentPolicy(fmt.Errorf("minimax: %w", err), "minimax", m.raiseOnContentPolicy)
 	}
 	out := make(chan ChatResponse, 16)
 	go func() {

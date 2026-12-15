@@ -842,3 +842,11 @@ server maps them to HTTP 400 with code `content_filter`.
 Python AgentScope's [OpenAI adapter](https://github.com/agentscope-ai/agentscope/blob/main/src/agentscope/model/_openai_chat/_model.py)
 raises its opt-in content-block exception directly. For output blocks, Go retains the response and
 puts the typed error on it to preserve the existing `Chat` response contract.
+
+Input-side policy detection is also opt-in through `RaiseOnContentPolicy` on
+`DeepSeekConfig`, `MoonshotConfig`, `MiniMaxConfig`, `DashScopeConfig`, and
+`OpenAIResponseConfig`. HTTP detection requires status 400 and an explicit
+provider code; Gemini uses `promptFeedback.blockReason`. Original HTTP errors
+remain available through `errors.As`. Responses safety codes use the unknown
+phase because they do not identify which side was blocked; explicit review
+codes prevent failover, following the [Python Responses adapter](https://github.com/agentscope-ai/agentscope/blob/main/src/agentscope/model/_openai_response/_model.py).

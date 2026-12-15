@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	agenterrors "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/errors"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/formatter"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
@@ -100,6 +101,11 @@ func (m *GeminiChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ..
 		return nil, fmt.Errorf("gemini: %w", err)
 	}
 
+	if m.raiseOnContentPolicy {
+		if policy := geminiInputPolicy(parsed, false); policy != nil {
+			return &ChatResponse{IsLast: true, ModelName: parsed.ModelVersion, Usage: geminiUsageToChatUsage(parsed.UsageMetadata), Error: policy}, nil
+		}
+	}
 	resp, err := parseGeminiResponse(parsed)
 	if err == nil && m.raiseOnContentPolicy {
 		if e := classifyContentPolicy("gemini", parsed.Candidates[0].FinishReason, "", false, resp.Error); e != nil {
@@ -150,7 +156,7 @@ func (m *GeminiChatModel) ChatStream(ctx context.Context, msgs []*message.Msg, o
 	outCh := make(chan ChatResponse, 16)
 	if m.raiseOnContentPolicy {
 		reason := make(chan string, 1)
-		go processGeminiStream(streamCtx, sseCh, outCh, func(value string) { reason <- value })
+		go processGeminiStreamWithPolicy(streamCtx, sseCh, outCh, true, func(value string) { reason <- value })
 		return observeContentPolicy(streamCtx, cancel, outCh, reason, "gemini"), nil
 	}
 	go func() { defer cancel(); processGeminiStream(streamCtx, sseCh, outCh) }()
@@ -404,6 +410,9 @@ type geminiFunctionDeclaration struct {
 }
 
 type geminiResponse struct {
+	PromptFeedback struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
 	Candidates    []geminiCandidate `json:"candidates"`
 	UsageMetadata *geminiUsage      `json:"usageMetadata,omitempty"`
 	ModelVersion  string            `json:"modelVersion,omitempty"`
@@ -490,6 +499,10 @@ func parseGeminiResponse(parsed geminiResponse) (*ChatResponse, error) {
 }
 
 func processGeminiStream(ctx context.Context, sseCh <-chan httpx.SSEEvent, outCh chan<- ChatResponse, reason ...func(string)) {
+	processGeminiStreamWithPolicy(ctx, sseCh, outCh, false, reason...)
+}
+
+func processGeminiStreamWithPolicy(ctx context.Context, sseCh <-chan httpx.SSEEvent, outCh chan<- ChatResponse, raiseOnContentPolicy bool, reason ...func(string)) {
 	defer close(outCh)
 
 	var (
@@ -541,6 +554,12 @@ func processGeminiStream(ctx context.Context, sseCh <-chan httpx.SSEEvent, outCh
 			usage = u
 		}
 
+		if raiseOnContentPolicy {
+			if policy := geminiInputPolicy(chunk, accText != "" || accThinking != "" || len(toolCalls) > 0); policy != nil {
+				streamErr = policy
+				break
+			}
+		}
 		if len(chunk.Candidates) == 0 {
 			continue
 		}
@@ -644,4 +663,14 @@ func geminiTextContent(msg *message.Msg) string {
 		}
 	}
 	return strings.Join(texts, "\n")
+}
+
+func geminiInputPolicy(resp geminiResponse, partial bool) *ContentPolicyError {
+	code := resp.PromptFeedback.BlockReason
+	switch code {
+	case "SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "IMAGE_SAFETY", "MODEL_ARMOR":
+		return &ContentPolicyError{AgentError: &agenterrors.AgentError{Category: agenterrors.CategoryModel, Code: ErrModelContentPolicy.Code, Message: fmt.Sprintf("gemini: input content policy (%s)", code)}, Phase: PolicyPhaseInput, Provider: "gemini", OriginalCode: code, PartialOutput: partial}
+	default:
+		return nil
+	}
 }

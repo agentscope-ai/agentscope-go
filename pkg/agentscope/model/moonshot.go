@@ -34,6 +34,8 @@ func moonshotRequestProfile(model string) openAIChatRequestProfile {
 
 // MoonshotChatModel wraps the Moonshot/Kimi API (OpenAI-compatible).
 type MoonshotChatModel struct {
+	raiseOnContentPolicy bool
+
 	apiKey         string
 	baseURL        string
 	model          string
@@ -43,6 +45,9 @@ type MoonshotChatModel struct {
 
 // MoonshotConfig configures MoonshotChatModel.
 type MoonshotConfig struct {
+	// RaiseOnContentPolicy classifies explicit input-policy rejections. Default false.
+	RaiseOnContentPolicy bool
+
 	APIKey        string
 	SecretAPIKey  SecretStr // Preferred over APIKey. Use model.NewSecretStr(key).
 	BaseURL       string
@@ -69,11 +74,12 @@ func NewMoonshotChatModel(cfg MoonshotConfig) (*MoonshotChatModel, error) { //no
 		defHeaders = cfg.ClientOptions.DefaultHeaders
 	}
 	return &MoonshotChatModel{
-		apiKey:         apiKey,
-		baseURL:        base,
-		model:          cfg.Model,
-		defaultHeaders: defHeaders,
-		httpClient:     defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions),
+		raiseOnContentPolicy: cfg.RaiseOnContentPolicy,
+		apiKey:               apiKey,
+		baseURL:              base,
+		model:                cfg.Model,
+		defaultHeaders:       defHeaders,
+		httpClient:           defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions),
 	}, nil
 }
 
@@ -108,7 +114,7 @@ func (m *MoonshotChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts 
 			"Authorization": "Bearer " + m.apiKey,
 		}, m.defaultHeaders),
 	); err != nil {
-		return nil, fmt.Errorf("moonshot: %w", err)
+		return nil, normalizeContentPolicy(fmt.Errorf("moonshot: %w", err), "moonshot", m.raiseOnContentPolicy)
 	}
 
 	return parseOpenAIResponse(&parsed, msgs)
@@ -144,7 +150,7 @@ func (m *MoonshotChatModel) ChatStream(ctx context.Context, msgs []*message.Msg,
 		}, m.defaultHeaders),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("moonshot: %w", err)
+		return nil, normalizeContentPolicy(fmt.Errorf("moonshot: %w", err), "moonshot", m.raiseOnContentPolicy)
 	}
 
 	outCh := make(chan ChatResponse, 16)
