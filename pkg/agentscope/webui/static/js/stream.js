@@ -52,6 +52,7 @@ export function openStream({ sessionId, message, view, onConfirm, onEnd }) {
   source.onerror = finish;
 
   return {
+    sessionId,
     stop() {
       if (ended) return;
       ended = true;
