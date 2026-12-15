@@ -5,7 +5,7 @@
 # AgentScope Go
 
 [![CI](https://github.com/agentscope-ai/agentscope-go/actions/workflows/ci.yml/badge.svg)](https://github.com/agentscope-ai/agentscope-go/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.26.12%2B-00ADD8?logo=go)](go.mod)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue)](LICENSE)
 
 [Español](README.es-ES.md) · [Quick start](#quick-start) · [Examples](#examples) · [Documentation](#documentation) · [Contributing](#contributing)
@@ -33,8 +33,9 @@ contexts and channels, and can be embedded in a service or command-line program.
 
 ## Quick start
 
-You need **Go 1.25+** and, for the program below, an Anthropic API key and an
-available model ID. Other adapters are listed under [Model providers](#model-providers).
+Building from this checkout requires **Go 1.26.12+**. Use the latest patch of
+your Go release line. The example needs an Anthropic API key and an available
+model ID. See [Model providers](#model-providers) for other adapters.
 
 ### Install in your application
 

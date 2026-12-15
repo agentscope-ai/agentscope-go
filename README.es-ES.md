@@ -5,7 +5,7 @@
 # AgentScope Go
 
 [![CI](https://github.com/agentscope-ai/agentscope-go/actions/workflows/ci.yml/badge.svg)](https://github.com/agentscope-ai/agentscope-go/actions/workflows/ci.yml)
-[![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.26.12%2B-00ADD8?logo=go)](go.mod)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue)](LICENSE)
 
 [English](README.md) · [Inicio rápido](#inicio-rápido) · [Ejemplos](#ejemplos) · [Documentación](#documentación) · [Contribuir](#contribuir)
@@ -33,8 +33,9 @@ o en un programa de línea de comandos.
 
 ## Inicio rápido
 
-Necesitas **Go 1.25+** y, para el programa siguiente, una clave de API de Anthropic
-y un identificador de modelo disponible. Hay otros adaptadores en
+Para compilar esta versión del repositorio necesitas **Go 1.26.12+**. Usa el
+último parche de tu versión de Go. El ejemplo requiere una clave de API de
+Anthropic y un identificador de modelo disponible. Hay otros adaptadores en
 [Proveedores de modelos](#proveedores-de-modelos).
 
 ### Instalar en tu aplicación

@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Go 1.25+**
+- **Go 1.26.12+** for this checkout (use the latest patch on your Go line)
 - An API key from at least one supported model provider
 
 ## Installation

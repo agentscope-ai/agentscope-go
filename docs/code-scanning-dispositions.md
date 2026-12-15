@@ -180,19 +180,16 @@ that is re-triaged when the fix merges and main is re-analyzed.
   status checks is the remediation, not a completed disposition.
 - **CIIBestPractices (#27)**: the CII Best Practices badge is an optional
   registration. Disposition: **won't fix** (optional) unless pursued.
-- **Vulnerabilities (#28)**: the OSV list matches the whole dependency graph
-  (32 advisories at `b81fddf`). `.github/workflows/security.yml` runs
-  `govulncheck` as an **advisory** reachability scan (`continue-on-error: true`,
-  `./pkg/...`), separate from Scorecard's OSV findings; it is not a blocking gate
-  at this revision. The reachability scan reports 15 called vulnerabilities:
-  Go standard-library issues (`net/http`, `crypto/x509`, `crypto/tls`,
-  `net/textproto`, `html/template`) fixed only in Go 1.26.x;
-  `golang.org/x/net@v0.57.0` (fixed in v0.60.0, which declares Go 1.26); and
-  `google.golang.org/grpc@v1.83.0` (fixed in v1.83.1, which declares Go 1.25).
-  Only the grpc patch bump is actionable on Go 1.25; the x/net and
-  standard-library fixes require the Go 1.26 migration that `security.yml`
-  defers ("advisory until Go 1.26"). This alert is **open pending the grpc bump
-  and the Go 1.26 migration**, not a false positive: the findings are reachable.
+- **Vulnerabilities (#28)**: Scorecard checks the dependency graph against
+  OSV. At `b81fddf`, the separate `govulncheck` workflow was advisory while
+  Go 1.25 support prevented the standard-library and `x/net` upgrades.
+  The unreleased module raises the minimum to Go 1.26.12 and selects
+  `x/net` v0.64.0. Follow-up updates to Echo, gRPC and OpenTelemetry address
+  package and module matches left after PR #274 and the toolchain upgrade.
+  The security job now fails on reachable findings from `govulncheck ./pkg/...`
+  or a scan error. A clean run can still leave OSV matches in unused code.
+  Recheck Scorecard on the updated default branch before closing this alert
+  (tracked in issue #170).
 - **Pinned-Dependencies**: addressed by pinning GitHub Actions and container
   images by hash; dependabot (`.github/dependabot.yml`) keeps the Actions and
   Dockerfile digests current (it does not update the apidiff commit pin).

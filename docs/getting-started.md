@@ -2,8 +2,9 @@
 
 ## Requirements and installation
 
-Use Go 1.25 or newer. The example below needs an Anthropic API key and a model
-ID available to that account. You can choose a different adapter using the
+This checkout requires Go 1.26.12 or newer. Use the latest patch of your Go
+release line. The example needs an Anthropic API key and a model ID available
+to that account. You can choose a different adapter using the
 [provider guide](model-providers.md).
 
 Install the latest tagged release from the community module path. Commit

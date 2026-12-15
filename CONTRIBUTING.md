@@ -16,8 +16,8 @@ consistent.
    - Create a feature branch from `main` (for example: `feat/rag-qdrant`, `fix/react-agent-loop`).
 
 2. **Go version**
-   - The module requires **Go 1.25+** as declared in `go.mod`.
-   - Please keep code compatible with Go 1.25 (the minimum version in `go.mod`).
+   - Keep code compatible with **Go 1.26.12**, the minimum in `go.mod`.
+   - Use the latest patch of your Go release line for security fixes.
 
 3. **Dependencies**
    - Use the standard Go module tooling:

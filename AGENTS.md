@@ -28,7 +28,7 @@ intended design as shipped behavior or weaken a check to make a change pass.
 - The module is `github.com/agentscope-ai/agentscope-go/v2`; keep `/v2` in
   repository imports. Library code is under `pkg/agentscope/`, runnable
   examples under `examples/`.
-- `go.mod` declares Go 1.25.0. Keep changes compatible with Go 1.25; a successful
+- Keep changes compatible with Go 1.26.12, the minimum in `go.mod`. A successful
   build on a newer toolchain alone does not establish minimum-version support.
 - The project is Apache-2.0 licensed. Source files do not carry SPDX or license
   headers; do not add them.
@@ -140,15 +140,15 @@ POSIX shell utilities and `/tmp`; on Windows use a compatible shell or the
 individual Go commands and the equivalent coverage check in CI.
 
 CI currently builds, vets and race-tests on Ubuntu, macOS and Windows with Go
-1.25. The Ubuntu job also runs coverage, parser fuzz smoke and loop benchmarks.
+1.26. The Ubuntu job also runs coverage, parser fuzz smoke and loop benchmarks.
 Separate jobs run lint and Linux cross-compilation for arm64, arm, mips64le and
 riscv64, including a stripped arm64 edge-binary size check. Treat the workflow as
 the source for matrix details and limits. Local success on one platform does not
 establish that the other jobs pass.
 
-Further workflows: `security.yml` runs an advisory `govulncheck` scan (a
-blocking dependency-review gate is planned once the dependency graph is enabled
-for the repository);
+The `security.yml` job fails if `govulncheck ./pkg/...` reports reachable
+vulnerabilities or the scan fails. A separate dependency-review gate is planned
+once the dependency graph is enabled for the repository.
 `api-compat.yml` compares Stable-tier package APIs against the latest v2 tag:
 a pull request without the `breaking-change` label fails when it adds an
 incompatible change that its base does not already have, pushes to `main` only

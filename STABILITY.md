@@ -15,6 +15,12 @@ Consumers import as:
 import "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope"
 ```
 
+The unreleased module requires Go 1.26.12 or newer. Version `v2.0.12` declares
+Go 1.25.0. To upgrade, update your local and CI toolchains and rebuild deployed
+binaries. On the Go 1.27 line use at least 1.27.5 for the corresponding
+standard-library fixes. The module path and exported APIs are unchanged by
+this toolchain upgrade.
+
 ## Stability tiers
 
 - **Stable** (source-compatible within a major version): `message`, `model`,
