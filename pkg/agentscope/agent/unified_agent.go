@@ -19,6 +19,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/confirmation"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/runctx"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/truncated"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/loop"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/middleware"
@@ -1271,6 +1272,17 @@ reactLoop:
 			hooks.OnStateTransition(curState, protocol.StateInspect, iter)
 			curState = protocol.StateInspect
 
+			// A length stop can hide later calls even when the first call parses.
+			// Reject the whole batch before persisting a recovery checkpoint.
+			var rejected bool
+			resp, rejected = truncated.WithoutTools(resp)
+			if rejected {
+				emit(ctx, ch, event.NewCustomEvent(replyID, "truncated_tool_batch_rejected", nil))
+				if resp.GetTextContent() == "" {
+					info := classifyReplyError(fmt.Errorf("agent: incomplete model response: truncated tool batch"))
+					return types.ReplyError, madeProgress, &info
+				}
+			}
 			// Save response to context (merges into last assistant msg)
 			a.saveToContext(resp.Content, resp.Usage)
 			if a.replyRecovery {
