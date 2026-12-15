@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — typed streaming user messages
+
+- `UnifiedAgent.ReplyStreamMessage` starts a native streamed reply with text
+  and data blocks, including data-only messages. It uses the same thread cursor
+  and recovery checkpoints as `ReplyStream`.
+
 ### Security — dependency bumps
 
 - Upgrade Echo v4 to v4.16.3, gRPC to v1.83.2, quic-go to v0.59.1 and the

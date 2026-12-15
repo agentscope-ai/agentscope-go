@@ -6,6 +6,15 @@ summary use `model.ChatModel.ChatStream`; the final assembled response supplies
 history and usage once. `Reply` drains the same path synchronously and returns
 terminal reply errors instead of treating earlier tool-round content as success.
 
+Use `UnifiedAgent.ReplyStreamMessage(ctx, msg)` to start a reply with one native
+user message. Pass a `message.UserMsg` with text blocks, data blocks, or both.
+A data-only message does not need a text block. Media support still depends on
+the selected model and formatter. With `agent.WithThreadInput`, the same message
+and thread cursor are captured together by [reply recovery](reply-recovery.md)
+before the first model call. `OnReply` receives the message's text in
+`UserInput`. It can reject a typed reply, and changing that text ends the reply
+with an error.
+
 For a typical successful round, content events arrive between model-call start
 and end:
 

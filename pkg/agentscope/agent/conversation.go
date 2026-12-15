@@ -409,7 +409,7 @@ func (c *Conversation) runTurn(input string) {
 	c.turn = th
 	c.mu.Unlock()
 
-	ch, err := c.agent.replyStream(turnCtx, input, false, true)
+	ch, err := c.agent.replyStream(turnCtx, input, nil, false, true)
 	if err != nil {
 		cancel()
 		c.mu.Lock()

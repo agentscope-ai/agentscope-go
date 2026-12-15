@@ -70,7 +70,7 @@ JSON tool-calling implementation; avoid extending it when the feature belongs in
 the current agent. `UserAgent` and `A2AAgent` serve interactive-input and remote
 agent use cases.
 
-`UnifiedAgent.ReplyStream` uses `ChatStream` for ordinary rounds and forced
+`UnifiedAgent.ReplyStream` and `ReplyStreamMessage` use `ChatStream` for ordinary rounds and forced
 finalization when model streaming is enabled (the default) and no middleware is
 installed. `agent/model_stream.go` converts text/thinking deltas to events, checks
 final consistency and rejects incomplete streams before tool execution. Streams

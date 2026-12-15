@@ -450,7 +450,7 @@ func (a *UnifiedAgent) Name() string { return a.name }
 // Calls an earlier reply left without a result are closed first, as
 // ReplyStream describes.
 func (a *UnifiedAgent) Reply(ctx context.Context, input string) (*message.Msg, error) {
-	ch, err := a.replyStream(ctx, input, false, false)
+	ch, err := a.replyStream(ctx, input, nil, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -518,11 +518,11 @@ func (a *UnifiedAgent) Reply(ctx context.Context, input string) (*message.Msg, e
 // waiting message. Wait for the earlier core before starting a reply. Reply
 // does the same.
 func (a *UnifiedAgent) ReplyStream(ctx context.Context, input string) (<-chan event.Event, error) {
-	return a.replyStream(ctx, input, false, true)
+	return a.replyStream(ctx, input, nil, false, true)
 }
 
-func (a *UnifiedAgent) replyStream(ctx context.Context, input string, resume, permissionHooks bool) (<-chan event.Event, error) {
-	if input == "" && !resume {
+func (a *UnifiedAgent) replyStream(ctx context.Context, input string, msg *message.Msg, resume, permissionHooks bool) (<-chan event.Event, error) {
+	if input == "" && msg == nil && !resume {
 		return nil, fmt.Errorf("agent %s: empty input", a.name)
 	}
 
@@ -585,7 +585,7 @@ func (a *UnifiedAgent) replyStream(ctx context.Context, input string, resume, pe
 			// finds the core still counted (between-replies seams would refuse).
 			defer close(ch)
 			defer a.coreFinished()
-			a.replyLoop(ctx, ri.UserInput, ch, verdict, permissionHooks && !resume)
+			a.replyLoop(ctx, ri.UserInput, msg, ch, verdict, permissionHooks && !resume)
 		}()
 		return ch
 	}
@@ -849,7 +849,7 @@ const roundBoundSentinel = "agentscope.round_bound"
 
 // replyLoop runs one reply and emits its events on ch. The caller (the core
 // goroutine in replyStream) closes ch after replyLoop returns.
-func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, ch chan<- event.Event, verdict <-chan bool, permissionHooks bool) {
+func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message.Msg, ch chan<- event.Event, verdict <-chan bool, permissionHooks bool) {
 	// Conversation turns emit terminal events on the session context:
 	// Interrupt cancels the turn context before these fire, and a
 	// canceled-ctx select may silently drop the ReplyEnd (the host would
@@ -901,7 +901,12 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, ch chan<- ev
 
 	emit(ctx, ch, event.NewReplyStartEvent(a.state.SessionID, replyID, a.name, message.RoleAssistant))
 
-	userMsg := message.UserMsg(a.name, input)
+	if msg != nil && input != replyMessageText(msg) {
+		a.emitTurnStats(endCtx, ch, replyID)
+		emit(endCtx, ch, event.NewReplyEndEventWithError(a.state.SessionID, replyID, types.ErrorInvalidRequest, "OnReply cannot rewrite typed message text"))
+		return
+	}
+
 	var interrupted []interruptedCall
 	a.mu.Lock()
 	if run == nil || !run.resume {
@@ -920,9 +925,16 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, ch chan<- ev
 		} else {
 			logrus.WithField("agent", a.name).Debug("another reply core is still running; calls without a result are left to it")
 		}
+		userMsg := msg
+		if userMsg == nil {
+			userMsg = message.UserMsg(a.name, input)
+		}
 		// WithThreadInput: the input is a thread entry; tag it and raise the
 		// cursor in the same state update.
 		if seq, ok := threadInputFrom(ctx); ok {
+			if msg != nil {
+				userMsg = copyReplyMessage(msg)
+			}
 			a.tagThreadInputLocked(userMsg, seq)
 		}
 		a.state.Context = append(a.state.Context, userMsg)
