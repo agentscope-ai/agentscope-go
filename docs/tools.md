@@ -58,6 +58,23 @@ tool.BashTool(
 )
 ```
 
+### Workspace backend support
+
+With `ctx = tool.WithBackend(ctx, workspace.NewToolBackend(ws))`, Bash commands
+and file searches use the same workspace as Write. Use workspace-relative paths
+with forward slashes for Glob and Grep.
+
+- **Bash** returns one final chunk when the caller requests a stream. Without
+  an explicit backend, local Bash still streams line by line. Background jobs
+  retain the backend and sandbox policy, so keep the workspace open until they finish.
+- **Glob** matches filenames in one directory. `src/*.go` works. Recursive
+  patterns (`src/**/*.go`) and wildcard directories (`*/main.go`) return an error.
+- **Grep** can search a directory tree or a single file. To limit a search to
+  Go files under `src`, set `path` to `src` and `include` to `*.go`. The `type`
+  option and directory patterns in `include` or `glob` return an error. Grep
+  reads each candidate file through the backend, so a remote search can cost
+  one network read per file.
+
 ## PowerShell output on Windows
 
 On Windows, `Bash` and persistent `Shell` sessions decode recognized complete
