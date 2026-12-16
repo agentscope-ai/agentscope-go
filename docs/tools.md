@@ -58,6 +58,40 @@ tool.BashTool(
 )
 ```
 
+### Workspace backend support
+
+With `ctx = tool.WithBackend(ctx, workspace.NewToolBackend(ws))`, Bash commands
+and file searches use the same workspace as Write. Use workspace-relative paths
+with forward slashes for Glob and Grep.
+
+- **Bash** returns one final chunk when the caller requests a stream. Without
+  an explicit backend, local Bash still streams line by line. Background jobs
+  retain the backend and sandbox policy, so keep the workspace open until they finish.
+- **Glob** matches filenames in one directory. `src/*.go` works. Recursive
+  patterns (`src/**/*.go`) and wildcard directories (`*/main.go`) return an error.
+- **Grep** can search a directory tree or a single file. To limit a search to
+  Go files under `src`, set `path` to `src` and `include` to `*.go`. The `type`
+  option and directory patterns in `include` or `glob` return an error. Grep
+  reads each candidate file through the backend, so a remote search can cost
+  one network read per file.
+
+## PowerShell output on Windows
+
+On Windows, `Bash` and persistent `Shell` sessions decode recognized complete
+PowerShell CLIXML output into text. Progress records in those recognized
+envelopes are omitted, as in the Python AgentScope decoder. Incomplete,
+malformed, unrecognized, or over-budget envelopes are returned in their
+captured form; normal output around an envelope is retained. Information
+objects with additional metadata also remain intact. If an incomplete envelope
+is rejected before its boundary can be established, the rest of that command
+is passed through without further decoding. A streamed envelope can be delayed
+until it closes or the pending buffer is flushed.
+
+The local shell combines stdout and stderr before decoding. A program that
+intentionally prints an identical valid CLIXML envelope, or whose output is
+interleaved inside one, cannot be distinguished reliably after that merge.
+Scanner-based Bash output retains its existing line-ending normalization.
+
 ## AskUser
 
 `tool.AskUserTool()` lets a model ask structured questions through your
@@ -672,7 +706,8 @@ correct spelling is backend-specific (`workspace.ExecPathResolver`):
 |---|---|---|
 | Docker, Daytona, AppleContainer | absolute in-sandbox path | Verified. `docker exec` has no `-w`, so a relative path would resolve against the image WORKDIR |
 | K8s, bubblewrap | caller-relative path | By design. bubblewrap binds its host root to `/`, so an absolute `BasePath`-joined path would name a file that does not exist inside the sandbox |
-| E2B, OpenSandbox | caller-relative path | Unverified. File operations and command execution go through two independent API channels, neither of which passes a working directory, so this is correct only if the service resolves both against the same base |
+| E2B | caller-relative path | Unverified. File operations and command execution use independent API channels without an explicit working directory |
+| OpenSandbox | caller-relative path | File operations resolve against `WorkDir`; commands pass the same directory as execd `cwd`. See [OpenSandbox](opensandbox.md) |
 | backends without `BackendStatter` | not applicable | Nothing is cached. A host `os.Stat` of a workspace-relative path is meaningless, or matches an unrelated host file |
 
 A wrong spelling is not merely a wasted exec. It supplies a freshness key for the

@@ -11,6 +11,17 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — OpenSandbox upstream API compatibility
+
+- Replace the custom gateway protocol with lifecycle authentication, native
+  image/template creation, execd endpoint discovery, binary file transfer and
+  SSE command results. Go 1.25 remains supported with no new dependency.
+- **Behavior change:** creation now requires `Image` or a native `Template`
+  (`templateId`); implicit `default` templates and the custom gateway protocol
+  are no longer supported. Bare host URLs use `/v1`. Created sandboxes have a
+  600-second timeout without renewal. Relative files and commands share the
+  configurable `WorkDir`. See [migration details](docs/opensandbox.md).
+
 ### Security — dependency bumps
 
 - Upgrade Echo v4 to v4.16.3, gRPC to v1.83.2, quic-go to v0.59.1 and the
@@ -34,6 +45,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   execute or persist partial tool-call batches. Partial text remains available,
   and a `truncated_tool_batch_rejected` event identifies the discarded batch.
 
+### Added — strict sandbox provider selection
+
+- Add `sandbox.AutoSelectStrict` to select only explicitly named registered
+  sandbox providers, with a five-second cleanup context and stage-only failure
+  diagnostics. Providers that ignore the cleanup context can still block.
+  Existing `AutoSelect` behavior is unchanged.
+
 ### Changed — AgentScope Studio web UI refactor
 
 - Rebuilt the embedded Studio frontend as native ES modules (no build step) with
@@ -51,6 +69,22 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - Frontend unit tests (`node --test` with a dependency-free dev-only DOM shim,
   `tests/dom-shim.js`; no `npm install`) run in a new `webui-frontend` CI job. The shipped UI remains dependency-free with no build
   step; see `docs/webui.md`.
+
+### Fixed — Bash, Glob and Grep use the configured workspace (#279)
+
+- Streaming Bash now runs through the configured backend and returns one
+  final chunk. Background jobs retain the backend and sandbox policy.
+- Glob and Grep search the workspace and report unsupported operations
+  explicitly. See [workspace backend support](docs/tools.md#workspace-backend-support).
+
+### Fixed — Kubernetes workspace cleanup (#289)
+
+- `K8sWorkspace.Close` now deletes only the Pod and PVC that the workspace
+  created. It preserves reused resources and checks each UID before deletion
+  to protect replacements with the same name. Callers that relied on `Close`
+  to remove pre-existing resources must now manage their cleanup separately.
+- Failed setup rolls back newly created resources. Cleanup errors are reported
+  alongside the original setup error, and `Close` reports failed deletions.
 
 ### Fixed — loop rejects non-positive MaxIters
 
@@ -152,6 +186,18 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - When `WithReplyRecovery` is enabled, a failed checkpoint of steered input
   returns its error to `Conversation.Compact` callers in the same batch
   instead of leaving them waiting after the turn ends.
+### Fixed — PowerShell CLIXML output
+
+- On Windows, Bash and persistent shell output decode recognized PowerShell
+  CLIXML records into readable text. Incomplete or unrecognized envelopes
+  remain in their captured form.
+
+### Fixed — Windows shell read-only classification
+
+- Windows command classification no longer automatically treats dynamic
+  PowerShell syntax, redirections, or potentially writing command variants as
+  read-only. Some previously auto-allowed commands now follow normal permission
+  handling, including PowerShell script blocks and external CMD commands.
 
 ### Fixed — Anthropic thinking on Claude 4.7 and later
 
