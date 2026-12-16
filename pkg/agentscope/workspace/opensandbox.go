@@ -3,231 +3,369 @@ package workspace
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/url"
+	"path"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 )
 
 // OpenSandboxConfig configures an OpenSandbox workspace.
 type OpenSandboxConfig struct {
-	BaseURL        string
+	BaseURL        string // Lifecycle API URL, including /v1 (added for a bare host URL).
 	APIKey         string
-	SecretAPIKey   model.SecretStr // Preferred over APIKey. Use model.NewSecretStr(key).
-	SandboxID      string          // if empty, a new sandbox is created
-	Template       string          // sandbox template (e.g. "default")
-	CommandTimeout time.Duration   // default: 60s
+	SecretAPIKey   model.SecretStr   // Preferred over APIKey.
+	SandboxID      string            // Connect to an existing sandbox instead of creating one.
+	Template       string            // Native OpenSandbox templateId; mutually exclusive with Image.
+	Image          string            // Container image URI; required when creating without Template.
+	Entrypoint     []string          // Image entrypoint; defaults to tail -f /dev/null.
+	ResourceLimits map[string]string // Defaults to cpu=500m, memory=512Mi.
+	WorkDir        string            // Absolute sandbox directory; defaults to /home/user. Must exist.
+	CommandTimeout time.Duration     // Default: 60s; sent to execd in milliseconds.
 }
 
-// OpenSandboxWorkspace provides file and command operations via an OpenSandbox REST API.
+// OpenSandboxWorkspace uses the lifecycle API and its discovered execd endpoint.
+// It does not renew sandbox expiration. Newly created sandboxes expire after ten
+// minutes; Close destroys the sandbox, including when SandboxID was supplied.
 type OpenSandboxWorkspace struct {
 	baseURL        string
 	apiKey         string
 	sandboxID      string
+	workDir        string
 	commandTimeout time.Duration
 	client         *http.Client
 }
 
-// Compile-time interface check.
 var _ Workspace = (*OpenSandboxWorkspace)(nil)
 
 // NewOpenSandboxWorkspace creates or connects to an OpenSandbox instance.
-func NewOpenSandboxWorkspace(cfg OpenSandboxConfig) (*OpenSandboxWorkspace, error) { //nolint:gocritic // stable API: value receiver for backward compat
-	if cfg.BaseURL == "" {
-		return nil, fmt.Errorf("opensandbox: base URL is required")
+// A created sandbox uses an Image or a native Template; the old custom gateway
+// payload {"template": ...} is no longer supported.
+func NewOpenSandboxWorkspace(cfg OpenSandboxConfig) (*OpenSandboxWorkspace, error) { //nolint:gocritic // configuration is passed by value for compatibility
+	base, err := url.Parse(cfg.BaseURL)
+	if err != nil || base == nil || base.Host == "" || (base.Scheme != "http" && base.Scheme != "https") || base.RawQuery != "" || base.Fragment != "" || base.User != nil {
+		return nil, fmt.Errorf("opensandbox: valid HTTP(S) base URL is required")
+	}
+	if base.Path == "" || base.Path == "/" {
+		base.Path = "/v1"
 	}
 	apiKey := model.ResolveAPIKey(cfg.APIKey, cfg.SecretAPIKey)
 	if apiKey == "" {
 		return nil, fmt.Errorf("opensandbox: API key is required")
 	}
-
 	timeout := cfg.CommandTimeout
 	if timeout == 0 {
 		timeout = 60 * time.Second
 	}
-
+	if timeout < time.Millisecond {
+		return nil, fmt.Errorf("opensandbox: command timeout must be at least one millisecond")
+	}
+	workDir := cfg.WorkDir
+	if workDir == "" {
+		workDir = "/home/user"
+	}
+	if !path.IsAbs(workDir) {
+		return nil, fmt.Errorf("opensandbox: work directory must be absolute")
+	}
 	w := &OpenSandboxWorkspace{
-		baseURL:        strings.TrimRight(cfg.BaseURL, "/"),
+		baseURL:        strings.TrimRight(base.String(), "/"),
 		apiKey:         apiKey,
+		sandboxID:      cfg.SandboxID,
+		workDir:        path.Clean(workDir),
 		commandTimeout: timeout,
-		client:         &http.Client{Timeout: 5 * time.Minute},
+		client: &http.Client{
+			Timeout: 5 * time.Minute,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
-
 	if cfg.SandboxID != "" {
-		w.sandboxID = cfg.SandboxID
-	} else {
-		// Create a new sandbox.
-		template := cfg.Template
-		if template == "" {
-			template = "default"
-		}
-		body := map[string]any{"template": template}
-		resp, err := w.doRequest(context.Background(), "POST", "/sandboxes", body)
-		if err != nil {
-			return nil, fmt.Errorf("opensandbox: create sandbox: %w", err)
-		}
-		id, ok := resp["id"].(string)
-		if !ok {
-			if id, ok = resp["sandbox_id"].(string); !ok {
-				return nil, fmt.Errorf("opensandbox: no sandbox ID in create response")
-			}
-		}
-		w.sandboxID = id
+		return w, nil
 	}
-
+	if (cfg.Image == "") == (cfg.Template == "") {
+		return nil, fmt.Errorf("opensandbox: provide exactly one of Image or Template when creating a sandbox")
+	}
+	limits := cfg.ResourceLimits
+	if len(limits) == 0 {
+		limits = map[string]string{"cpu": "500m", "memory": "512Mi"}
+	}
+	body := map[string]any{"resourceLimits": limits, "timeout": 600}
+	if cfg.Template != "" {
+		body["templateId"] = cfg.Template
+	} else {
+		body["image"] = map[string]string{"uri": cfg.Image}
+		entrypoint := cfg.Entrypoint
+		if len(entrypoint) == 0 {
+			entrypoint = []string{"tail", "-f", "/dev/null"}
+		}
+		body["entrypoint"] = entrypoint
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := w.lifecycle(context.Background(), http.MethodPost, "/sandboxes", body, &created); err != nil {
+		return nil, fmt.Errorf("opensandbox: create sandbox: %w", err)
+	}
+	if created.ID == "" {
+		return nil, fmt.Errorf("opensandbox: no sandbox ID in create response")
+	}
+	w.sandboxID = created.ID
 	return w, nil
 }
 
-// BasePath returns the default working directory inside the sandbox.
-func (w *OpenSandboxWorkspace) BasePath() string { return "/home/user" }
-
-// Execute runs a command inside the sandbox.
-func (w *OpenSandboxWorkspace) Execute(ctx context.Context, command string) (*ExecResult, error) {
-	timeoutSec := int(w.commandTimeout.Seconds())
-	body := map[string]any{
-		"command": command,
-		"timeout": timeoutSec,
+// BasePath returns the configured working directory inside the sandbox.
+func (w *OpenSandboxWorkspace) BasePath() string {
+	if w.workDir == "" {
+		return "/home/user"
 	}
-	resp, err := w.doRequest(ctx, "POST", fmt.Sprintf("/sandboxes/%s/execute", w.sandboxID), body)
+	return w.workDir
+}
+func (w *OpenSandboxWorkspace) filePath(p string) string {
+	if path.IsAbs(p) {
+		return p
+	}
+	// Preserve dot segments: cleaning link/../file would change symlink traversal.
+	return strings.TrimRight(w.BasePath(), "/") + "/" + p
+}
+
+// Execute runs a foreground command and drains the execd SSE response.
+func (w *OpenSandboxWorkspace) Execute(ctx context.Context, command string) (*ExecResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.commandTimeout)
+	defer cancel()
+	endpoint, headers, err := w.execEndpoint(ctx)
+	if err != nil {
+		return nil, err
+	}
+	headers["Content-Type"] = "application/json"
+	headers["Accept"] = "text/event-stream"
+	events, err := httpx.DoSSERequest(ctx, w.client, http.MethodPost, endpoint+"/command", map[string]any{"command": command, "cwd": w.BasePath(), "background": false, "timeout": w.commandTimeout.Milliseconds()}, headers)
 	if err != nil {
 		return nil, fmt.Errorf("opensandbox: execute: %w", err)
 	}
-
-	stdout, _ := resp["stdout"].(string)
-	stderr, _ := resp["stderr"].(string)
-	exitCode := 0
-	if v, ok := resp["exit_code"].(float64); ok {
-		exitCode = int(v)
-	}
-	return &ExecResult{Stdout: stdout, Stderr: stderr, ExitCode: exitCode}, nil
-}
-
-// WriteFile writes a file to the sandbox filesystem.
-func (w *OpenSandboxWorkspace) WriteFile(ctx context.Context, path string, data []byte) error {
-	body := map[string]any{
-		"path":    path,
-		"content": base64.StdEncoding.EncodeToString(data),
-	}
-	_, err := w.doRequest(ctx, "POST", fmt.Sprintf("/sandboxes/%s/files", w.sandboxID), body)
-	if err != nil {
-		return fmt.Errorf("opensandbox: write file: %w", err)
-	}
-	return nil
-}
-
-// ReadFile reads a file from the sandbox filesystem.
-func (w *OpenSandboxWorkspace) ReadFile(ctx context.Context, path string) ([]byte, error) {
-	encodedPath := strings.ReplaceAll(path, "/", "%2F")
-	resp, err := w.doRequest(ctx, "GET", fmt.Sprintf("/sandboxes/%s/files/%s", w.sandboxID, encodedPath), nil)
-	if err != nil {
-		return nil, fmt.Errorf("opensandbox: read file: %w", err)
-	}
-
-	if encoded, ok := resp["content"].(string); ok {
-		decoded, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			// Content might be plain text.
-			return []byte(encoded), nil
+	result := &ExecResult{}
+	var stdout, stderr strings.Builder
+	complete := false
+	failed := false
+	for event := range events {
+		if event.Err != nil {
+			return nil, fmt.Errorf("opensandbox: command stream: %w", event.Err)
 		}
-		return decoded, nil
+		var node struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			ExitCode *int   `json:"exit_code"`
+			Error    *struct {
+				Name     string `json:"ename"`
+				Value    string `json:"evalue"`
+				ExitCode *int   `json:"exit_code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(event.Data), &node); err != nil {
+			return nil, fmt.Errorf("opensandbox: decode command event: %w", err)
+		}
+		switch node.Type {
+		case "stdout":
+			stdout.WriteString(node.Text)
+		case "stderr":
+			stderr.WriteString(node.Text)
+		case "execution_complete":
+			complete = true
+			if !failed && node.ExitCode != nil {
+				result.ExitCode = *node.ExitCode
+			}
+		case "error":
+			if node.Error == nil {
+				return nil, fmt.Errorf("opensandbox: command error without details")
+			}
+			if node.Error.Name != "CommandExecError" && node.Error.Name != "CommandTimeout" {
+				return nil, fmt.Errorf("opensandbox: command failed: %s: %s", node.Error.Name, node.Error.Value)
+			}
+			code := node.Error.ExitCode
+			// Older execd releases encode process exit status only in evalue.
+			if code == nil {
+				value, e := strconv.Atoi(node.Error.Value)
+				if e != nil {
+					return nil, fmt.Errorf("opensandbox: command failed: %s", node.Error.Value)
+				}
+				code = &value
+			}
+			if *code == 0 {
+				return nil, fmt.Errorf("opensandbox: command failure reported a zero exit status")
+			}
+			result.ExitCode = *code
+			failed = true
+			complete = true
+		case "init", "status", "ping", "execution_count", "result":
+		default:
+			return nil, fmt.Errorf("opensandbox: unknown command event type %q", node.Type)
+		}
+		if stdout.Len()+stderr.Len() > 32*1024*1024 {
+			return nil, fmt.Errorf("opensandbox: command output exceeds 32 MiB")
+		}
 	}
-	return nil, fmt.Errorf("opensandbox: no content in read response")
+	result.Stdout, result.Stderr = stdout.String(), stderr.String()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !complete {
+		return nil, fmt.Errorf("opensandbox: command stream ended without a terminal event")
+	}
+	return result, nil
 }
 
-// ListFiles lists files in a directory inside the sandbox.
+// WriteFile uploads binary content using execd's metadata/file multipart format.
+func (w *OpenSandboxWorkspace) WriteFile(ctx context.Context, p string, data []byte) error {
+	var buf bytes.Buffer
+	form := multipart.NewWriter(&buf)
+	metadata, _ := json.Marshal(map[string]any{"path": w.filePath(p), "mode": 644})
+	if err := form.WriteField("metadata", string(metadata)); err != nil {
+		return err
+	}
+	file, err := form.CreateFormFile("file", path.Base(p))
+	if err != nil {
+		return err
+	}
+	if _, err = file.Write(data); err != nil {
+		return err
+	}
+	if err := form.Close(); err != nil {
+		return err
+	}
+	_, err = w.execRequest(ctx, http.MethodPost, "/files/upload", &buf, form.FormDataContentType())
+	return err
+}
+
+// ReadFile downloads bytes without interpreting them as JSON or base64.
+func (w *OpenSandboxWorkspace) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	return w.execRequest(ctx, http.MethodGet, "/files/download?"+url.Values{"path": {w.filePath(p)}}.Encode(), nil, "")
+}
+
+// ListFiles lists the immediate children of a sandbox directory.
 func (w *OpenSandboxWorkspace) ListFiles(ctx context.Context, dir string) ([]FileInfo, error) {
-	resp, err := w.doRequest(ctx, "GET", fmt.Sprintf("/sandboxes/%s/files?path=%s", w.sandboxID, dir), nil)
+	data, err := w.execRequest(ctx, http.MethodGet, "/directories/list?"+url.Values{"path": {w.filePath(dir)}, "depth": {"1"}}.Encode(), nil, "")
 	if err != nil {
-		return nil, fmt.Errorf("opensandbox: list files: %w", err)
+		return nil, err
 	}
-
-	var files []FileInfo
-	entries, ok := resp["entries"].([]any)
-	if !ok {
-		return files, nil
+	var entries []struct {
+		Path string `json:"path"`
+		Type string `json:"type"`
+		Size int64  `json:"size"`
 	}
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, fmt.Errorf("opensandbox: decode directory entries: %w", err)
+	}
+	if entries == nil {
+		return nil, fmt.Errorf("opensandbox: directory response must be an array")
+	}
+	files := make([]FileInfo, 0, len(entries))
 	for _, e := range entries {
-		em, ok := e.(map[string]any)
-		if !ok {
-			continue
+		if e.Path == "" || e.Type == "" {
+			return nil, fmt.Errorf("opensandbox: directory entry missing path or type")
 		}
-		name, _ := em["name"].(string)
-		entryPath, _ := em["path"].(string)
-		isDir, _ := em["is_dir"].(bool)
-		size, _ := em["size"].(float64)
-		if entryPath == "" {
-			entryPath = dir + "/" + name
-		}
-		files = append(files, FileInfo{
-			Name:  name,
-			Path:  entryPath,
-			IsDir: isDir,
-			Size:  int64(size),
-		})
+		files = append(files, FileInfo{Name: path.Base(e.Path), Path: e.Path, IsDir: e.Type == "directory", Size: e.Size})
 	}
 	return files, nil
 }
 
-// RemoveFile deletes a file from the sandbox filesystem.
-func (w *OpenSandboxWorkspace) RemoveFile(ctx context.Context, path string) error {
-	encodedPath := strings.ReplaceAll(path, "/", "%2F")
-	_, err := w.doRequest(ctx, "DELETE", fmt.Sprintf("/sandboxes/%s/files/%s", w.sandboxID, encodedPath), nil)
-	if err != nil {
-		return fmt.Errorf("opensandbox: remove file: %w", err)
-	}
-	return nil
+// RemoveFile deletes a file (not a directory).
+func (w *OpenSandboxWorkspace) RemoveFile(ctx context.Context, p string) error {
+	_, err := w.execRequest(ctx, http.MethodDelete, "/files?"+url.Values{"path": {w.filePath(p)}}.Encode(), nil, "")
+	return err
 }
 
-// Close destroys the sandbox, freeing remote resources.
+// Close destroys the sandbox, including a sandbox attached by SandboxID.
 func (w *OpenSandboxWorkspace) Close() error {
-	_, err := w.doRequest(context.Background(), "DELETE", fmt.Sprintf("/sandboxes/%s", w.sandboxID), nil)
+	return w.lifecycle(context.Background(), http.MethodDelete, "/sandboxes/"+url.PathEscape(w.sandboxID), nil, nil)
+}
+
+func (w *OpenSandboxWorkspace) lifecycle(ctx context.Context, method, route string, body any, result any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	data, err := w.request(ctx, method, w.baseURL+route, reader, "application/json", map[string]string{"OPEN-SANDBOX-API-KEY": w.apiKey})
 	if err != nil {
-		return fmt.Errorf("opensandbox: close: %w", err)
+		return err
+	}
+	if result != nil {
+		if err := json.Unmarshal(data, result); err != nil {
+			return fmt.Errorf("opensandbox: decode lifecycle response: %w", err)
+		}
 	}
 	return nil
 }
 
-// doRequest performs an HTTP request against the OpenSandbox API.
-func (w *OpenSandboxWorkspace) doRequest(ctx context.Context, method, path string, body map[string]any) (map[string]any, error) {
-	url := w.baseURL + path
-
-	var bodyReader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, fmt.Errorf("opensandbox: marshal body: %w", err)
-		}
-		bodyReader = bytes.NewReader(b)
+func (w *OpenSandboxWorkspace) execEndpoint(ctx context.Context) (string, map[string]string, error) {
+	var ep struct {
+		Endpoint string            `json:"endpoint"`
+		Headers  map[string]string `json:"headers"`
 	}
-
-	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
-	if err != nil {
-		return nil, fmt.Errorf("opensandbox: create request: %w", err)
+	if err := w.lifecycle(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(w.sandboxID)+"/endpoints/44772", nil, &ep); err != nil {
+		return "", nil, fmt.Errorf("opensandbox: discover execd: %w", err)
 	}
-	req.Header.Set("X-API-Key", w.apiKey)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if ep.Endpoint == "" {
+		return "", nil, fmt.Errorf("opensandbox: missing execd endpoint")
 	}
+	if !strings.Contains(ep.Endpoint, "://") {
+		base, _ := url.Parse(w.baseURL)
+		ep.Endpoint = base.Scheme + "://" + ep.Endpoint
+	}
+	parsed, err := url.Parse(ep.Endpoint)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", nil, fmt.Errorf("opensandbox: invalid execd endpoint")
+	}
+	if ep.Headers == nil {
+		ep.Headers = make(map[string]string)
+	}
+	return strings.TrimRight(ep.Endpoint, "/"), ep.Headers, nil
+}
 
-	resp, err := w.client.Do(req)
+func (w *OpenSandboxWorkspace) execRequest(ctx context.Context, method, route string, body io.Reader, contentType string) ([]byte, error) {
+	endpoint, headers, err := w.execEndpoint(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return w.request(ctx, method, endpoint+route, body, contentType, headers)
+}
+
+func (w *OpenSandboxWorkspace) request(ctx context.Context, method, target string, body io.Reader, contentType string, headers map[string]string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, fmt.Errorf("opensandbox: create request: %w", err)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := w.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("opensandbox: request: %w", err)
+	}
 	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("opensandbox: HTTP %d: %s", resp.StatusCode, string(respBody))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024+1))
+	if err != nil {
+		return nil, fmt.Errorf("opensandbox: read response: %w", err)
 	}
-
-	var result map[string]any
-	if len(respBody) > 0 {
-		_ = json.Unmarshal(respBody, &result)
+	if len(data) > 32*1024*1024 {
+		return nil, fmt.Errorf("opensandbox: response exceeds 32 MiB")
 	}
-	return result, nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &httpx.StatusError{StatusCode: resp.StatusCode, Body: data}
+	}
+	return data, nil
 }

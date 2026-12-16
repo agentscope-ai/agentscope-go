@@ -17,6 +17,7 @@ import (
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/sandbox"
 )
 
 var bashSchema = json.RawMessage(`{
@@ -91,9 +92,24 @@ func (t *bashTool) Execute(ctx context.Context, args map[string]any) (*ToolRespo
 	}
 
 	if runBg && t.bgManager != nil {
+		backend, configured := getBackendIfSet(ctx)
+		policy := sandbox.GetPolicy(ctx)
 		taskID := t.bgManager.Submit(cmdStr, func(bgCtx context.Context) error {
-			_, execErr := t.runCommand(bgCtx, cmdStr, timeoutMs)
-			return execErr
+			// Keep the manager's cancellation lifetime, but preserve the execution target.
+			if configured {
+				bgCtx = WithBackend(bgCtx, backend)
+			}
+			if policy != nil {
+				bgCtx = sandbox.WithPolicy(bgCtx, policy)
+			}
+			resp, execErr := t.runCommand(bgCtx, cmdStr, timeoutMs)
+			if execErr != nil {
+				return execErr
+			}
+			if resp.State != message.ToolResultSuccess {
+				return fmt.Errorf("background command: %s", resp.State)
+			}
+			return nil
 		})
 		return NewTextResponse(fmt.Sprintf(`{"task_id": %q, "status": "running"}`, taskID)), nil
 	}
@@ -101,8 +117,12 @@ func (t *bashTool) Execute(ctx context.Context, args map[string]any) (*ToolRespo
 	return t.runCommand(ctx, cmdStr, timeoutMs)
 }
 
-// ExecuteStream implements StreamingTool. It streams stdout/stderr line by line.
+// ExecuteStream streams local output line by line. An explicit backend
+// supplies one final chunk through Execute.
 func (t *bashTool) ExecuteStream(ctx context.Context, args map[string]any) (<-chan ToolChunk, error) {
+	if _, configured := getBackendIfSet(ctx); configured {
+		return WrapNonStreamingTool(t).ExecuteStream(ctx, args)
+	}
 	cmdStr, timeoutMs, _, _, err := t.parseArgs(args)
 	if err != nil {
 		ch := make(chan ToolChunk, 1)
@@ -154,13 +174,22 @@ func (t *bashTool) ExecuteStream(ctx context.Context, args map[string]any) (<-ch
 		scanner := bufio.NewScanner(stdout)
 		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 
-		for scanner.Scan() {
-			line := scanner.Text() + "\n"
-			accumulated.WriteString(line)
+		decoder := newCLIXMLDecoder()
+		emit := func(text string) {
+			if text == "" {
+				return
+			}
+			accumulated.WriteString(text)
 			ch <- ToolChunk{
-				Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: line}},
+				Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: text}},
 			}
 		}
+		stream := &utf8StreamEmitter{emit: emit}
+		for scanner.Scan() {
+			decoder.feed(scanner.Text()+"\n", stream.write, func() int { return clixmlMaxPending })
+		}
+		decoder.flush(stream.write)
+		stream.flush()
 
 		waitErr := cmd.Wait()
 
@@ -254,13 +283,18 @@ func (t *bashTool) runCommand(ctx context.Context, cmdStr string, timeoutMs int)
 		if err != nil {
 			return NewErrorResponse(fmt.Errorf("backend exec: %w", err)), nil
 		}
-		out := res.Stdout
-		if res.Stderr != "" {
-			out += res.Stderr
+		stdout, stderr := res.Stdout, res.Stderr
+		total := len(stdout) + len(stderr)
+		prefix := ""
+		if max := t.maxOutputBytes; max > 0 && total > max {
+			prefix = fmt.Sprintf("[output truncated: %d bytes total]\n", total)
+			if len(stdout) >= max {
+				stdout, stderr = stdout[:max], ""
+			} else {
+				stderr = stderr[:max-len(stdout)]
+			}
 		}
-		if max := t.maxOutputBytes; max > 0 && len(out) > max {
-			out = fmt.Sprintf("[output truncated: %d bytes total]\n%s", len(out), out[:max])
-		}
+		out := prefix + decodeCapturedCLIXML(stdout) + decodeCapturedCLIXML(stderr)
 		resp := NewTextResponse(out)
 		if res.ExitCode != 0 {
 			resp.State = message.ToolResultError
@@ -319,11 +353,18 @@ func (t *bashTool) runCommand(ctx context.Context, cmdStr string, timeoutMs int)
 
 	waitErr := cmd.Wait()
 
+	captured := output.String()
+	// A scanner error can mean a token was consumed but not returned. The
+	// remaining bytes must not be interpreted as an intact XML envelope.
+	if scanner.Err() == nil {
+		captured = decodeCapturedCLIXML(captured)
+	}
+
 	if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return &ToolResponse{
 			Content: []message.ContentBlock{message.TextBlock{
 				Type: "text",
-				Text: fmt.Sprintf("Command interrupted.\nPartial output:\n%s", output.String()),
+				Text: fmt.Sprintf("Command interrupted.\nPartial output:\n%s", captured),
 			}},
 			State: message.ToolResultInterrupted,
 		}, nil
@@ -336,7 +377,7 @@ func (t *bashTool) runCommand(ctx context.Context, cmdStr string, timeoutMs int)
 
 	result := map[string]any{
 		"exit_code": exitCode,
-		"output":    output.String(),
+		"output":    captured,
 	}
 	if truncated {
 		result["truncated"] = true
