@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
@@ -224,4 +226,16 @@ func backendMtime(ctx context.Context, b Backend, p string) *time.Time {
 	}
 	mt := info.ModTime
 	return &mt
+}
+
+// Search paths use slash separators even when the caller runs on Windows.
+func validSearchPath(p string) bool {
+	return !path.IsAbs(p) && filepath.IsLocal(p) && !strings.Contains(p, "\\") && !strings.Contains("/"+p+"/", "/../")
+}
+
+// Keep host path checks for the built-in local backend.
+func searchBackend(ctx context.Context) (Backend, bool) {
+	b, ok := getBackendIfSet(ctx)
+	_, local := b.(*LocalBackend)
+	return b, ok && !local
 }

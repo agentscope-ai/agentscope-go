@@ -53,6 +53,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `tests/dom-shim.js`; no `npm install`) run in a new `webui-frontend` CI job. The shipped UI remains dependency-free with no build
   step; see `docs/webui.md`.
 
+### Fixed — Bash, Glob and Grep use the configured workspace (#279)
+
+- Streaming Bash now runs through the configured backend and returns one
+  final chunk. Background jobs retain the backend and sandbox policy.
+- Glob and Grep search the workspace and report unsupported operations
+  explicitly. See [workspace backend support](docs/tools.md#workspace-backend-support).
+
 ### Fixed — Kubernetes workspace cleanup (#289)
 
 - `K8sWorkspace.Close` now deletes only the Pod and PVC that the workspace

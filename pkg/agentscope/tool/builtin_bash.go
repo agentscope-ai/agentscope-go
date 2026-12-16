@@ -17,6 +17,7 @@ import (
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/sandbox"
 )
 
 var bashSchema = json.RawMessage(`{
@@ -91,9 +92,24 @@ func (t *bashTool) Execute(ctx context.Context, args map[string]any) (*ToolRespo
 	}
 
 	if runBg && t.bgManager != nil {
+		backend, configured := getBackendIfSet(ctx)
+		policy := sandbox.GetPolicy(ctx)
 		taskID := t.bgManager.Submit(cmdStr, func(bgCtx context.Context) error {
-			_, execErr := t.runCommand(bgCtx, cmdStr, timeoutMs)
-			return execErr
+			// Keep the manager's cancellation lifetime, but preserve the execution target.
+			if configured {
+				bgCtx = WithBackend(bgCtx, backend)
+			}
+			if policy != nil {
+				bgCtx = sandbox.WithPolicy(bgCtx, policy)
+			}
+			resp, execErr := t.runCommand(bgCtx, cmdStr, timeoutMs)
+			if execErr != nil {
+				return execErr
+			}
+			if resp.State != message.ToolResultSuccess {
+				return fmt.Errorf("background command: %s", resp.State)
+			}
+			return nil
 		})
 		return NewTextResponse(fmt.Sprintf(`{"task_id": %q, "status": "running"}`, taskID)), nil
 	}
@@ -101,8 +117,12 @@ func (t *bashTool) Execute(ctx context.Context, args map[string]any) (*ToolRespo
 	return t.runCommand(ctx, cmdStr, timeoutMs)
 }
 
-// ExecuteStream implements StreamingTool. It streams stdout/stderr line by line.
+// ExecuteStream streams local output line by line. An explicit backend
+// supplies one final chunk through Execute.
 func (t *bashTool) ExecuteStream(ctx context.Context, args map[string]any) (<-chan ToolChunk, error) {
+	if _, configured := getBackendIfSet(ctx); configured {
+		return WrapNonStreamingTool(t).ExecuteStream(ctx, args)
+	}
 	cmdStr, timeoutMs, _, _, err := t.parseArgs(args)
 	if err != nil {
 		ch := make(chan ToolChunk, 1)
