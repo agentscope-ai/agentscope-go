@@ -162,6 +162,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - When `WithReplyRecovery` is enabled, a failed checkpoint of steered input
   returns its error to `Conversation.Compact` callers in the same batch
   instead of leaving them waiting after the turn ends.
+### Fixed — PowerShell CLIXML output
+
+- On Windows, Bash and persistent shell output decode recognized PowerShell
+  CLIXML records into readable text. Incomplete or unrecognized envelopes
+  remain in their captured form.
+
 ### Fixed — Windows shell read-only classification
 
 - Windows command classification no longer automatically treats dynamic
