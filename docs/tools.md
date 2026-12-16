@@ -706,7 +706,7 @@ correct spelling is backend-specific (`workspace.ExecPathResolver`):
 |---|---|---|
 | Docker, Daytona, AppleContainer | absolute in-sandbox path | Verified. `docker exec` has no `-w`, so a relative path would resolve against the image WORKDIR |
 | K8s, bubblewrap | caller-relative path | By design. bubblewrap binds its host root to `/`, so an absolute `BasePath`-joined path would name a file that does not exist inside the sandbox |
-| E2B | caller-relative path | Unverified. File operations and command execution use independent API channels without an explicit working directory |
+| E2B | caller-relative path | Files explicitly select `user`; commands select the same user and `/home/user` as `cwd`. See [E2B](e2b.md) for template requirements |
 | OpenSandbox | caller-relative path | File operations resolve against `WorkDir`; commands pass the same directory as execd `cwd`. See [OpenSandbox](opensandbox.md) |
 | backends without `BackendStatter` | not applicable | Nothing is cached. A host `os.Stat` of a workspace-relative path is meaningless, or matches an unrelated host file |
 

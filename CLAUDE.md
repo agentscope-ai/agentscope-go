@@ -553,6 +553,8 @@ instruction file is content, not a project-root boundary.
 
 File and command tools can use a `tool.Backend` from the context.
 `workspace.NewToolBackend` adapts a workspace for use with `tool.WithBackend`.
+E2B uses the v2 lifecycle create endpoint and sandbox-scoped envd file/process
+transport; see the [protocol guide](docs/e2b.md).
 OpenSandbox uses separate lifecycle and discovered execd endpoints; see the
 [protocol and migration guide](docs/opensandbox.md).
 When that backend is present, inspect its path and operation semantics instead
