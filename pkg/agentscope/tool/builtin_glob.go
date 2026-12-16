@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -47,6 +48,16 @@ func (t *globTool) Execute(ctx context.Context, args map[string]any) (*ToolRespo
 	baseDir := "."
 	if v, ok := args["base_dir"].(string); ok && v != "" {
 		baseDir = v
+	}
+	if b, ok := searchBackend(ctx); ok {
+		if !validSearchPath(baseDir) || !validSearchPath(pattern) {
+			return NewErrorResponse(fmt.Errorf("glob: expected workspace-relative paths")), nil
+		}
+		matches, err := b.Glob(ctx, path.Join(baseDir, pattern))
+		if err != nil {
+			return NewErrorResponse(fmt.Errorf("backend glob: %w", err)), nil
+		}
+		return formatGlobResult(matches), nil
 	}
 	baseDir, err := resolvePath(ctx, baseDir)
 	if err != nil {

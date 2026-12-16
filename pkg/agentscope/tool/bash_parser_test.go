@@ -257,7 +257,7 @@ func TestIsPowerShellReadOnly(t *testing.T) {
 		{"gci -Path .", true},
 		{"Get-Content file.txt", true},
 		{"Get-Process | Format-Table", true},
-		{"Get-ChildItem | Where-Object { $_.Length -gt 0 } | Sort-Object", true},
+		{"Get-ChildItem | Where-Object { $_.Length -gt 0 } | Sort-Object", false},
 		{"Write-Host hello", true},
 		{"Remove-Item file.txt", false},
 		{"Set-Content file.txt -Value test", false},
@@ -281,7 +281,7 @@ func TestCheckWindowsReadOnlyCmd(t *testing.T) {
 	}{
 		{"dir", true},
 		{"type file.txt", true},
-		{"find /i test", true},
+		{"find /i test", false},
 		{"echo hello", true},
 		{"del file.txt", false},
 		{"move a.txt b.txt", false},

@@ -31,6 +31,11 @@ contexts and channels, and can be embedded in a service or command-line program.
 - **Services and experiments:** expose an HTTP service or browser UI, record
   model responses, evaluate runs and inspect traces.
 
+On `main`, `sandbox.AutoSelectStrict` can limit automatic sandbox selection to
+explicitly named registered providers. It fails if none can initialize and does
+not fall back to the no-op provider unless that provider is named. See its Go
+documentation for cancellation, cleanup, and diagnostic behavior.
+
 ## Quick start
 
 Building from this checkout requires **Go 1.26.12+**. Use the latest patch of

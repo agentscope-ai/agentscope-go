@@ -60,9 +60,9 @@ export function renderHeader(state) {
   document.getElementById('chat-session-id').textContent = state.activeSession || '';
 }
 
-export function setStreaming(streaming) {
+export function setStreaming(streaming, deleting = false) {
   document.getElementById('btn-stop').classList.toggle('hidden', !streaming);
-  document.getElementById('btn-send').disabled = streaming;
+  document.getElementById('btn-send').disabled = streaming || deleting;
 }
 
 export function setConnection(ok) {
