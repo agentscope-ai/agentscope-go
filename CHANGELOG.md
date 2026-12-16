@@ -11,6 +11,17 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — OpenSandbox upstream API compatibility
+
+- Replace the custom gateway protocol with lifecycle authentication, native
+  image/template creation, execd endpoint discovery, binary file transfer and
+  SSE command results. Go 1.25 remains supported with no new dependency.
+- **Behavior change:** creation now requires `Image` or a native `Template`
+  (`templateId`); implicit `default` templates and the custom gateway protocol
+  are no longer supported. Bare host URLs use `/v1`. Created sandboxes have a
+  600-second timeout without renewal. Relative files and commands share the
+  configurable `WorkDir`. See [migration details](docs/opensandbox.md).
+
 ### Security — dependency bumps
 
 - Upgrade Echo v4 to v4.16.3, gRPC to v1.83.2, quic-go to v0.59.1 and the
