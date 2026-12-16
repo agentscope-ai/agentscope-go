@@ -68,6 +68,7 @@ func TestReplyStreamMessage(t *testing.T) {
 			}
 			input := message.UserMsg("reader", inputBlocks)
 			input.Usage = &message.Usage{InputTokens: 3}
+			input.Metadata = types.JSONObject{"request": "original"}
 			stream, err := a.ReplyStreamMessage(WithThreadInput(ctx, 7), input)
 			if err != nil {
 				t.Fatal(err)
@@ -75,6 +76,10 @@ func TestReplyStreamMessage(t *testing.T) {
 			replyID := checkTypedReplyStream(t, stream)
 			checkTypedReplyInput(t, provider.inputs, input.ID, tt.blocks)
 			input.Usage.InputTokens = 99
+			input.Metadata["request"] = "updated"
+			if provider.inputs[0].Metadata["request"] != "original" {
+				t.Fatal("mutating the caller's metadata map changed the owned reply message")
+			}
 			if provider.inputs[0].Usage.InputTokens != 3 {
 				t.Fatal("mutating caller usage changed the owned reply message")
 			}

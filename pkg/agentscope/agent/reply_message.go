@@ -11,13 +11,18 @@ import (
 )
 
 // ReplyStreamMessage starts a fresh streaming reply with one native user
-// message containing text, data, or both. It follows ReplyStream's streaming,
-// permission, and recovery semantics. WithThreadInput tags the stored message
+// message. It accepts TextBlock and DataBlock values or pointers. A DataBlock
+// accepts a Base64Source or URLSource value or pointer. Media support depends
+// on the selected model and formatter. WithThreadInput tags the stored message
 // and advances the thread cursor before model inference.
 //
-// OnReply receives the concatenated text in UserInput. It can reject the
-// reply, but rewriting UserInput ends the typed reply with an error. The
-// message and its blocks are copied. Nested metadata values remain read-only.
+// The agent copies the message, its content blocks, usage, and top-level
+// metadata map. Metadata values are shared with the caller. Treat nested maps,
+// slices, and pointers in metadata as immutable, or give this call a private
+// copy of those values. The agent can retain them in its history and checkpoints.
+//
+// OnReply receives the concatenated text in UserInput. It can reject the reply,
+// and rewriting UserInput ends the typed reply with an error.
 func (a *UnifiedAgent) ReplyStreamMessage(ctx context.Context, input *message.Msg) (<-chan event.Event, error) {
 	if input == nil || input.Role != message.RoleUser || len(input.Content) == 0 {
 		return nil, fmt.Errorf("agent %s: expected a nonempty user message", a.name)

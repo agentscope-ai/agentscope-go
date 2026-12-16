@@ -7,9 +7,17 @@ history and usage once. `Reply` drains the same path synchronously and returns
 terminal reply errors instead of treating earlier tool-round content as success.
 
 Use `UnifiedAgent.ReplyStreamMessage(ctx, msg)` to start a reply with one native
-user message. Pass a `message.UserMsg` with text blocks, data blocks, or both.
-A data-only message does not need a text block. Media support still depends on
-the selected model and formatter. With `agent.WithThreadInput`, the same message
+user message. Pass a `message.UserMsg` with `message.TextBlock` and
+`message.DataBlock` values or pointers. A data block accepts a
+`message.Base64Source` or `message.URLSource` value or pointer. Data-only
+messages are supported. The selected model and formatter determine which
+media types can be sent.
+
+The agent copies the top-level metadata map. Its values are shared, so treat
+nested maps, slices, and pointers as immutable or supply private copies. The
+agent can retain these values in its history and checkpoints.
+
+With `agent.WithThreadInput`, the same message
 and thread cursor are captured together by [reply recovery](reply-recovery.md)
 before the first model call. `OnReply` receives the message's text in
 `UserInput`. It can reject a typed reply, and changing that text ends the reply
