@@ -18,6 +18,7 @@ const store = createStore({
 });
 
 const sessionViews = new Map(); // session_id -> { container, views }
+const pendingDeletes = new Set();
 let controller = null;
 let prevListKey = '';
 
@@ -76,14 +77,27 @@ async function createSession(payload) {
   }
 }
 
+function updateComposer() {
+  const { activeSession, streaming } = store.get();
+  ui.setStreaming(streaming, pendingDeletes.has(activeSession));
+}
+
 async function deleteSession(id) {
-  if (store.get().activeSession === id && controller) controller.stop();
+  if (pendingDeletes.has(id)) return;
+  // The user may switch sessions or start a different reply while DELETE is pending.
+  const reply = controller?.sessionId === id ? controller : null;
+  pendingDeletes.add(id);
+  updateComposer();
   try {
     await api.del(`/api/session/${encodeURIComponent(id)}`);
   } catch (err) {
     ui.showToast(`Could not delete session: ${err.message}`);
     return;
+  } finally {
+    pendingDeletes.delete(id);
+    updateComposer();
   }
+  if (reply && controller === reply) reply.stop();
   sessionViews.delete(id);
   const remaining = store.get().sessions.filter((s) => s.session_id !== id);
   store.set({ sessions: remaining });
@@ -98,7 +112,7 @@ async function deleteSession(id) {
 function sendMessage() {
   const { activeSession, streaming } = store.get();
   const text = inputEl.value.trim();
-  if (!activeSession || streaming || !text) return;
+  if (!activeSession || streaming || pendingDeletes.has(activeSession) || !text) return;
   inputEl.value = '';
   autoResize();
 
@@ -185,7 +199,7 @@ function wire() {
       prevListKey = listKey;
       ui.renderSessionList(state, { onSelect: switchSession, onDelete: deleteSession });
     }
-    ui.setStreaming(state.streaming);
+    updateComposer();
     if (state.activeSession) ui.renderHeader(state);
   });
 }
