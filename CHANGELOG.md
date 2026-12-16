@@ -28,6 +28,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   and HTTP causes. Responses safety codes retain unknown phase and explicit
   review requirements.
 
+### Added — strict sandbox provider selection
+
+- Add `sandbox.AutoSelectStrict` to select only explicitly named registered
+  sandbox providers, with a five-second cleanup context and stage-only failure
+  diagnostics. Providers that ignore the cleanup context can still block.
+  Existing `AutoSelect` behavior is unchanged.
+
 ### Changed — AgentScope Studio web UI refactor
 
 - Rebuilt the embedded Studio frontend as native ES modules (no build step) with
