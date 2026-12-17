@@ -11,6 +11,16 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — E2B lifecycle and envd protocol compatibility
+
+- Migrate sandbox creation to `api.e2b.app/v2/sandboxes` with `X-API-Key`.
+  Move file and command operations to sandbox-scoped envd, including signed
+  binary file transfer and Connect JSON filesystem/process RPCs.
+- Preserve nonzero command exits; reject incomplete or malformed responses and
+  attempt bounded cleanup of known unfinished processes. `Timeout` remains an
+  HTTP timeout, and automatic lease renewal is not included. Templates now need
+  envd >= 0.3.0. See [E2B configuration and limits](docs/e2b.md).
+
 ### Added — typed streaming user messages
 
 - `UnifiedAgent.ReplyStreamMessage` starts a native streamed reply with text
