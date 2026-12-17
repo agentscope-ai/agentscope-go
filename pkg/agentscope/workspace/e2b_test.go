@@ -65,7 +65,7 @@ func e2bFixture(t *testing.T, handler http.HandlerFunc) *E2BWorkspace {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			if body["templateID"] != "base" || body["timeout"] != nil {
+			if body["templateID"] != "base" || body["timeout"] != float64(1800) {
 				t.Errorf("wrong create body: %#v", body)
 			}
 			w.WriteHeader(201)
