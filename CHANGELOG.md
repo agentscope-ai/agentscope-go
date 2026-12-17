@@ -18,6 +18,22 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   device paths, UNC paths or unresolved short names require confirmation. This does not
   resolve symlinks or junctions or prevent filesystem races.
 
+### Fixed — E2B lifecycle and envd protocol compatibility
+
+- Migrate sandbox creation to `api.e2b.app/v2/sandboxes` with `X-API-Key`.
+  Move file and command operations to sandbox-scoped envd, including signed
+  binary file transfer and Connect JSON filesystem/process RPCs.
+- Preserve nonzero command exits; reject incomplete or malformed responses and
+  attempt bounded cleanup of known unfinished processes. `Timeout` remains an
+  HTTP timeout, and automatic lease renewal is not included. Templates now need
+  envd >= 0.3.0. See [E2B configuration and limits](docs/e2b.md).
+
+### Added — typed streaming user messages
+
+- `UnifiedAgent.ReplyStreamMessage` starts a native streamed reply with text
+  and data blocks, including data-only messages. It uses the same thread cursor
+  and recovery checkpoints as `ReplyStream`.
+
 ### Fixed — OpenSandbox upstream API compatibility
 
 - Replace the custom gateway protocol with lifecycle authentication, native
