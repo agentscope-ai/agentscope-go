@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — typed streaming user messages
+
+- `UnifiedAgent.ReplyStreamMessage` starts a native streamed reply with text
+  and data blocks, including data-only messages. It uses the same thread cursor
+  and recovery checkpoints as `ReplyStream`.
+
 ### Fixed — OpenSandbox upstream API compatibility
 
 - Replace the custom gateway protocol with lifecycle authentication, native
