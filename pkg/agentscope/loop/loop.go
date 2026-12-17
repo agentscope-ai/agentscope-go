@@ -7,6 +7,7 @@ import (
 
 	agentscope "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/truncated"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/protocol"
@@ -210,14 +211,26 @@ func (l *Loop) run(ctx context.Context, input string, ch chan<- event.Event) {
 			l.cfg.Hooks.AfterModelCall(state, iter, nil)
 			l.emit(ctx, ch, event.NewModelCallEndEventWithCache(replyID, inputTokens, outputTokens, cacheCreate, cacheRead))
 
+			var rejected bool
+			resp, rejected = truncated.WithoutTools(resp)
+			if rejected {
+				l.emit(ctx, ch, event.NewCustomEvent(replyID, "truncated_tool_batch_rejected", nil))
+			}
 			// Emit content block events.
 			l.emitContentEvents(ctx, ch, replyID, resp.Content)
 
 			// Append assistant response to context.
-			assistantMsg := message.AssistantMsg("", resp.Content)
-			l.cfg.ContextManager.Append(assistantMsg)
+			if !rejected || len(resp.Content) > 0 {
+				assistantMsg := message.AssistantMsg("", resp.Content)
+				l.cfg.ContextManager.Append(assistantMsg)
+			}
 
 			lastResp = resp
+			if rejected {
+				state = l.transition(state, protocol.StateInspect, iter)
+				state = l.transition(state, protocol.StateExit, iter)
+				continue
+			}
 			state = l.transition(state, protocol.StateInspect, iter)
 
 		case protocol.StateInspect:
