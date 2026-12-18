@@ -163,10 +163,13 @@ func CheckDangerousCommand(cmd string) (bool, string) {
 
 // CheckDangerousPath returns true if path touches a dangerous file or directory.
 func CheckDangerousPath(path string) (bool, string) {
-	clean := filepath.Clean(path)
+	clean, ambiguous := normalizeDangerousPath(path)
+	if ambiguous {
+		return true, "path has an unresolvable or ambiguous Windows alias"
+	}
 
 	for _, df := range DangerousFiles {
-		if matchesDangerousFile(clean, df) {
+		if matchesDangerousFile(clean, normalizeProtectedName(df)) {
 			return true, fmt.Sprintf("path touches dangerous file %q", df)
 		}
 	}
@@ -174,7 +177,7 @@ func CheckDangerousPath(path string) (bool, string) {
 	parts := strings.Split(clean, string(filepath.Separator))
 	for _, part := range parts {
 		for _, dd := range DangerousDirectories {
-			if part == dd {
+			if part == normalizeProtectedName(dd) {
 				return true, fmt.Sprintf("path traverses dangerous directory %q", dd)
 			}
 		}
