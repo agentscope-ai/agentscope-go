@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	pathpkg "path"
 	"path/filepath"
@@ -51,6 +52,8 @@ func (b *ToolBackend) WriteFile(ctx context.Context, path string, data []byte) e
 func (b *ToolBackend) FileExists(ctx context.Context, path string) (bool, error) {
 	if _, err := b.ws.ReadFile(ctx, path); err == nil {
 		return true, nil
+	} else if errors.Is(err, ErrLeaseLost) {
+		return false, err
 	}
 	return false, nil
 }

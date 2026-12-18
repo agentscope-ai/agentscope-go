@@ -18,6 +18,9 @@ import (
 // If a known process has not completed when the stream fails, a bounded,
 // best-effort SIGKILL is sent. Cancellation does not destroy the sandbox.
 func (w *E2BWorkspace) Execute(ctx context.Context, command string) (result *ExecResult, err error) {
+	if err := w.prepareLease(ctx); err != nil {
+		return nil, err
+	}
 	payload, err := json.Marshal(map[string]any{"process": map[string]any{"cmd": "/bin/bash", "args": []string{"-l", "-c", command}, "cwd": w.BasePath()}, "stdin": false})
 	if err != nil {
 		return nil, err

@@ -27,22 +27,25 @@ const (
 
 // E2BConfig configures an E2B cloud sandbox workspace.
 type E2BConfig struct {
-	APIKey       string
-	SecretAPIKey model.SecretStr // Preferred over APIKey.
-	Template     string          // Sandbox template ID; defaults to base.
-	Timeout      time.Duration   // Whole HTTP request timeout, not sandbox lifetime; defaults to 5m.
-	APIBaseURL   string          // Optional lifecycle URL override; defaults to https://api.e2b.app.
-	EnvdBaseURL  string          // Optional envd URL override for a compatible gateway.
+	Lease         time.Duration // Zero defaults to 30m; -1 disables lifetime management.
+	RenewInterval time.Duration // Zero defaults to Lease/2.
+	APIKey        string
+	SecretAPIKey  model.SecretStr // Preferred over APIKey.
+	Template      string          // Sandbox template ID; defaults to base.
+	Timeout       time.Duration   // Whole HTTP request timeout, not sandbox lifetime; defaults to 5m.
+	APIBaseURL    string          // Optional lifecycle URL override; defaults to https://api.e2b.app.
+	EnvdBaseURL   string          // Optional envd URL override for a compatible gateway.
 }
 
 // E2BWorkspace uses the lifecycle API and sandbox-scoped envd transport.
-// It supports templates with envd >= 0.3.0 and does not renew sandbox lifetime.
+// It supports templates with envd >= 0.3.0 and renews its managed lease before workspace operations.
 type E2BWorkspace struct {
 	apiKey      string
 	sandboxID   string
 	accessToken string
 	apiURL      string
 	envdURL     string
+	lease       *workspaceLease
 	client      *http.Client
 }
 
@@ -50,6 +53,10 @@ var _ Workspace = (*E2BWorkspace)(nil)
 
 // NewE2BWorkspace creates a sandbox and obtains its envd access token.
 func NewE2BWorkspace(ctx context.Context, cfg E2BConfig) (*E2BWorkspace, error) { //nolint:gocritic // preserve value configuration API
+	lease, interval, err := e2bLeaseConfig(cfg.Lease, cfg.RenewInterval)
+	if err != nil {
+		return nil, err
+	}
 	apiKey := model.ResolveAPIKey(cfg.APIKey, cfg.SecretAPIKey)
 	if apiKey == "" {
 		return nil, fmt.Errorf("e2b: api key is required")
@@ -87,7 +94,12 @@ func NewE2BWorkspace(ctx context.Context, cfg E2BConfig) (*E2BWorkspace, error) 
 		Version string `json:"envdVersion"`
 		Domain  string `json:"domain"`
 	}
-	if err := w.api(ctx, http.MethodPost, "/v2/sandboxes", map[string]any{"templateID": template}, &created); err != nil {
+	body := map[string]any{"templateID": template}
+	started := time.Now()
+	if lease > 0 {
+		body["timeout"] = int64(lease / time.Second)
+	}
+	if err := w.api(ctx, http.MethodPost, "/v2/sandboxes", body, &created); err != nil {
 		return nil, fmt.Errorf("e2b: create sandbox: %w", err)
 	}
 	if created.ID == "" {
@@ -124,6 +136,11 @@ func NewE2BWorkspace(ctx context.Context, cfg E2BConfig) (*E2BWorkspace, error) 
 			return nil, errors.Join(setupErr, fmt.Errorf("e2b: cleanup created sandbox: %w", err))
 		}
 		return nil, setupErr
+	}
+	if lease > 0 {
+		w.lease = newWorkspaceLease(lease, interval)
+		w.lease.next = started.Add(interval)
+		w.lease.deadline = started.Add(lease)
 	}
 	return w, nil
 }
@@ -177,6 +194,9 @@ func (w *E2BWorkspace) BasePath() string { return "/home/user" }
 
 // WriteFile uploads binary content through a signed envd file URL.
 func (w *E2BWorkspace) WriteFile(ctx context.Context, p string, data []byte) error {
+	if err := w.prepareLease(ctx); err != nil {
+		return err
+	}
 	var buf bytes.Buffer
 	form := multipart.NewWriter(&buf)
 	file, err := form.CreateFormFile("file", p)
@@ -208,6 +228,9 @@ func (w *E2BWorkspace) WriteFile(ctx context.Context, p string, data []byte) err
 
 // ReadFile downloads raw bytes without JSON or base64 interpretation.
 func (w *E2BWorkspace) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	if err := w.prepareLease(ctx); err != nil {
+		return nil, err
+	}
 	return w.request(ctx, http.MethodGet, w.fileURL(p, "read"), nil, "", true)
 }
 
@@ -220,6 +243,9 @@ func (w *E2BWorkspace) fileURL(p, operation string) string {
 
 // ListFiles lists immediate children via envd's Connect JSON filesystem API.
 func (w *E2BWorkspace) ListFiles(ctx context.Context, dir string) ([]FileInfo, error) {
+	if err := w.prepareLease(ctx); err != nil {
+		return nil, err
+	}
 	var response struct {
 		Entries []struct {
 			Name string          `json:"name"`
@@ -270,6 +296,9 @@ func (w *E2BWorkspace) ListFiles(ctx context.Context, dir string) ([]FileInfo, e
 // RemoveFile removes the requested envd filesystem entry. The provider may also
 // remove directories recursively, so callers should pass only intended paths.
 func (w *E2BWorkspace) RemoveFile(ctx context.Context, p string) error {
+	if err := w.prepareLease(ctx); err != nil {
+		return err
+	}
 	return w.rpc(ctx, "filesystem.Filesystem/Remove", map[string]any{"path": p}, nil)
 }
 
@@ -376,4 +405,10 @@ func e2bReadResponse(reader io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("e2b: response exceeds 32 MiB")
 	}
 	return data, nil
+}
+
+func (w *E2BWorkspace) prepareLease(ctx context.Context) error {
+	return w.lease.prepare(ctx, func(ctx context.Context) error {
+		return w.api(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(w.sandboxID)+"/timeout", map[string]any{"timeout": int64(w.lease.duration / time.Second)}, nil)
+	})
 }

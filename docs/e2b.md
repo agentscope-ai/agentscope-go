@@ -37,9 +37,20 @@ directory and closed stdin. Relative file paths resolve using the same user's
 home. This is not a path confinement mechanism.
 
 `Timeout` retains its existing meaning: a whole HTTP request timeout, five
-minutes by default. It does **not** set or renew the sandbox's lifetime. Creation
-omits a lifetime override, leaving it to the service. `Close(ctx)` deletes the
-sandbox. Automatic lease renewal remains separate work.
+minutes by default. Sandbox lifetime is separately controlled by `Lease` (default 30 minutes) and
+`RenewInterval` (default half the lease). Set `Lease: -1` to leave the provider
+lifetime unmanaged. Positive leases must be whole seconds and at least two
+seconds; renewal intervals must be at least one second and shorter than the
+lease. This changes the default created lifetime and may increase cost. `Close(ctx)` deletes the
+sandbox. Before each file or command operation, managed workspaces renew when due.
+Concurrent operations share one renewal. Provider 404/410 returns `ErrLeaseLost`
+and stops operations; 400/401/403 remain terminal errors. Transient failures
+schedule an earlier retry while allowing the current operation. Cancellation
+does not mark the lease lost. File-operation 404s are not lease loss.
+
+There is no background heartbeat or mid-command renewal: an idle gap or command
+longer than the lease can still expire. Set the lease accordingly. Provider
+runtime limits still apply; the workspace is never automatically recreated.
 
 The lifecycle API receives the account API key in `X-API-Key`. The returned
 `envdAccessToken` is used only for sandbox requests. The default E2B route is

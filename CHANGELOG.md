@@ -11,6 +11,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — E2B lease renewal on access
+
+- E2B workspaces now create with a 30-minute lease and renew before operations
+  when due. `Lease: -1` preserves unmanaged provider lifetime; `Timeout` keeps
+  its HTTP meaning. The new default can increase runtime and cost.
+- Renewal scheduling is shared internally for future provider adapters. Confirmed
+  expiry returns `workspace.ErrLeaseLost`, including through `FileExists`.
+  No heartbeat or mid-command renewal is included. See [E2B](docs/e2b.md).
+
 ### Changed — Windows sensitive-path checks
 
 - Sensitive-path checks on Windows now account for case, Win32 trailing dots
@@ -25,7 +34,7 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   binary file transfer and Connect JSON filesystem/process RPCs.
 - Preserve nonzero command exits; reject incomplete or malformed responses and
   attempt bounded cleanup of known unfinished processes. `Timeout` remains an
-  HTTP timeout, and automatic lease renewal is not included. Templates now need
+  HTTP timeout; lease configuration is separate. Templates now need
   envd >= 0.3.0. See [E2B configuration and limits](docs/e2b.md).
 
 ### Added — typed streaming user messages
