@@ -18,6 +18,7 @@ type fakeChannel struct {
 	responses []Response
 	notices   []string
 	drained   []string // final accumulated text per response
+	parked    chan struct{}
 }
 
 func (f *fakeChannel) Type() string      { return "fake" }
@@ -29,12 +30,21 @@ func (f *fakeChannel) StartListening(_ context.Context, _ EmitFunc) error { retu
 func (f *fakeChannel) Status() Status                                     { return Status{State: StatusConnected} }
 func (f *fakeChannel) Close() error                                       { return nil }
 
-func (f *fakeChannel) SendResponse(_ context.Context, r Response) error {
+func (f *fakeChannel) SendResponse(ctx context.Context, r Response) error {
 	f.mu.Lock()
 	f.responses = append(f.responses, r)
 	f.mu.Unlock()
 	var sb strings.Builder
 	for evt := range r.Events {
+		// The gateway parks the call before forwarding this event. Observing
+		// the fake agent's gate alone can race with the gateway's busy check.
+		if _, ok := evt.(event.RequireUserConfirmEvent); ok {
+			select {
+			case f.parked <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		if de, ok := evt.(event.TextBlockDeltaEvent); ok {
 			sb.WriteString(de.Delta)
 		}
@@ -43,6 +53,15 @@ func (f *fakeChannel) SendResponse(_ context.Context, r Response) error {
 	f.drained = append(f.drained, sb.String())
 	f.mu.Unlock()
 	return nil
+}
+
+func (f *fakeChannel) waitForConfirmation(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.parked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reply did not park at confirmation")
+	}
 }
 
 func (f *fakeChannel) Notify(_ context.Context, _ string, _ ChatKind, text string) error {
@@ -94,13 +113,15 @@ func (a *fakeAgent) ReplyStream(ctx context.Context, input string) (<-chan event
 		if strings.HasPrefix(input, "hitl") {
 			tc := message.ToolCallBlock{Type: "tool_call", ID: "tc-1", Name: "bash", Input: `{"command":"ls"}`, State: message.ToolCallAsking,
 				SuggestedRules: []any{struct{}{}}}
-			if !send(event.NewRequireUserConfirmEvent(replyID, []message.ToolCallBlock{tc})) {
-				return
-			}
+			// Install the gate before publishing the request: an immediate
+			// confirmation must be able to release this reply.
 			gate := make(chan struct{})
 			a.mu.Lock()
 			a.gate = gate
 			a.mu.Unlock()
+			if !send(event.NewRequireUserConfirmEvent(replyID, []message.ToolCallBlock{tc})) {
+				return
+			}
 			select {
 			case <-gate:
 			case <-ctx.Done():
@@ -123,9 +144,9 @@ func (a *fakeAgent) ReplyStream(ctx context.Context, input string) (<-chan event
 
 func newTestGateway(t *testing.T, agent *fakeAgent) (*Gateway, *fakeChannel, context.Context) {
 	t.Helper()
-	ch := &fakeChannel{}
+	ch := &fakeChannel{parked: make(chan struct{}, 1)}
 	g := NewGateway(ch, func(string) (Agent, error) { return agent, nil })
-	return g, ch, context.Background()
+	return g, ch, t.Context()
 }
 
 func waitFor(t *testing.T, cond func() bool, msg string) {
@@ -164,11 +185,7 @@ func TestGateway_TextConfirmationApprove(t *testing.T) {
 	g, ch, ctx := newTestGateway(t, agent)
 
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "hitl run"}})
-	waitFor(t, func() bool {
-		agent.mu.Lock()
-		defer agent.mu.Unlock()
-		return agent.gate != nil
-	}, "reply did not park at confirmation")
+	ch.waitForConfirmation(t)
 
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "y"}})
 	waitFor(t, func() bool {
@@ -201,11 +218,7 @@ func TestGateway_TextConfirmationDenyAndAlways(t *testing.T) {
 		agent := &fakeAgent{text: "done"}
 		g, ch, ctx := newTestGateway(t, agent)
 		_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "hitl run"}})
-		waitFor(t, func() bool {
-			agent.mu.Lock()
-			defer agent.mu.Unlock()
-			return agent.gate != nil
-		}, "reply did not park")
+		ch.waitForConfirmation(t)
 		_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: tc.answer}})
 		waitFor(t, func() bool {
 			ch.mu.Lock()
@@ -235,11 +248,7 @@ func TestGateway_NonDecisionTextWhileParkedIsDropped(t *testing.T) {
 	agent := &fakeAgent{text: "done"}
 	g, ch, ctx := newTestGateway(t, agent)
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "hitl run"}})
-	waitFor(t, func() bool {
-		agent.mu.Lock()
-		defer agent.mu.Unlock()
-		return agent.gate != nil
-	}, "reply did not park")
+	ch.waitForConfirmation(t)
 
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "something else entirely"}})
 	waitFor(t, func() bool {
@@ -264,11 +273,7 @@ func TestGateway_BusySessionDropsMessage(t *testing.T) {
 	agent := &fakeAgent{text: "done"}
 	g, ch, ctx := newTestGateway(t, agent)
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "hitl run"}})
-	waitFor(t, func() bool {
-		agent.mu.Lock()
-		defer agent.mu.Unlock()
-		return agent.gate != nil
-	}, "reply did not park")
+	ch.waitForConfirmation(t)
 
 	// Approve to unpark, then immediately send two messages: the reply
 	// finishes fast, so simulate busy by sending while the reply is still
@@ -276,17 +281,19 @@ func TestGateway_BusySessionDropsMessage(t *testing.T) {
 	// a second hitl park.
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "y"}})
 	waitFor(t, func() bool {
+		// Draining finishes just before runReply clears the busy flag.
+		g.mu.Lock()
+		sess := g.sessions["chat-1"]
+		g.mu.Unlock()
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
 		ch.mu.Lock()
 		defer ch.mu.Unlock()
-		return len(ch.drained) == 1
+		return !sess.busy && len(ch.drained) == 1
 	}, "first reply did not finish")
 
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "hitl again"}})
-	waitFor(t, func() bool {
-		agent.mu.Lock()
-		defer agent.mu.Unlock()
-		return agent.gate != nil
-	}, "second reply did not park")
+	ch.waitForConfirmation(t)
 	// Parked (busy) session: plain text gets the confirmation notice, not
 	// a new reply — same guard as the parked case; verify no 3rd input.
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "hello?"}})
@@ -303,11 +310,7 @@ func TestGateway_NativeConfirmationEvent(t *testing.T) {
 	agent := &fakeAgent{text: "done"}
 	g, ch, ctx := newTestGateway(t, agent)
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "hitl run"}})
-	waitFor(t, func() bool {
-		agent.mu.Lock()
-		defer agent.mu.Unlock()
-		return agent.gate != nil
-	}, "reply did not park")
+	ch.waitForConfirmation(t)
 
 	_ = g.emit(ctx, Inbound{Confirmation: &ConfirmationEvent{
 		ChatID: "chat-1", ToolCallID: "tc-1", Approved: true, Actor: "user-x",
@@ -345,14 +348,11 @@ func TestGateway_SessionUnbricksAfterAbnormalEnd(t *testing.T) {
 	// session must not stay stuck in the parked branch.
 	agent := &fakeAgent{text: "done"}
 	g, ch, _ := newTestGateway(t, agent)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 
 	_ = g.emit(ctx, Inbound{Message: &Event{ChatID: "chat-1", Text: "hitl run"}})
-	waitFor(t, func() bool {
-		agent.mu.Lock()
-		defer agent.mu.Unlock()
-		return agent.gate != nil
-	}, "reply did not park")
+	ch.waitForConfirmation(t)
 
 	cancel() // kill the parked reply
 	waitFor(t, func() bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -371,12 +372,31 @@ func TestReMeStore_ListDelete_Unsupported(t *testing.T) {
 }
 
 func TestReMeStore_Search_ContextCancel(t *testing.T) {
+	started := make(chan error)
+	disconnected := make(chan struct{})
+	testCtx := t.Context()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+		// HTTP/1 only starts watching for a disconnect after the POST body
+		// has been consumed. Waiting on the context first can hang Close.
+		_, err := io.Copy(io.Discard, r.Body)
+		select {
+		case started <- err:
+		case <-testCtx.Done():
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			// Only the request accepted by the single receive below gets here.
+			close(disconnected)
+		case <-testCtx.Done():
+		}
 	}))
-	defer server.Close()
+	// The test context releases the handler before cleanup, even on failure.
+	t.Cleanup(server.Close)
+	t.Cleanup(server.CloseClientConnections)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testCtx)
+	defer cancel()
 	store := newTestReMeStore(t, server.URL, false)
 
 	errCh := make(chan error, 1)
@@ -384,14 +404,29 @@ func TestReMeStore_Search_ContextCancel(t *testing.T) {
 		_, err := store.Search(ctx, "x", "user1", nil)
 		errCh <- err
 	}()
+
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatalf("read search request: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Search did not send a request")
+	}
 	cancel()
 
 	select {
 	case err := <-errCh:
-		if err == nil {
-			t.Fatal("expected error after cancel")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Search returned %v, want context.Canceled", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Search did not return after context cancel")
+	}
+
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not observe request cancellation")
 	}
 }
