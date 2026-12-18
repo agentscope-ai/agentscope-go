@@ -23,24 +23,27 @@ type OpenSandboxConfig struct {
 	BaseURL        string // Lifecycle API URL, including /v1 (added for a bare host URL).
 	APIKey         string
 	SecretAPIKey   model.SecretStr   // Preferred over APIKey.
-	SandboxID      string            // Connect to an existing sandbox instead of creating one.
+	SandboxID      string            // Connect to an existing sandbox instead of creating one; its lease is unmanaged.
 	Template       string            // Native OpenSandbox templateId; mutually exclusive with Image.
 	Image          string            // Container image URI; required when creating without Template.
 	Entrypoint     []string          // Image entrypoint; defaults to tail -f /dev/null.
 	ResourceLimits map[string]string // Defaults to cpu=500m, memory=512Mi.
 	WorkDir        string            // Absolute sandbox directory; defaults to /home/user. Must exist.
 	CommandTimeout time.Duration     // Default: 60s; sent to execd in milliseconds.
+	Lease          time.Duration     // Zero defaults to 30m for created sandboxes; -1 disables lifetime management; unmanaged when attached.
+	RenewInterval  time.Duration     // Zero defaults to Lease/2.
 }
 
 // OpenSandboxWorkspace uses the lifecycle API and its discovered execd endpoint.
-// It does not renew sandbox expiration. Newly created sandboxes expire after ten
-// minutes; Close destroys the sandbox, including when SandboxID was supplied.
+// It renews its managed lease before workspace operations. Close destroys the
+// sandbox, including when SandboxID was supplied; attached workspaces are unmanaged.
 type OpenSandboxWorkspace struct {
 	baseURL        string
 	apiKey         string
 	sandboxID      string
 	workDir        string
 	commandTimeout time.Duration
+	lease          *workspaceLease
 	client         *http.Client
 }
 
@@ -75,6 +78,18 @@ func NewOpenSandboxWorkspace(cfg OpenSandboxConfig) (*OpenSandboxWorkspace, erro
 	if !path.IsAbs(workDir) {
 		return nil, fmt.Errorf("opensandbox: work directory must be absolute")
 	}
+	if cfg.SandboxID != "" {
+		if cfg.Lease > 0 {
+			return nil, fmt.Errorf("opensandbox: positive Lease is not supported for an attached SandboxID")
+		}
+		if cfg.Lease == 0 {
+			cfg.Lease = -1
+		}
+	}
+	lease, interval, err := leaseConfig("opensandbox", cfg.Lease, cfg.RenewInterval)
+	if err != nil {
+		return nil, err
+	}
 	w := &OpenSandboxWorkspace{
 		baseURL:        strings.TrimRight(base.String(), "/"),
 		apiKey:         apiKey,
@@ -98,7 +113,11 @@ func NewOpenSandboxWorkspace(cfg OpenSandboxConfig) (*OpenSandboxWorkspace, erro
 	if len(limits) == 0 {
 		limits = map[string]string{"cpu": "500m", "memory": "512Mi"}
 	}
-	body := map[string]any{"resourceLimits": limits, "timeout": 600}
+	body := map[string]any{"resourceLimits": limits}
+	if lease > 0 {
+		w.lease = newWorkspaceLease(lease, interval)
+		body["timeout"] = int64(lease / time.Second)
+	}
 	if cfg.Template != "" {
 		body["templateId"] = cfg.Template
 	} else {
@@ -287,6 +306,13 @@ func (w *OpenSandboxWorkspace) Close() error {
 	return w.lifecycle(context.Background(), http.MethodDelete, "/sandboxes/"+url.PathEscape(w.sandboxID), nil, nil)
 }
 
+func (w *OpenSandboxWorkspace) prepareLease(ctx context.Context) error {
+	return w.lease.prepare(ctx, func(ctx context.Context) error {
+		expiresAt := w.lease.now().Add(w.lease.duration).UTC().Format(time.RFC3339)
+		return w.lifecycle(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(w.sandboxID)+"/renew-expiration", map[string]any{"expiresAt": expiresAt}, nil)
+	})
+}
+
 func (w *OpenSandboxWorkspace) lifecycle(ctx context.Context, method, route string, body any, result any) error {
 	var reader io.Reader
 	if body != nil {
@@ -309,6 +335,9 @@ func (w *OpenSandboxWorkspace) lifecycle(ctx context.Context, method, route stri
 }
 
 func (w *OpenSandboxWorkspace) execEndpoint(ctx context.Context) (string, map[string]string, error) {
+	if err := w.prepareLease(ctx); err != nil {
+		return "", nil, err
+	}
 	var ep struct {
 		Endpoint string            `json:"endpoint"`
 		Headers  map[string]string `json:"headers"`

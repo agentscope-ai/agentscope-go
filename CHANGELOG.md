@@ -20,6 +20,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   expiry returns `workspace.ErrLeaseLost`, including through `FileExists`.
   No heartbeat or mid-command renewal is included. See [E2B](docs/e2b.md).
 
+### Added — OpenSandbox lease renewal on access
+
+- OpenSandbox workspaces now create with a 30-minute lease (sent as `timeout`)
+  and renew before operations via `POST /sandboxes/{id}/renew-expiration`.
+  `Lease: -1` omits the creation timeout; attached `SandboxID` workspaces stay
+  unmanaged and reject a positive lease. Created sandboxes now live 30 minutes
+  by default instead of 10, which can increase runtime and cost. See
+  [OpenSandbox](docs/opensandbox.md).
+
 ### Changed — Windows sensitive-path checks
 
 - Sensitive-path checks on Windows now account for case, Win32 trailing dots

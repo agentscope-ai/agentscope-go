@@ -53,7 +53,7 @@ var _ Workspace = (*E2BWorkspace)(nil)
 
 // NewE2BWorkspace creates a sandbox and obtains its envd access token.
 func NewE2BWorkspace(ctx context.Context, cfg E2BConfig) (*E2BWorkspace, error) { //nolint:gocritic // preserve value configuration API
-	lease, interval, err := e2bLeaseConfig(cfg.Lease, cfg.RenewInterval)
+	lease, interval, err := leaseConfig("e2b", cfg.Lease, cfg.RenewInterval)
 	if err != nil {
 		return nil, err
 	}

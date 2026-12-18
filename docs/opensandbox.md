@@ -33,8 +33,22 @@ now names an upstream `templateId` (a native fast-sandbox template), rather than
 the old custom gateway's `template` parameter. Image creation defaults to
 `tail -f /dev/null` and resource limits of 500m CPU and 512Mi memory. Set
 `Entrypoint` and `ResourceLimits` to override these defaults. A new sandbox is
-created with a 600-second timeout; this adapter does not renew it. Supplying
-`SandboxID` attaches without creating a sandbox or changing its lifetime.
+created with a 30-minute `Lease` by default (sent as creation `timeout`), which
+is a behavior and cost change from the previous fixed 600 seconds. Before each
+file or command operation, managed workspaces renew when due through
+`POST /sandboxes/{sandboxId}/renew-expiration` with an absolute future
+`expiresAt`. `RenewInterval` defaults to `Lease/2`; positive leases must be whole
+seconds and at least two seconds, and intervals must be at least one second and
+shorter than the lease. Set `Lease: -1` to omit the creation timeout and leave
+provider lifetime unmanaged. Confirmed renewal 404/410 returns
+`workspace.ErrLeaseLost` and stops operations; renewal 400/401/403 remain
+terminal errors; transient renewal failures schedule an earlier retry while
+allowing the current operation. Cancellation does not mark the lease lost, and
+file-operation 404s remain ordinary file errors. There is no background
+heartbeat or mid-command renewal, so an idle gap or command longer than the
+lease can still expire. Supplying `SandboxID` attaches without creating a
+sandbox or managing its lifetime; a positive `Lease` is rejected for attached
+workspaces.
 
 `WorkDir` defaults to `/home/user` and must exist in the selected image. Relative
 file paths resolve against it, and commands receive the same directory as
