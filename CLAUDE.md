@@ -153,6 +153,11 @@ snapshot under a new session ID (context, summary, plan and permission grants;
 reply ID and recovery counters cleared). It is a between-replies operation and
 requires a `StateSaver`; run the branch via `LoadCheckpoint` + `WithState`.
 
+Completed-reply history is an independent opt-in via `CheckpointHistorySaver`.
+Its fresh-session fork stores transcript data only and never restores
+historical permission or runnable call state. See
+[completed-reply history](docs/reply-recovery.md#optional-completed-reply-history).
+
 Experimental thread seams in `agent/thread_state.go`, `fork.go`,
 `compact_strict.go` and `handoff.go` let a host run several agents over one
 shared log (proposed in

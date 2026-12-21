@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Completed-reply checkpoint history
+
+- Opt in to bounded in-memory checkpoint revisions and fork one into a fresh
+  session. Forks retain conversation data without past grants, approvals, or
+  runnable historical calls (#241, item 6).
+
 ## [v2.0.13] - 2026-12-21
 
 ### Added — Pipeline barrier
