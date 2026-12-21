@@ -211,10 +211,12 @@ func (l *Loop) run(ctx context.Context, input string, ch chan<- event.Event) {
 			l.cfg.Hooks.AfterModelCall(state, iter, nil)
 			l.emit(ctx, ch, event.NewModelCallEndEventWithCache(replyID, inputTokens, outputTokens, cacheCreate, cacheRead))
 
+			original := resp
 			var rejected bool
 			resp, rejected = truncated.WithoutTools(resp)
 			if rejected {
-				l.emit(ctx, ch, event.NewCustomEvent(replyID, "truncated_tool_batch_rejected", nil))
+				l.emit(ctx, ch, event.NewCustomEvent(replyID, "truncated_tool_batch_rejected",
+					truncated.RejectedCallsPayload(original.Content)))
 			}
 			// Emit content block events.
 			l.emitContentEvents(ctx, ch, replyID, resp.Content)

@@ -1286,10 +1286,12 @@ reactLoop:
 
 			// A length stop can hide later calls even when the first call parses.
 			// Reject the whole batch before persisting a recovery checkpoint.
+			original := resp
 			var rejected bool
 			resp, rejected = truncated.WithoutTools(resp)
 			if rejected {
-				emit(ctx, ch, event.NewCustomEvent(replyID, "truncated_tool_batch_rejected", nil))
+				emit(ctx, ch, event.NewCustomEvent(replyID, "truncated_tool_batch_rejected",
+					truncated.RejectedCallsPayload(original.Content)))
 				if resp.GetTextContent() == "" {
 					info := classifyReplyError(fmt.Errorf("agent: incomplete model response: truncated tool batch"))
 					return types.ReplyError, madeProgress, &info

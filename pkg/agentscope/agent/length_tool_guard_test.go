@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
@@ -99,5 +100,48 @@ func TestBufferedCompleteToolBatchStillRuns(t *testing.T) {
 	}
 	if called != 1 {
 		t.Fatalf("complete tool ran %d times", called)
+	}
+}
+
+func TestBufferedTruncatedToolBatchEvent(t *testing.T) {
+	text := message.TextBlock{Text: "partial"}
+	call := message.ToolCallBlock{ID: "one", Name: "echo", Input: `{"fixture":"call-argument"}`, State: message.ToolCallPending}
+	blankCall := message.ToolCallBlock{Input: `{}`, State: message.ToolCallPending}
+	result := message.ToolResultBlock{ID: "one", Name: "echo", Output: "tool-result-fixture"}
+	for _, tc := range []struct {
+		name    string
+		reason  string
+		content []message.ContentBlock
+		want    string
+	}{
+		{"truncated", model.StopReasonLength, []message.ContentBlock{text, call, result, blankCall}, `{"calls":[{"id":"one","name":"echo"},{"id":"","name":""}],"count":2}`},
+		{"complete", model.StopReasonToolCalls, []message.ContentBlock{call}, ""},
+		{"text-only", model.StopReasonLength, []message.ContentBlock{text}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &mockChatModel{responses: []model.ChatResponse{{StopReason: tc.reason, Content: tc.content, IsLast: true}}}
+			a := NewUnifiedAgent("test", "", m, WithModelStreaming(false))
+			ch, err := a.ReplyStream(t.Context(), "run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payloads []string
+			for evt := range ch {
+				if e, ok := evt.(event.CustomEvent); ok && e.Name == "truncated_tool_batch_rejected" {
+					data, err := json.Marshal(e.Value)
+					if err != nil {
+						t.Error(err)
+					}
+					payloads = append(payloads, string(data))
+				}
+			}
+			if tc.want == "" {
+				if len(payloads) != 0 {
+					t.Fatalf("unexpected rejection payloads: %v", payloads)
+				}
+			} else if len(payloads) != 1 || payloads[0] != tc.want {
+				t.Fatalf("rejection payloads = %v, want exactly one %s", payloads, tc.want)
+			}
+		})
 	}
 }
