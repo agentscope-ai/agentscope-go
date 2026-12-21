@@ -141,7 +141,7 @@ func newDispatchFixture(t *testing.T, cfg dispatchConfig) *dispatchFixture {
 		for i, call := range f.calls {
 			blocks[i] = call
 		}
-		state.SchemaVersion = StateSchemaVersion
+		state.SchemaVersion = 2
 		state.ReplyID = "saved-reply"
 		state.Context = []*message.Msg{message.AssistantMsg("bot", blocks)}
 		state.ReplyRecovery = &ReplyRecoveryState{Version: 1, ReplyID: state.ReplyID, Active: true, Budgets: middleware.ReplyBudgetSnapshot{Version: 1, Counters: map[string]middleware.ReplyBudgetCounter{"fixture": {UsedTokens: 7}}}}
@@ -555,7 +555,7 @@ func TestBoundedDispatchPreservesMetadata(t *testing.T) {
 				if resume {
 					mock.responses = mock.responses[1:]
 					state := &AgentState{
-						SchemaVersion: StateSchemaVersion,
+						SchemaVersion: 2,
 						SessionID:     "bounded-metadata",
 						ReplyID:       "saved-reply",
 						Context:       []*message.Msg{message.AssistantMsg("test", calls)},

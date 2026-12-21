@@ -106,9 +106,8 @@ func parkedState(recovery bool, calls ...message.ToolCallBlock) *AgentState {
 	}
 	parked := message.AssistantMsg("a", blocks)
 	st := &AgentState{
-		SchemaVersion: StateSchemaVersion,
-		SessionID:     "sess-hooks",
-		Context:       []*message.Msg{message.UserMsg("user", "how am I doing"), parked},
+		SessionID: "sess-hooks",
+		Context:   []*message.Msg{message.UserMsg("user", "how am I doing"), parked},
 	}
 	if recovery {
 		parked.ID = "r"
@@ -118,6 +117,7 @@ func parkedState(recovery bool, calls ...message.ToolCallBlock) *AgentState {
 			Budgets: middleware.ReplyBudgetSnapshot{Version: 1},
 		}
 	}
+	st.SchemaVersion = st.checkpointSchemaVersion()
 	return st
 }
 

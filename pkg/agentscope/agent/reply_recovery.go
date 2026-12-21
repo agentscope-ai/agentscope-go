@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/logging"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/middleware"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
@@ -221,6 +222,11 @@ func checkpointError(err error) *types.ReplyErrorInfo {
 func (a *UnifiedAgent) acceptRecoveryEnd(ctx context.Context, end *event.ReplyEndEvent) event.ReplyEndEvent {
 	run := recoveryRun(ctx)
 	if run == nil {
+		if checkpointHistoryReply(ctx) != nil {
+			if err := a.saveCheckpoint(ctx, end, true); err != nil {
+				logging.Warn("completed checkpoint history not saved", "err", err)
+			}
+		}
 		return *end
 	}
 	if run.err() == nil {
@@ -229,7 +235,7 @@ func (a *UnifiedAgent) acceptRecoveryEnd(ctx context.Context, end *event.ReplyEn
 		// reply must not be resumed after the foreground moved elsewhere.
 		run.completed = end.FinishedReason != types.ReplyInterrupted
 		run.mu.Unlock()
-		if err := a.SaveCheckpoint(ctx); err != nil {
+		if err := a.saveCheckpoint(ctx, end, false); err != nil {
 			run.fail(err)
 		}
 	}

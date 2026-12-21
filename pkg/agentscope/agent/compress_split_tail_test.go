@@ -309,7 +309,7 @@ const (
 // and 210 tokens.
 func legacyShapeState(firstBytes int) *AgentState {
 	return &AgentState{
-		SchemaVersion: StateSchemaVersion,
+		SchemaVersion: 1,
 		SessionID:     "sess-split-tail",
 		Context: []*message.Msg{
 			message.UserMsg("user", "start the job"+strings.Repeat("s", firstBytes)),

@@ -375,9 +375,9 @@ func TestAgentStateV3RoundTrip(t *testing.T) {
 	if err != nil || loaded.ThreadCursor != 3 {
 		t.Fatalf("v3 checkpoint must load: %v %+v", err, loaded)
 	}
-	saver.states["v4"] = &AgentState{SchemaVersion: 4, SessionID: "v4"}
-	if _, err := LoadCheckpoint(ctx, saver, "v4"); err == nil {
-		t.Fatal("schema 4 must be rejected")
+	saver.states["future"] = &AgentState{SchemaVersion: StateSchemaVersion + 1, SessionID: "future"}
+	if _, err := LoadCheckpoint(ctx, saver, "future"); err == nil {
+		t.Fatal("newer schema must be rejected")
 	}
 
 	// A restored v3 state keeps working and re-saves as v3.

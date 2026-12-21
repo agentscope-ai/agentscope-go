@@ -49,7 +49,7 @@ func interruptFixture(t *testing.T, state message.ToolCallState, opts ...AgentOp
 		WithToolkit(tool.NewToolkit(lookup, &validatedExternalTool{BaseTool: tool.BaseTool{ToolName: "question"}})),
 		WithPermissionContext(permission.NewContext(permission.ModeDefault)),
 		WithReactConfig(ReactConfig{MaxIters: 3}),
-		WithState(&AgentState{SchemaVersion: StateSchemaVersion, SessionID: "sess-interrupt", Context: []*message.Msg{
+		WithState(&AgentState{SchemaVersion: 1, SessionID: "sess-interrupt", Context: []*message.Msg{
 			message.UserMsg("user", "do the thing"),
 			message.AssistantMsg("bot", []message.ContentBlock{call}),
 		}}),
@@ -207,7 +207,7 @@ func TestInterruptClosesOnlyUnansweredCallsOfThisAgent(t *testing.T) {
 			return "", nil
 		}))),
 		WithPermissionContext(permission.NewContext(permission.ModeDefault)),
-		WithState(&AgentState{SchemaVersion: StateSchemaVersion, SessionID: "s", Context: restored}))
+		WithState(&AgentState{SchemaVersion: 1, SessionID: "s", Context: restored}))
 	replyCollecting(t, a)
 
 	got := renderSplitTail(a.state.Context)
@@ -246,7 +246,7 @@ func TestInterruptClosesOnlyUnansweredCallsOfThisAgent(t *testing.T) {
 // per call before the user message.
 func TestInterruptedCallsWireLayout(t *testing.T) {
 	restored := func() *AgentState {
-		return &AgentState{SchemaVersion: StateSchemaVersion, SessionID: "s", Context: []*message.Msg{
+		return &AgentState{SchemaVersion: 1, SessionID: "s", Context: []*message.Msg{
 			message.UserMsg("user", "do the thing"),
 			message.AssistantMsg("bot", []message.ContentBlock{
 				message.ToolCallBlock{Type: "tool_call", ID: "call_ask", Name: "lookup", Input: `{}`, State: message.ToolCallAsking},
@@ -418,7 +418,7 @@ func TestInterruptPairsResultsInOtherMessages(t *testing.T) {
 			t.Error("a call ran")
 			return "", nil
 		}))),
-		WithState(&AgentState{SchemaVersion: StateSchemaVersion, SessionID: "s", Context: restored}))
+		WithState(&AgentState{SchemaVersion: 1, SessionID: "s", Context: restored}))
 	for _, ev := range replyCollecting(t, a) {
 		if ce, ok := ev.(event.CustomEvent); ok && ce.Name == ToolCallsInterruptedEvent {
 			t.Fatalf("calls were closed: %v", ce.Value)
@@ -568,7 +568,7 @@ func TestNewInputLeavesApprovalOfARunningCore(t *testing.T) {
 func TestInterruptDropsAnswersQueuedForClosedCalls(t *testing.T) {
 	newCall := message.ToolCallBlock{Type: "tool_call", ID: "tc_1", Input: `{"q":"NEW"}`, State: message.ToolCallPending}
 	restore := func(name string, state message.ToolCallState) AgentOption {
-		return WithState(&AgentState{SchemaVersion: StateSchemaVersion, SessionID: "s", ReplyID: "old-reply", Context: []*message.Msg{
+		return WithState(&AgentState{SchemaVersion: 1, SessionID: "s", ReplyID: "old-reply", Context: []*message.Msg{
 			message.UserMsg("user", "do the thing"),
 			message.AssistantMsg("bot", []message.ContentBlock{
 				message.ToolCallBlock{Type: "tool_call", ID: "tc_1", Name: name, Input: `{"q":"OLD"}`, State: state},
@@ -696,7 +696,7 @@ func TestInterruptDoesNotMutateMessagesOfABackgroundPrecompress(t *testing.T) {
 		WithPermissionContext(permission.NewContext(permission.ModeDefault)),
 		WithReactConfig(ReactConfig{MaxIters: 3}),
 		WithContextConfig(cfg),
-		WithState(&AgentState{SchemaVersion: StateSchemaVersion, SessionID: "sess-precompress-race", Context: history}),
+		WithState(&AgentState{SchemaVersion: 1, SessionID: "sess-precompress-race", Context: history}),
 	)
 	var release sync.Once
 	t.Cleanup(func() {

@@ -111,6 +111,7 @@ func resumableState(st *AgentState) *AgentState {
 	st.ReplyID = "saved-reply"
 	st.ReplyRecovery = &ReplyRecoveryState{Version: 1, ReplyID: st.ReplyID, Active: true,
 		Budgets: middleware.ReplyBudgetSnapshot{Version: 1}}
+	st.SchemaVersion = st.checkpointSchemaVersion()
 	return st
 }
 
@@ -134,8 +135,7 @@ func TestResume_RepromptsAskingCall(t *testing.T) {
 	}}
 
 	restored := resumableState(&AgentState{
-		SchemaVersion: StateSchemaVersion,
-		SessionID:     "sess-resume",
+		SessionID: "sess-resume",
 		Context: []*message.Msg{
 			message.UserMsg("user", "do the thing"),
 			message.AssistantMsg("cp-agent", []message.ContentBlock{
@@ -207,8 +207,7 @@ func TestResume_BatchConfirmationNotLost(t *testing.T) {
 		{Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "both done"}}, IsLast: true},
 	}}
 	restored := resumableState(&AgentState{
-		SchemaVersion: StateSchemaVersion,
-		SessionID:     "sess-batch",
+		SessionID: "sess-batch",
 		Context: []*message.Msg{
 			message.UserMsg("user", "do two things"),
 			message.AssistantMsg("cp-agent", []message.ContentBlock{
@@ -265,8 +264,7 @@ func TestResume_BatchExternalResultsNotLost(t *testing.T) {
 		{Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "external done"}}, IsLast: true},
 	}}
 	restored := resumableState(&AgentState{
-		SchemaVersion: StateSchemaVersion,
-		SessionID:     "sess-ext-batch",
+		SessionID: "sess-ext-batch",
 		Context: []*message.Msg{
 			message.UserMsg("user", "run two external things"),
 			message.AssistantMsg("cp-agent", []message.ContentBlock{
@@ -341,8 +339,7 @@ func TestResume_CheckpointAfterRepromptExecution(t *testing.T) {
 		{Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "resumed and done"}}, IsLast: true},
 	}}
 	restored := resumableState(&AgentState{
-		SchemaVersion: StateSchemaVersion,
-		SessionID:     "sess-resume-cp",
+		SessionID: "sess-resume-cp",
 		Context: []*message.Msg{
 			message.UserMsg("user", "do the thing"),
 			message.AssistantMsg("cp-agent", []message.ContentBlock{

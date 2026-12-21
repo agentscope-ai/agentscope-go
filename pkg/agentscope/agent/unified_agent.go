@@ -20,6 +20,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/confirmation"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/runctx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/truncated"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/logging"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/loop"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/middleware"
@@ -91,19 +92,20 @@ type UnifiedAgent struct {
 	// while the provider's own count is exact for the request it served.
 	lastModelInputTokens int
 
-	confirmCh      chan event.UserConfirmResultEvent
-	externalCh     chan event.ExternalExecutionResultEvent
-	mu             sync.Mutex
-	offloader      Offloader
-	stateSaver     StateSaver
-	replyRecovery  bool
-	activeRecovery *replyRecoveryRun
-	checkpointMu   sync.Mutex
-	confirmStash   map[string]stashed[event.ConfirmResult]
-	externalStash  map[string]stashed[message.ToolResultBlock]
-	hookRunner     *loop.HookRunner
-	stateAwareness bool
-	responseFormat *model.ResponseFormat
+	confirmCh         chan event.UserConfirmResultEvent
+	externalCh        chan event.ExternalExecutionResultEvent
+	mu                sync.Mutex
+	offloader         Offloader
+	stateSaver        StateSaver
+	replyRecovery     bool
+	activeRecovery    *replyRecoveryRun
+	checkpointMu      sync.Mutex
+	historyGeneration uint64 // guarded by mu; any overlapping reply invalidates the older owner
+	confirmStash      map[string]stashed[event.ConfirmResult]
+	externalStash     map[string]stashed[message.ToolResultBlock]
+	hookRunner        *loop.HookRunner
+	stateAwareness    bool
+	responseFormat    *model.ResponseFormat
 
 	// pendingCompressionUsage accumulates the token usage burned by
 	// context-compression model calls between drains (upstream #2433).
@@ -186,13 +188,15 @@ type ModelConfig struct {
 // StateSchemaVersion is bumped when AgentState's serialized shape changes
 // incompatibly; loaders dispatch on it (HARNESS_DESIGN F1). Writers stamp the
 // lowest version that can carry the state: 1 by default, 2 with reply-recovery
-// counters, 3 with thread state (see AgentState.usesThreadState), so older
-// builds keep reading checkpoints that do not need the newer fields.
-const StateSchemaVersion = 3
+// counters, 3 with thread state, and 4 for history forks so older loaders
+// cannot silently discard the marker required for activation.
+const StateSchemaVersion = checkpointHistoryStateSchema
 
 type AgentState struct {
-	ReplyRecovery *ReplyRecoveryState `json:"reply_recovery,omitempty"`
-	SchemaVersion int                 `json:"schema_version,omitempty"`
+	// HistoryFork is the non-executable display history of a history fork.
+	HistoryFork   *CheckpointForkHistory `json:"checkpoint_history_fork,omitempty"`
+	ReplyRecovery *ReplyRecoveryState    `json:"reply_recovery,omitempty"`
+	SchemaVersion int                    `json:"schema_version,omitempty"`
 
 	SessionID string
 	Context   []*message.Msg
@@ -216,7 +220,7 @@ type AgentState struct {
 	SummaryOffer *SummaryOffer `json:"summary_offer,omitempty"`
 
 	// Thread state (EXPERIMENTAL, see ThreadUpdate). Any of these set makes
-	// checkpoints carry schema version 3.
+	// checkpoints carry at least schema version 3.
 
 	// PeerSummary is a summary another participant's model wrote for this
 	// agent's window (see ThreadUpdate). It is injected after the agent's own
@@ -422,7 +426,8 @@ func NewUnifiedAgent(name, systemPrompt string, m model.ChatModel, opts ...Agent
 	// and mode are NOT merged back: learned rules persist through the
 	// RuleStore/settings path, and the host's fresh configuration stays the
 	// authority on both.
-	if a.engine != nil && a.state != nil && a.state.PermissionCtx != nil {
+	if a.engine != nil && a.engine.Context != nil && a.state != nil && a.state.HistoryFork == nil &&
+		a.state.PermissionCtx != nil && validateCheckpointSchema(a.state.SchemaVersion, a.state.HistoryFork) == nil {
 		a.engine.MergeWorkingDirectories(a.state.PermissionCtx.WorkingDirectories)
 	}
 	// Upstream #2143: register the agent-driven compression tool AFTER all
@@ -536,9 +541,34 @@ func (a *UnifiedAgent) replyStream(ctx context.Context, input string, msg *messa
 			return nil, fmt.Errorf("agent %s: a conversation is active; submit input via Conversation.Submit", a.name)
 		}
 	}
+	if err := validateCheckpointSchema(a.state.SchemaVersion, a.state.HistoryFork); err != nil {
+		a.mu.Unlock()
+		return nil, err
+	}
+	if a.state.HistoryFork != nil && (a.engine == nil || a.engine.Context == nil) {
+		a.mu.Unlock()
+		return nil, fmt.Errorf("agent: a checkpoint history fork needs a current host permission context to start a reply")
+	}
+	var history *historyReply
+	if saver, ok := a.stateSaver.(CheckpointHistorySaver); ok {
+		a.historyGeneration++
+		if a.activeReplies == 0 && a.runningCores == 0 {
+			history = &historyReply{owner: a, saver: saver, sessionID: a.state.SessionID, generation: a.historyGeneration}
+		}
+	}
 	a.invalidateRetentionLocked()
 	a.activeReplies++
 	a.mu.Unlock()
+	if history != nil {
+		expected, err := history.saver.CheckpointGeneration(ctx, history.sessionID)
+		if err == nil {
+			history.expected = expected
+			ctx = context.WithValue(ctx, historyReplyKey{}, history)
+		} else {
+			logging.Warn("checkpoint history generation unavailable", "err", err)
+			history = nil
+		}
+	}
 
 	// Attach MiddleContext to the Go context for middleware state storage.
 	mc := middleware.MiddleContext{}
@@ -577,6 +607,15 @@ func (a *UnifiedAgent) replyStream(ctx context.Context, input string, msg *messa
 			ch <- event.NewReplyEndEventWithError("", "", types.ErrorInternal, "recovery middleware must preserve its context and invoke an active reply at most once")
 			close(ch)
 			return ch
+		}
+		if history != nil {
+			a.mu.Lock()
+			if history.coreStarted {
+				a.historyGeneration++
+			}
+			history.coreStarted = true
+			a.mu.Unlock()
+			ctx = context.WithValue(ctx, historyReplyKey{}, history)
 		}
 		a.coreStarted()
 		go func() {
@@ -911,6 +950,9 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 	var interrupted []interruptedCall
 	a.mu.Lock()
 	if run == nil || !run.resume {
+		if ctx.Err() == nil {
+			a.closeHistoryTraceLocked()
+		}
 		// New input closes the calls an earlier reply left without a
 		// result; their results go before the input (see
 		// interruptUnansweredCallsLocked). The answers still queued for
@@ -963,7 +1005,8 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 	// swallowed.
 	madeProgress := true
 	for {
-		reason, progress, errInfo := a.reactRound(ctx, ch, replyID, hooks, modelCallHandler, actingHandler, permissionHooks)
+		var complete bool
+		reason, progress, errInfo := a.reactRound(ctx, ch, replyID, hooks, modelCallHandler, actingHandler, permissionHooks, &complete)
 		if run != nil && run.err() != nil {
 			a.emitTurnStats(endCtx, ch, replyID)
 			emit(endCtx, ch, event.NewReplyEndEventWithError(a.state.SessionID, replyID, types.ErrorInternal, checkpointError(run.err()).Message))
@@ -985,12 +1028,17 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 		if errInfo != nil {
 			emit(endCtx, ch, event.NewReplyEndEventWithError(a.state.SessionID, replyID, errInfo.Type, errInfo.Message))
 		} else {
-			emit(endCtx, ch, event.NewReplyEndEventWithReason(a.state.SessionID, replyID, reason))
+			end := event.NewReplyEndEventWithReason(a.state.SessionID, replyID, reason)
+			if complete {
+				a.setHistoryCandidate(ctx, checkpointHistoryReply(ctx), &end)
+			}
+			emit(endCtx, ch, end)
 		}
 
 		emit(ctx, ch, event.NewCustomEvent(replyID, roundBoundSentinel, nil))
 		select {
 		case delivered := <-verdict:
+			a.setHistoryCandidate(ctx, checkpointHistoryReply(ctx), nil)
 			if delivered {
 				// The end event escaped; stats follow it (a swallowed round
 				// must not surface partial-turn stats as final).
@@ -1033,9 +1081,11 @@ func (a *UnifiedAgent) reactRound(
 	modelCallHandler middleware.ModelCallHandler,
 	actingHandler middleware.ActingHandler,
 	permissionHooks bool,
+	complete *bool,
 ) (reason types.ReplyFinishedReason, madeProgress bool, errInfo *types.ReplyErrorInfo) {
 	curState := protocol.StateReason
 	finishedNormally := false
+	incomplete := false
 
 	overflowRecoveries := 0
 	startIteration := 0
@@ -1288,6 +1338,8 @@ reactLoop:
 			// Reject the whole batch before persisting a recovery checkpoint.
 			var rejected bool
 			resp, rejected = truncated.WithoutTools(resp)
+			incomplete = incomplete || rejected || resp.Error != nil ||
+				resp.StopReason == model.StopReasonLength || resp.StopReason == model.StopReasonContentFilter
 			if rejected {
 				emit(ctx, ch, event.NewCustomEvent(replyID, "truncated_tool_batch_rejected", nil))
 				if resp.GetTextContent() == "" {
@@ -1319,6 +1371,7 @@ reactLoop:
 				// No tool calls — transition to Exit
 				hooks.OnStateTransition(curState, protocol.StateExit, iter)
 				finishedNormally = true
+				*complete = !incomplete && resp.StopReason != model.StopReasonToolCalls
 				break reactLoop
 			}
 
