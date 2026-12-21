@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Pipeline barrier
+
+- `pipeline.RunBarrier` joins required branches and folds updates in declaration
+  order, with per-branch diagnostics and an explicit commit result (#241, item 5).
+
 ### Added — E2B lease renewal on access
 
 - E2B workspaces now create with a 30-minute lease and renew before operations
