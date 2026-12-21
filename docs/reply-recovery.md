@@ -73,16 +73,19 @@ are not sessions and do not appear in `ListSessions`.
 
 Call `agent.ForkCheckpointRevision(ctx, saver, sessionID, revision, newID)` to
 save a new session without changing the original. The destination ID must not
-exist. Use `agent.LoadCheckpoint` and `agent.WithState` to read the branch.
-Before starting any reply on it, supply the destination's current trusted
-policy via `agent.WithPermissionContext`. Unlike the live `ForkSession`, a
-revision fork does not store working-directory grants, permission rules,
+exist. Read the branch with `agent.LoadHistoryForkCheckpoint(ctx, saver, newID)`.
+Pass its state via `agent.WithState`, the history saver via
+`agent.WithStateSaver`, and the destination's current trusted policy via
+`agent.WithPermissionContext` before starting a new reply. Unlike the live
+`ForkSession`, a revision fork does not store working-directory grants, permission rules,
 tool activation, caches, middleware state, or the historical reply's ID or
 recovery data. Later saves on the branch still omit grants. If a host separately
 enables ordinary reply recovery, a new reply on the branch can produce its own
 recoverable checkpoint; it cannot recover any historical reply. Fork-marked
-states use schema 4, so older guarded loaders reject them rather than dropping
-the marker needed to require a current host policy.
+states use the history-only schema 4. Both older guarded loaders and the
+ordinary `LoadCheckpoint` reject it; `StateSchemaVersion` remains 3.
+The opt-in reader requires the fork marker and does not accept ordinary
+checkpoints.
 
 The fork carries past text and the conversation summary. Tool history is
 display-only in `AgentState.HistoryFork`, kept separate from model messages
