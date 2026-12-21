@@ -797,7 +797,7 @@ models = model.ListModels("openai")   // filter by provider
 The 9 TTS cards are a separate embed under `pkg/agentscope/tts/models/`. Verify
 with `find pkg/agentscope/model/models -name '*.yaml' | wc -l`.
 
-## Content policy signals (unreleased)
+## Content policy signals (v2.0.13)
 
 `OpenAIConfig`, `AnthropicConfig`, and `GeminiConfig` accept
 `RaiseOnContentPolicy`. It defaults to false. When enabled, an explicit output

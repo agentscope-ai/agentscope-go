@@ -11,6 +11,8 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+## [v2.0.13] - 2026-12-21
+
 ### Added — Pipeline barrier
 
 - `pipeline.RunBarrier` joins required branches and folds updates in declaration

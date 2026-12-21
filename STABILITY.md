@@ -6,7 +6,7 @@ production-hardening status of the library.
 ## Versioning
 
 The module path is `github.com/agentscope-ai/agentscope-go/v2`. The latest release
-tag is `v2.0.12`. `v2.0.11` was the first tag declaring the community module path. Earlier tags
+tag is `v2.0.13`. `v2.0.11` was the first tag declaring the community module path. Earlier tags
 use `github.com/alanfokco/agentscope-go/v2`; upgrading requires the
 [import-prefix migration](CHANGELOG.md#changed--repository-and-module-path-move).
 Consumers import as:
@@ -15,7 +15,7 @@ Consumers import as:
 import "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope"
 ```
 
-The unreleased module requires Go 1.26.12 or newer. Version `v2.0.12` declares
+Version `v2.0.13` requires Go 1.26.12 or newer. `v2.0.12` declares
 Go 1.25.0. To upgrade, update your local and CI toolchains and rebuild deployed
 binaries. On the Go 1.27 line use at least 1.27.5 for the corresponding
 standard-library fixes. The module path and exported APIs are unchanged by

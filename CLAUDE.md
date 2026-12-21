@@ -86,7 +86,7 @@ calls apply the phase/partial-output/review retry policy before saving history.
 Volcengine can also report typed input blocks as returned errors before a
 response or stream is available. Compression and structured helpers preserve
 policy errors. See
-[content policy signals](docs/model-providers.md#content-policy-signals-unreleased).
+[content policy signals](docs/model-providers.md#content-policy-signals-v2013).
 Provider context-window rejections trigger bounded in-reply recovery (tool-result
 truncation, then forced compaction) instead of failing the reply. Legacy
 middleware chains and `WithModelStreaming(false)` use buffered `callModel`/`Chat`
