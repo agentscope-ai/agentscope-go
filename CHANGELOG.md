@@ -85,6 +85,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   and HTTP causes. Responses safety codes retain unknown phase and explicit
   review requirements.
 
+### Fixed — length-truncated tool batches
+
+- Buffered agent and loop responses stopped by the output limit no longer
+  execute or persist partial tool-call batches. Partial text remains available,
+  and a `truncated_tool_batch_rejected` event identifies the discarded batch.
+
 ### Added — strict sandbox provider selection
 
 - Add `sandbox.AutoSelectStrict` to select only explicitly named registered
