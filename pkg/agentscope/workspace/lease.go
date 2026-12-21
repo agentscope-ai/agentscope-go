@@ -91,13 +91,13 @@ func (l *workspaceLease) prepare(ctx context.Context, renew func(context.Context
 	return nil
 }
 
-func e2bLeaseConfig(lease, interval time.Duration) (time.Duration, time.Duration, error) {
+func leaseConfig(provider string, lease, interval time.Duration) (time.Duration, time.Duration, error) {
 	if lease < -1 {
-		return 0, 0, fmt.Errorf("e2b: Lease must be -1, zero or positive")
+		return 0, 0, fmt.Errorf("%s: Lease must be -1, zero or positive", provider)
 	}
 	if lease == -1 {
 		if interval != 0 {
-			return 0, 0, fmt.Errorf("e2b: RenewInterval requires an active lease")
+			return 0, 0, fmt.Errorf("%s: RenewInterval requires an active lease", provider)
 		}
 		return 0, 0, nil
 	}
@@ -106,13 +106,13 @@ func e2bLeaseConfig(lease, interval time.Duration) (time.Duration, time.Duration
 	}
 	// Whole seconds avoid promising a lifetime the provider cannot represent.
 	if lease < 2*time.Second || lease%time.Second != 0 {
-		return 0, 0, fmt.Errorf("e2b: Lease must be whole seconds and at least two seconds")
+		return 0, 0, fmt.Errorf("%s: Lease must be whole seconds and at least two seconds", provider)
 	}
 	if interval == 0 {
 		interval = lease / 2
 	}
 	if interval < time.Second || interval >= lease {
-		return 0, 0, fmt.Errorf("e2b: RenewInterval must be at least one second and less than Lease")
+		return 0, 0, fmt.Errorf("%s: RenewInterval must be at least one second and less than Lease", provider)
 	}
 	return lease, interval, nil
 }

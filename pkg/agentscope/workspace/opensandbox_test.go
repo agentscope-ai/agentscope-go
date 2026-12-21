@@ -31,6 +31,9 @@ func TestOpenSandboxConfigValidation(t *testing.T) {
 		{"negative timeout", OpenSandboxConfig{BaseURL: "http://host", APIKey: "key", SandboxID: "sb", CommandTimeout: -time.Second}},
 		{"tiny timeout", OpenSandboxConfig{BaseURL: "http://host", APIKey: "key", SandboxID: "sb", CommandTimeout: time.Nanosecond}},
 		{"relative directory", OpenSandboxConfig{BaseURL: "http://host", APIKey: "key", SandboxID: "sb", WorkDir: "relative"}},
+		{"attached positive lease", OpenSandboxConfig{BaseURL: "http://host", APIKey: "key", SandboxID: "sb", Lease: time.Minute}},
+		{"attached interval", OpenSandboxConfig{BaseURL: "http://host", APIKey: "key", SandboxID: "sb", RenewInterval: time.Second}},
+		{"attached lease below -1", OpenSandboxConfig{BaseURL: "http://host", APIKey: "key", SandboxID: "sb", Lease: -2 * time.Second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := NewOpenSandboxWorkspace(tc.cfg); err == nil {
@@ -70,8 +73,11 @@ func TestOpenSandboxCreate(t *testing.T) {
 			if ws.sandboxID != "created" || ws.BasePath() != "/home/user" {
 				t.Fatalf("unexpected workspace: %+v", ws)
 			}
-			if got["timeout"] != float64(600) || got["template"] != nil {
+			if got["timeout"] != float64(1800) || got["template"] != nil {
 				t.Fatalf("wrong payload: %#v", got)
+			}
+			if ws.lease == nil || ws.lease.duration != 30*time.Minute || ws.lease.interval != 15*time.Minute {
+				t.Fatalf("missing default lease: %+v", ws.lease)
 			}
 			if template {
 				if got["templateId"] != "native-tpl" || got["image"] != nil {

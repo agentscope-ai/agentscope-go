@@ -116,16 +116,16 @@ func TestLeaseCancellationAndConcurrency(t *testing.T) {
 		t.Fatal("cancellation changed schedule")
 	}
 }
-func TestE2BLeaseValidation(t *testing.T) {
+func TestLeaseConfigValidation(t *testing.T) {
 	for _, tc := range []struct{ lease, interval time.Duration }{{-2, 0}, {-1, time.Second}, {time.Second, 0}, {2500 * time.Millisecond, 0}, {time.Minute, time.Minute}, {time.Minute, -1}} {
-		if _, _, err := e2bLeaseConfig(tc.lease, tc.interval); err == nil {
+		if _, _, err := leaseConfig("test", tc.lease, tc.interval); err == nil {
 			t.Fatalf("accepted %+v", tc)
 		}
 	}
-	if lease, interval, err := e2bLeaseConfig(0, 0); err != nil || lease != 30*time.Minute || interval != 15*time.Minute {
+	if lease, interval, err := leaseConfig("test", 0, 0); err != nil || lease != 30*time.Minute || interval != 15*time.Minute {
 		t.Fatal(lease, interval, err)
 	}
-	if lease, _, err := e2bLeaseConfig(-1, 0); err != nil || lease != 0 {
+	if lease, _, err := leaseConfig("test", -1, 0); err != nil || lease != 0 {
 		t.Fatal(lease, err)
 	}
 }
