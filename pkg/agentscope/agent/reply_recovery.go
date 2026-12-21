@@ -141,7 +141,7 @@ func (a *UnifiedAgent) beginRecovery(ctx context.Context, resume bool) (context.
 	var budgets *middleware.ReplyBudgetSnapshot
 	if resume {
 		snapshot := owned.ReplyRecovery
-		if owned.SchemaVersion > StateSchemaVersion || snapshot == nil || snapshot.Version != 1 || !snapshot.Active || snapshot.ReplyID == "" || snapshot.ReplyID != owned.ReplyID || snapshot.NextIteration < 0 || snapshot.NextIteration > a.reactCfg.MaxIters {
+		if owned.SchemaVersion > checkpointHistoryStateSchema || snapshot == nil || snapshot.Version != 1 || !snapshot.Active || snapshot.ReplyID == "" || snapshot.ReplyID != owned.ReplyID || snapshot.NextIteration < 0 || snapshot.NextIteration > a.reactCfg.MaxIters {
 			return nil, nil, fmt.Errorf("agent: checkpoint is not a supported active reply")
 		}
 		run.id = snapshot.ReplyID

@@ -84,13 +84,22 @@ func TestCheckpointHistoryCapturePruneFork(t *testing.T) {
 	if err := agent.ForkCheckpointRevision(ctx, h, "original", revs[0], "fork"); err != nil {
 		t.Fatal(err)
 	}
-	fork, err := agent.LoadCheckpoint(ctx, h, "fork")
+	fork, err := agent.LoadHistoryForkCheckpoint(ctx, h, "fork")
 	if err != nil || sessionText(fork) != "one first two second" {
 		t.Fatalf("fork %v: %v", fork, err)
 	}
 	if fork.SchemaVersion != 4 || fork.PermissionCtx != nil || fork.ReplyID != "" || fork.ReplyRecovery != nil ||
 		fork.ToolCtx != nil || fork.HistoryFork == nil || fork.HistoryFork.Revision != revs[0] {
 		t.Fatalf("fork restored authority or lost revision: %+v", fork)
+	}
+	if agent.StateSchemaVersion != 3 {
+		t.Fatalf("public checkpoint schema version = %d, want 3", agent.StateSchemaVersion)
+	}
+	if _, err := agent.LoadCheckpoint(ctx, h, "fork"); !errors.Is(err, agent.ErrCheckpointSchema) {
+		t.Fatalf("ordinary reader accepted fork state: %v", err)
+	}
+	if _, err := agent.LoadHistoryForkCheckpoint(ctx, h, "original"); !errors.Is(err, agent.ErrCheckpointSchema) {
+		t.Fatalf("history fork reader accepted ordinary state: %v", err)
 	}
 	source, err := agent.LoadCheckpoint(ctx, h, "original")
 	if err != nil || source == nil || !strings.HasSuffix(sessionText(source), "three third") || source.PermissionCtx == nil {
@@ -126,15 +135,20 @@ func TestCheckpointHistoryPendingTraceIsInert(t *testing.T) {
 	if err := agent.ForkCheckpointRevision(ctx, h, "src", revs[0], "dst"); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := agent.LoadCheckpoint(ctx, h, "dst")
+	saved, err := agent.LoadHistoryForkCheckpoint(ctx, h, "dst")
 	if err != nil || saved.HistoryFork == nil || len(saved.HistoryFork.Tools) != 1 || saved.HistoryFork.Tools[0].Status != agent.HistoricalToolPending {
 		t.Fatalf("saved sidecar = %+v, %v", saved, err)
 	}
-	noPolicy := agent.NewUnifiedAgent("bot", "helpful", &historyModel{}, agent.WithState(saved))
+	noSaver := agent.NewUnifiedAgent("bot", "helpful", &historyModel{}, agent.WithState(saved),
+		agent.WithPermissionContext(permission.NewContext(permission.ModeDefault)))
+	if _, err := noSaver.ReplyStream(ctx, "not opted in"); err == nil {
+		t.Fatal("history fork started without a history saver")
+	}
+	noPolicy := agent.NewUnifiedAgent("bot", "helpful", &historyModel{}, agent.WithState(saved), agent.WithStateSaver(h))
 	if _, err := noPolicy.ReplyStream(ctx, "not authorized"); err == nil {
 		t.Fatal("history fork started without host policy")
 	}
-	nilPolicy := agent.NewUnifiedAgent("bot", "helpful", &historyModel{}, agent.WithState(saved), agent.WithPermissionContext(nil))
+	nilPolicy := agent.NewUnifiedAgent("bot", "helpful", &historyModel{}, agent.WithState(saved), agent.WithStateSaver(h), agent.WithPermissionContext(nil))
 	if _, err := nilPolicy.ReplyStream(ctx, "not authorized"); err == nil {
 		t.Fatal("history fork accepted a nil host policy")
 	}
@@ -155,9 +169,20 @@ func TestCheckpointHistoryPendingTraceIsInert(t *testing.T) {
 	if err != nil || strings.Contains(string(wire), "fixture") || strings.Contains(string(wire), "tool_call") {
 		t.Fatalf("history sidecar reached model messages: %s, %v", wire, err)
 	}
-	current, err := agent.LoadCheckpoint(ctx, h, "dst")
+	current, err := agent.LoadHistoryForkCheckpoint(ctx, h, "dst")
 	if err != nil || current.SchemaVersion != 4 || current.HistoryFork.Tools[0].Status != agent.HistoricalToolClosed || current.PermissionCtx != nil || current.ReplyRecovery == nil || current.ReplyRecovery.Active {
 		t.Fatalf("accepted input did not close pending trace: %v, %v", current, err)
+	}
+	childRevs, err := h.ListCheckpointRevisions(ctx, "dst")
+	if err != nil || len(childRevs) != 1 {
+		t.Fatalf("completed fork revisions = %+v, %v", childRevs, err)
+	}
+	if err := agent.ForkCheckpointRevision(ctx, h, "dst", childRevs[0], "child"); err != nil {
+		t.Fatalf("fork from completed schema 4 history: %v", err)
+	}
+	child, err := agent.LoadHistoryForkCheckpoint(ctx, h, "child")
+	if err != nil || child.PermissionCtx != nil || child.ReplyRecovery != nil {
+		t.Fatalf("child history state = %+v, %v", child, err)
 	}
 	archived, _, err := h.ReadCheckpointRevision(ctx, "src", revs[0])
 	if err != nil || archived.Tools[0].Status != agent.HistoricalToolPending {
@@ -279,7 +304,7 @@ func TestCheckpointHistoryOnlyFreshInvocationUsesCurrentPolicy(t *testing.T) {
 			if err := agent.ForkCheckpointRevision(ctx, h, "src", revs[0], dst); err != nil {
 				t.Fatal(err)
 			}
-			state, err := agent.LoadCheckpoint(ctx, h, dst)
+			state, err := agent.LoadHistoryForkCheckpoint(ctx, h, dst)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -328,7 +353,7 @@ func TestCheckpointHistoryRejectsInvalidFork(t *testing.T) {
 		id   string
 		data agent.CheckpointConversation
 	}{
-		{"schema", agent.CheckpointConversation{Format: 1, SourceSchema: agent.StateSchemaVersion + 1}},
+		{"schema", agent.CheckpointConversation{Format: 1, SourceSchema: 5}},
 		{"format", agent.CheckpointConversation{Format: 99, SourceSchema: 1}},
 		{"role", agent.CheckpointConversation{Format: 1, SourceSchema: 1, Messages: []agent.CheckpointTranscriptMessage{{Role: message.RoleSystem, Text: "not part of history"}}}},
 		{"status", agent.CheckpointConversation{Format: 1, SourceSchema: 1, Tools: []agent.HistoricalToolCall{{ID: "old", Name: "fake", Status: "unknown"}}}},

@@ -11,14 +11,16 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 )
 
+// checkpointHistoryStateSchema is the opt-in fork wire format, not an
+// ordinary LoadCheckpoint version.
 const checkpointHistoryStateSchema = 4
 
 // ErrCheckpointSchema indicates an unsupported or malformed checkpoint schema.
 var ErrCheckpointSchema = errors.New("agent: invalid checkpoint schema")
 
 func validateCheckpointSchema(version int, fork *CheckpointForkHistory) error {
-	if version < 0 || version > StateSchemaVersion {
-		return fmt.Errorf("%w: checkpoint schema version %d is outside supported 0-%d", ErrCheckpointSchema, version, StateSchemaVersion)
+	if version < 0 || version > checkpointHistoryStateSchema {
+		return fmt.Errorf("%w: checkpoint schema version %d is outside supported 0-%d", ErrCheckpointSchema, version, checkpointHistoryStateSchema)
 	}
 	if (version == checkpointHistoryStateSchema) != (fork != nil) {
 		return fmt.Errorf("%w: checkpoint schema version %d and history fork marker disagree", ErrCheckpointSchema, version)

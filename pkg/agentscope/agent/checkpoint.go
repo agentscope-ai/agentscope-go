@@ -217,10 +217,22 @@ func (a *UnifiedAgent) ForkSession(ctx context.Context, newSessionID string) err
 	return nil
 }
 
-// LoadCheckpoint retrieves a persisted state for a session, ready to pass to
-// NewUnifiedAgent via WithState. Returns an error when the saver has no
-// state for the session.
+// LoadCheckpoint retrieves ordinary persisted state for a session, ready to
+// pass to NewUnifiedAgent via WithState. It accepts schemas up to
+// StateSchemaVersion. Use LoadHistoryForkCheckpoint for a history fork.
 func LoadCheckpoint(ctx context.Context, saver StateSaver, sessionID string) (*AgentState, error) {
+	st, err := loadCheckpointState(ctx, saver, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if st.SchemaVersion > StateSchemaVersion {
+		return nil, fmt.Errorf("%w: checkpoint schema version %d is newer than supported %d by LoadCheckpoint",
+			ErrCheckpointSchema, st.SchemaVersion, StateSchemaVersion)
+	}
+	return st, nil
+}
+
+func loadCheckpointState(ctx context.Context, saver StateSaver, sessionID string) (*AgentState, error) {
 	if saver == nil {
 		return nil, fmt.Errorf("agent: nil StateSaver")
 	}

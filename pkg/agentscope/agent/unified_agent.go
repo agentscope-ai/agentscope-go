@@ -184,14 +184,13 @@ type ModelConfig struct {
 	StreamIdleTimeout time.Duration
 }
 
-// AgentState holds conversation state for a session.
-// StateSchemaVersion is bumped when AgentState's serialized shape changes
-// incompatibly; loaders dispatch on it (HARNESS_DESIGN F1). Writers stamp the
-// lowest version that can carry the state: 1 by default, 2 with reply-recovery
-// counters, 3 with thread state, and 4 for history forks so older loaders
-// cannot silently discard the marker required for activation.
-const StateSchemaVersion = checkpointHistoryStateSchema
+// StateSchemaVersion is the newest ordinary schema LoadCheckpoint accepts.
+// Ordinary writers stamp the lowest version that can carry the state: 1 by
+// default, 2 with reply recovery counters, and 3 with thread state. A history
+// fork has its own opt-in reader, LoadHistoryForkCheckpoint.
+const StateSchemaVersion = 3
 
+// AgentState holds conversation state for a session.
 type AgentState struct {
 	// HistoryFork is the non-executable display history of a history fork.
 	HistoryFork   *CheckpointForkHistory `json:"checkpoint_history_fork,omitempty"`
@@ -545,15 +544,22 @@ func (a *UnifiedAgent) replyStream(ctx context.Context, input string, msg *messa
 		a.mu.Unlock()
 		return nil, err
 	}
-	if a.state.HistoryFork != nil && (a.engine == nil || a.engine.Context == nil) {
-		a.mu.Unlock()
-		return nil, fmt.Errorf("agent: a checkpoint history fork needs a current host permission context to start a reply")
+	historySaver, historyEnabled := a.stateSaver.(CheckpointHistorySaver)
+	if a.state.HistoryFork != nil {
+		if !historyEnabled {
+			a.mu.Unlock()
+			return nil, fmt.Errorf("agent: a checkpoint history fork needs a CheckpointHistorySaver to start a reply")
+		}
+		if a.engine == nil || a.engine.Context == nil {
+			a.mu.Unlock()
+			return nil, fmt.Errorf("agent: a checkpoint history fork needs a current host permission context to start a reply")
+		}
 	}
 	var history *historyReply
-	if saver, ok := a.stateSaver.(CheckpointHistorySaver); ok {
+	if historyEnabled {
 		a.historyGeneration++
 		if a.activeReplies == 0 && a.runningCores == 0 {
-			history = &historyReply{owner: a, saver: saver, sessionID: a.state.SessionID, generation: a.historyGeneration}
+			history = &historyReply{owner: a, saver: historySaver, sessionID: a.state.SessionID, generation: a.historyGeneration}
 		}
 	}
 	a.invalidateRetentionLocked()

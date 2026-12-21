@@ -84,6 +84,22 @@ type CheckpointHistorySaver interface {
 	CreateCheckpointFork(ctx context.Context, sourceID string, sourceLifetime uint64, destination *AgentState) error
 }
 
+// LoadHistoryForkCheckpoint retrieves a state written by ForkCheckpointRevision
+// or a later save on that fork. It accepts only a schema 4 state with a valid
+// history-fork marker. The returned history is display data, not authority.
+// To start a new reply, pass the state via WithState, a history saver via
+// WithStateSaver, and the destination host's current WithPermissionContext.
+func LoadHistoryForkCheckpoint(ctx context.Context, saver CheckpointHistorySaver, sessionID string) (*AgentState, error) {
+	st, err := loadCheckpointState(ctx, saver, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if st.SchemaVersion != checkpointHistoryStateSchema {
+		return nil, fmt.Errorf("%w: checkpoint for %s is not a history fork", ErrCheckpointSchema, sessionID)
+	}
+	return st, nil
+}
+
 // ForkCheckpointRevision saves a fresh idle session from a historical
 // conversation. Unlike ForkSession it does not copy any permission context,
 // live tool state, or reply recovery. Configure the destination with its
@@ -97,7 +113,7 @@ func ForkCheckpointRevision(ctx context.Context, saver CheckpointHistorySaver, s
 	if err != nil {
 		return fmt.Errorf("agent: read checkpoint revision: %w", err)
 	}
-	if snapshot.Format != checkpointHistoryFormat || snapshot.SourceSchema < 0 || snapshot.SourceSchema > StateSchemaVersion {
+	if snapshot.Format != checkpointHistoryFormat || snapshot.SourceSchema < 0 || snapshot.SourceSchema > checkpointHistoryStateSchema {
 		return fmt.Errorf("agent: unsupported historical checkpoint format or state schema")
 	}
 	dest := &AgentState{

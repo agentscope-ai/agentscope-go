@@ -11,6 +11,25 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 )
 
+// historyCheckpointFixture exposes a benign typed load and records checkpoint
+// writes needed for an explicitly enabled history reply.
+type historyCheckpointFixture struct {
+	CheckpointHistorySaver
+	saver *fakeStateSaver
+}
+
+func (f *historyCheckpointFixture) LoadState(ctx context.Context, id string) (*AgentState, error) {
+	return f.saver.LoadState(ctx, id)
+}
+
+func (f *historyCheckpointFixture) CheckpointGeneration(context.Context, string) (uint64, error) {
+	return 0, nil
+}
+
+func (f *historyCheckpointFixture) SaveHistoryCheckpoint(ctx context.Context, id string, _ uint64, state *AgentState, _ *CheckpointConversation) (uint64, error) {
+	return 1, f.saver.SaveState(ctx, id, state)
+}
+
 func TestCheckpointHistoryProjectionUsesInertRecords(t *testing.T) {
 	s := &AgentState{
 		SchemaVersion: 1, SessionID: "src", ReplyID: "old-reply",
@@ -37,12 +56,20 @@ func TestCheckpointHistoryProjectionUsesInertRecords(t *testing.T) {
 			t.Fatalf("historical tool %d has status %q", i, snapshot.Tools[i].Status)
 		}
 	}
-	a := NewUnifiedAgent("bot", "helpful", &mockChatModel{}, WithState(&AgentState{
+	ctx := context.Background()
+	f := &historyCheckpointFixture{saver: newFakeStateSaver()}
+	f.saver.states["dst"] = &AgentState{
 		SessionID:     "dst",
 		HistoryFork:   &CheckpointForkHistory{SourceSession: "src", Revision: CheckpointRevision{ID: 1}, Tools: snapshot.Tools},
 		SchemaVersion: checkpointHistoryStateSchema,
-	}), WithPermissionContext(permission.NewContext(permission.ModeDefault)))
-	if _, err := a.Reply(context.Background(), "new turn"); err != nil {
+	}
+	state, err := LoadHistoryForkCheckpoint(ctx, f, "dst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewUnifiedAgent("bot", "helpful", &mockChatModel{}, WithState(state), WithStateSaver(f),
+		WithPermissionContext(permission.NewContext(permission.ModeDefault)))
+	if _, err := a.Reply(ctx, "new turn"); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 3 {
@@ -118,6 +145,10 @@ func TestCheckpointHistoryRejectsMalformedSchemaPair(t *testing.T) {
 			backend.states[s.SessionID] = s
 			if _, err := LoadCheckpoint(ctx, backend, s.SessionID); !errors.Is(err, ErrCheckpointSchema) {
 				t.Fatalf("typed saver read accepted malformed schema: %v", err)
+			}
+			history := &historyCheckpointFixture{saver: backend}
+			if _, err := LoadHistoryForkCheckpoint(ctx, history, s.SessionID); !errors.Is(err, ErrCheckpointSchema) {
+				t.Fatalf("opt-in typed read accepted malformed schema: %v", err)
 			}
 			a := NewUnifiedAgent("bot", "helpful", &mockChatModel{}, WithState(s), WithStateSaver(backend), WithReplyRecovery())
 			if err := a.SaveCheckpoint(ctx); !errors.Is(err, ErrCheckpointSchema) {
