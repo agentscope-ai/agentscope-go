@@ -1,0 +1,92 @@
+# Behavior genome (Experimental)
+
+The `genome` package reifies an agent's behavior determinants into a versioned,
+content-addressed descriptor with fragment-level diff and a `Parent` lineage
+link (DAG traversal arrives with the provenance store). It is
+the substrate for the [self-evolving-agent RFC](https://github.com/agentscope-ai/agentscope-go/issues/306):
+"git for agent behavior."
+
+This first slice delivers **reification and diff only**. There is no evolution,
+flow-type checking, promotion gate, or memory evolution here. The capability
+skeleton is present as a typed structure that a later flow-type system will
+check; slice 1 validates *well-formedness*, not flow-safety. The package is
+Experimental (see [STABILITY.md](../STABILITY.md)).
+
+## Concepts
+
+- A **Genome** is configuration — what determines behavior. Runtime conversation
+  state lives separately in `agent.AgentState` and is never genome content.
+- A **Fragment** is one behavior determinant, identified by a stable `Key`
+  (for example `system_prompt`, `model.primary`, `tool.bash`). Its `Kind`
+  selects how a later Capture/Express interprets the opaque `Spec` JSON.
+- A **CapabilityDesc** records a fragment's effects (`read_only`, `local_write`,
+  `network`, `external_side_effect`, `privileged`) and resources. Slice 1 hashes
+  it as content; flow labels arrive with item 2.
+- A **DependencyManifest** names the external identities a genome depends on
+  (models, tools, skills, middleware). It participates in the content address.
+
+## Content addressing
+
+`Seal` validates well-formedness, normalizes fragment and manifest order, and
+computes the ID:
+
+```go
+g, err := genome.Seal(&genome.Genome{
+    SchemaVersion: genome.SchemaVersion,
+    Fragments: []genome.Fragment{
+        {Key: "system_prompt", Kind: genome.KindPrompt, Spec: json.RawMessage(`{"text":"be helpful"}`)},
+    },
+})
+// g.ID is SHA-256 of the canonical behavior content.
+```
+
+The ID addresses the **behavior content** — `SchemaVersion`, `Fragments`, and
+`Manifest`. `Parent`, `Created`, and `Actor` are lineage and provenance metadata:
+they are recorded on the genome but excluded from the address, so identical
+effective behavior with identical dependency versions yields an identical ID
+regardless of who captured it or when. This resolves the
+[RFC](https://github.com/agentscope-ai/agentscope-go/issues/306) wording
+"identical effective behavior ⇒ identical ID"; a rollback to an ancestor genome
+therefore reproduces the ancestor's ID.
+
+Canonicalization uses sorted object keys, no insignificant whitespace, fragments
+ordered by `Key`, and manifest entries sorted by their identity fields. Numbers
+are preserved verbatim, so large integers do not lose precision through a
+`float64` round trip. A change to fragment content, a capability, or a dependency
+version changes the ID. Number *representation* is significant (`1` and `1.0`
+hash differently), and capability `Effects`/`Resources` are hashed as ordered
+slices in this slice; both are deliberate, documented tradeoffs.
+
+`Validate` checks schema and structure; `VerifyID` additionally recomputes the
+address and returns `ErrCorruptGenome` on tampering. Errors are `ErrSchema`
+(unknown schema), `ErrMalformed` (empty/duplicate key, unknown kind, invalid spec
+JSON), and `ErrCorruptGenome`.
+
+## Diff
+
+`Diff(a, b)` compares fragments by `Key` and returns add/remove/change operations
+ordered by `Key`. Fragment content is compared canonically, so spec key order and
+whitespace do not create spurious changes. `GenomeDiff.Hash` gives a stable digest
+of the change set for provenance. Manifest and lineage differences are reflected
+in the content ID rather than the fragment diff.
+
+```go
+d := genome.Diff(oldGenome, newGenome)
+for _, c := range d.Changes {
+    // c.Key, c.Op (genome.OpAdd | OpRemove | OpChange), c.Before, c.After
+}
+```
+
+## Deferred (later slices of #306)
+
+- `Capture` from a declarative construction spec and its pure inverse `Project`.
+- `Express` (reconstruct an agent) and `Rollback`, which need host registries and
+  an agreed auto-tool reproduction mechanism.
+- A dedicated append-only `ProvenanceStore` (capture/derive/express/rollback/diff
+  events, lineage walk, blame).
+- The information-flow type system (item 2), sealed arena + `ProofOfImprovement`
+  (item 3), safe-point `Reconfigure` + `PromotionGate` (item 4), and memory
+  evolution (item 5).
+
+See the [RFC](https://github.com/agentscope-ai/agentscope-go/issues/306) and the
+slice-1 design contract posted there for the full contract and open questions.

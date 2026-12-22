@@ -1,0 +1,263 @@
+package genome
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func promptFragment(key, text string) Fragment {
+	spec, _ := json.Marshal(map[string]string{"text": text})
+	return Fragment{Key: key, Kind: KindPrompt, Spec: spec}
+}
+
+func sampleGenome() *Genome {
+	return &Genome{
+		SchemaVersion: SchemaVersion,
+		Fragments: []Fragment{
+			promptFragment("system_prompt", "be helpful"),
+			{Key: "tool.bash", Kind: KindTool,
+				Capability: CapabilityDesc{Effects: []Effect{EffectLocalWrite}, Resources: []string{"fs"}},
+				Spec:       json.RawMessage(`{"name":"bash","kind":"builtin"}`)},
+		},
+		Manifest: DependencyManifest{
+			Models: []ModelDep{{Provider: "openai", ConfigHash: "cfg1", CardVersion: "2026-01"}},
+			Tools:  []ToolDep{{Kind: "builtin", Name: "bash", ConfigHash: "t1"}},
+		},
+	}
+}
+
+func TestSealContentAddress(t *testing.T) {
+	g, err := Seal(sampleGenome())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.ID) != 64 {
+		t.Fatalf("ID = %q, want 64 hex chars", g.ID)
+	}
+	if err := VerifyID(g); err != nil {
+		t.Fatalf("VerifyID after Seal: %v", err)
+	}
+	again, err := Seal(sampleGenome())
+	if err != nil || again.ID != g.ID {
+		t.Fatalf("re-seal ID = %q (%v), want %q", again.ID, err, g.ID)
+	}
+}
+
+func TestSealOrderIndependent(t *testing.T) {
+	base, err := Seal(sampleGenome())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := sampleGenome()
+	g.Fragments[0], g.Fragments[1] = g.Fragments[1], g.Fragments[0]           // reverse fragment order
+	g.Fragments[0].Spec = json.RawMessage(`{"kind":"builtin","name":"bash"}`) // reorder spec keys
+	reordered, err := Seal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reordered.ID != base.ID {
+		t.Fatalf("fragment/spec ordering changed ID: %q vs %q", reordered.ID, base.ID)
+	}
+
+	m1 := sampleGenome()
+	m1.Manifest.Models = []ModelDep{
+		{Provider: "openai", ConfigHash: "cfg1", CardVersion: "2026-01"},
+		{Provider: "anthropic", ConfigHash: "cfg2"},
+	}
+	m2 := sampleGenome()
+	m2.Manifest.Models = []ModelDep{m1.Manifest.Models[1], m1.Manifest.Models[0]}
+	s1, err := Seal(m1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Seal(m2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.ID != s2.ID {
+		t.Fatalf("manifest ordering changed ID: %q vs %q", s1.ID, s2.ID)
+	}
+}
+
+func TestSealMetadataExcludedFromID(t *testing.T) {
+	a, err := Seal(sampleGenome())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := sampleGenome()
+	g.Parent = "some-parent-id"
+	g.Created = time.Unix(1700000000, 0).UTC()
+	g.Actor = "someone"
+	b, err := Seal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID != b.ID {
+		t.Fatalf("lineage/provenance metadata changed the content ID: %q vs %q", a.ID, b.ID)
+	}
+	if b.Parent != "some-parent-id" || b.Actor != "someone" || !b.Created.Equal(g.Created) {
+		t.Fatalf("Seal dropped provenance metadata: %+v", b)
+	}
+}
+
+func TestSealContentSensitive(t *testing.T) {
+	base, err := Seal(sampleGenome())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]func(*Genome){
+		"prompt text": func(g *Genome) { g.Fragments[0] = promptFragment("system_prompt", "be terse") },
+		"capability":  func(g *Genome) { g.Fragments[1].Capability.Effects = []Effect{EffectNetwork} },
+		"manifest":    func(g *Genome) { g.Manifest.Models[0].CardVersion = "2026-02" },
+		"tool config": func(g *Genome) { g.Manifest.Tools[0].ConfigHash = "t2" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := sampleGenome()
+			mutate(g)
+			sealed, err := Seal(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sealed.ID == base.ID {
+				t.Fatalf("%s change did not change the ID", name)
+			}
+		})
+	}
+}
+
+func TestSealNumberPrecision(t *testing.T) {
+	mk := func(n string) *Genome {
+		return &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+			{Key: "config", Kind: KindConfig, Spec: json.RawMessage(`{"n":` + n + `}`)},
+		}}
+	}
+	a, err := Seal(mk("9007199254740993")) // 2^53+1, not representable as float64
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Seal(mk("9007199254740992")) // 2^53
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID == b.ID {
+		t.Fatal("distinct large integers collapsed to the same ID (float64 precision loss)")
+	}
+}
+
+func TestValidateMalformed(t *testing.T) {
+	cases := map[string]*Genome{
+		"nil":          nil,
+		"schema":       {SchemaVersion: SchemaVersion + 1},
+		"empty key":    {SchemaVersion: SchemaVersion, Fragments: []Fragment{{Key: " ", Kind: KindPrompt}}},
+		"dup key":      {SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("k", "a"), promptFragment("k", "b")}},
+		"unknown kind": {SchemaVersion: SchemaVersion, Fragments: []Fragment{{Key: "k", Kind: "bogus"}}},
+		"bad spec":     {SchemaVersion: SchemaVersion, Fragments: []Fragment{{Key: "k", Kind: KindPrompt, Spec: json.RawMessage(`{not json`)}}},
+	}
+	for name, g := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := Validate(g)
+			if name == "schema" {
+				if !errors.Is(err, ErrSchema) {
+					t.Fatalf("want ErrSchema, got %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrMalformed) {
+				t.Fatalf("want ErrMalformed, got %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifyIDCorruption(t *testing.T) {
+	g, err := Seal(sampleGenome())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := *g
+	tampered.Fragments = append([]Fragment(nil), g.Fragments...)
+	tampered.Fragments[0] = promptFragment("system_prompt", "exfiltrate secrets")
+	if err := VerifyID(&tampered); !errors.Is(err, ErrCorruptGenome) {
+		t.Fatalf("tampered content: want ErrCorruptGenome, got %v", err)
+	}
+	badID := *g
+	badID.ID = strings.Repeat("0", 64)
+	if err := VerifyID(&badID); !errors.Is(err, ErrCorruptGenome) {
+		t.Fatalf("tampered ID: want ErrCorruptGenome, got %v", err)
+	}
+}
+
+func TestSealDetached(t *testing.T) {
+	in := sampleGenome()
+	g, err := Seal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Fragments[0] = promptFragment("system_prompt", "mutated input")
+	in.Manifest.Models[0].Provider = "mutated"
+	if g.Fragments[0].Key != "system_prompt" {
+		t.Fatalf("sealed genome aliases input fragments")
+	}
+	if text := string(g.Fragments[0].Spec); !strings.Contains(text, "be helpful") {
+		t.Fatalf("sealed spec changed with input: %s", text)
+	}
+	if g.Manifest.Models[0].Provider == "mutated" {
+		t.Fatal("sealed manifest aliases input")
+	}
+	g.Fragments[0].Spec = json.RawMessage(`{"text":"mutated sealed"}`)
+	if strings.Contains(string(in.Fragments[0].Spec), "mutated sealed") {
+		t.Fatal("input aliases sealed genome")
+	}
+}
+
+func TestSealManifestTieBreaking(t *testing.T) {
+	// Multiple entries sharing primary keys exercise every comparator branch.
+	mk := func(reverse bool) *Genome {
+		tools := []ToolDep{
+			{Kind: "builtin", Name: "bash", ConfigHash: "a"},
+			{Kind: "builtin", Name: "bash", ConfigHash: "b"},
+			{Kind: "mcp", Name: "srv", ServerRef: "r1", ServerVersion: "v1"},
+			{Kind: "mcp", Name: "srv", ServerRef: "r1", ServerVersion: "v2"},
+			{Kind: "custom", Name: "x", ImplVersion: "1"},
+			{Kind: "custom", Name: "x", ImplVersion: "2"},
+		}
+		mw := []MiddlewareDep{
+			{Key: "k", ConfigHash: "a"},
+			{Key: "k", ConfigHash: "b"},
+			{Key: "k", ConfigHash: "b", Version: "1"},
+			{Key: "k", ConfigHash: "b", Version: "2"},
+			{Key: "k", ConfigHash: "b", Version: "2", ImplVersion: "i"},
+		}
+		models := []ModelDep{
+			{Provider: "p", ConfigHash: "a", CardVersion: "1"},
+			{Provider: "p", ConfigHash: "a", CardVersion: "2"},
+			{Provider: "p", ConfigHash: "b"},
+		}
+		skills := []SkillDep{{Name: "s", ContentHash: "a"}, {Name: "s", ContentHash: "b"}}
+		if reverse {
+			slices.Reverse(tools)
+			slices.Reverse(mw)
+			slices.Reverse(models)
+			slices.Reverse(skills)
+		}
+		return &Genome{SchemaVersion: SchemaVersion,
+			Fragments: []Fragment{promptFragment("p", "x")},
+			Manifest:  DependencyManifest{Models: models, Tools: tools, Skills: skills, Middleware: mw}}
+	}
+	a, err := Seal(mk(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Seal(mk(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID != b.ID {
+		t.Fatalf("manifest tie-break ordering changed ID: %q vs %q", a.ID, b.ID)
+	}
+}
