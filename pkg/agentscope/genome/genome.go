@@ -30,6 +30,11 @@ import (
 // whose schema they do not understand.
 const SchemaVersion = 1
 
+// ManifestKeyPrefix reserves the namespace for manifest pseudo-keys used by
+// ChangedKeys/Blame attribution. A fragment Key may not start with it, so a
+// fragment key and a manifest pseudo-key can never collide.
+const ManifestKeyPrefix = "manifest."
+
 var (
 	// ErrSchema indicates an unsupported genome schema version.
 	ErrSchema = errors.New("genome: unsupported schema version")
@@ -102,6 +107,7 @@ type ModelDep struct {
 	Provider    string `json:"provider"`
 	ConfigHash  string `json:"config_hash"`
 	CardVersion string `json:"card_version,omitempty"`
+	Fragment    string `json:"fragment,omitempty"`
 }
 
 // ToolDep names a tool dependency. Kind is "builtin", "mcp", or "custom".
@@ -113,12 +119,14 @@ type ToolDep struct {
 	ServerRef     string `json:"server_ref,omitempty"`
 	ServerVersion string `json:"server_version,omitempty"`
 	ImplVersion   string `json:"impl_version,omitempty"`
+	Fragment      string `json:"fragment,omitempty"`
 }
 
 // SkillDep names a skill by the content hash of its frontmatter and markdown.
 type SkillDep struct {
 	Name        string `json:"name"`
 	ContentHash string `json:"content_hash"`
+	Fragment    string `json:"fragment,omitempty"`
 }
 
 // MiddlewareDep names a middleware by key, a configuration hash, and optional
@@ -128,6 +136,7 @@ type MiddlewareDep struct {
 	ConfigHash  string `json:"config_hash,omitempty"`
 	Version     string `json:"version,omitempty"`
 	ImplVersion string `json:"impl_version,omitempty"`
+	Fragment    string `json:"fragment,omitempty"`
 }
 
 // DependencyManifest records the external identities a genome depends on. It
@@ -178,6 +187,9 @@ func Seal(g *Genome) (*Genome, error) {
 	if err := validateFragments(g.Fragments); err != nil {
 		return nil, err
 	}
+	if err := validateManifest(&g.Manifest); err != nil {
+		return nil, err
+	}
 	out := *g
 	out.Fragments = normalizedFragments(g.Fragments)
 	out.Manifest = normalizedManifest(&g.Manifest)
@@ -224,6 +236,9 @@ func validateFragments(frags []Fragment) error {
 		if strings.TrimSpace(f.Key) == "" {
 			return fmt.Errorf("%w: fragment %d has an empty key", ErrMalformed, i)
 		}
+		if strings.HasPrefix(f.Key, ManifestKeyPrefix) {
+			return fmt.Errorf("%w: fragment key %q uses the reserved %q prefix", ErrMalformed, f.Key, ManifestKeyPrefix)
+		}
 		if _, dup := seen[f.Key]; dup {
 			return fmt.Errorf("%w: duplicate fragment key %q", ErrMalformed, f.Key)
 		}
@@ -238,6 +253,47 @@ func validateFragments(frags []Fragment) error {
 			if err := rejectDuplicateKeys(f.Spec); err != nil {
 				return fmt.Errorf("%w: fragment %q spec: %w", ErrMalformed, f.Key, err)
 			}
+		}
+	}
+	return nil
+}
+
+// validateManifest rejects two dependencies of one type that name the same
+// fragment, so a manifest pseudo-key uniquely identifies a dependency change.
+// An empty Fragment is allowed (the dependency is then keyed by its natural
+// identity); naming the fragment is recommended for unique attribution.
+func validateManifest(m *DependencyManifest) error {
+	check := func(depType string, fragments []string) error {
+		seen := make(map[string]struct{}, len(fragments))
+		for _, frag := range fragments {
+			if frag == "" {
+				continue
+			}
+			if _, dup := seen[frag]; dup {
+				return fmt.Errorf("%w: two %s dependencies name fragment %q", ErrMalformed, depType, frag)
+			}
+			seen[frag] = struct{}{}
+		}
+		return nil
+	}
+	frags := func(n int, get func(int) string) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = get(i)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name  string
+		frags []string
+	}{
+		{"model", frags(len(m.Models), func(i int) string { return m.Models[i].Fragment })},
+		{"tool", frags(len(m.Tools), func(i int) string { return m.Tools[i].Fragment })},
+		{"skill", frags(len(m.Skills), func(i int) string { return m.Skills[i].Fragment })},
+		{"middleware", frags(len(m.Middleware), func(i int) string { return m.Middleware[i].Fragment })},
+	} {
+		if err := check(c.name, c.frags); err != nil {
+			return err
 		}
 	}
 	return nil

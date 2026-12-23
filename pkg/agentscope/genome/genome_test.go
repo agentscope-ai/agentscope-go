@@ -324,3 +324,30 @@ func TestSealNilEmptySameID(t *testing.T) {
 		t.Fatalf("nil vs empty manifest differ: %s vs %s", nilManifest.ID, emptyManifest.ID)
 	}
 }
+
+func TestSealReservedManifestPrefix(t *testing.T) {
+	g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+		{Key: "manifest.models/openai", Kind: KindModel, Spec: json.RawMessage(`{}`)},
+	}}
+	if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("reserved manifest prefix accepted: %v", err)
+	}
+}
+
+func TestSealDuplicateDepFragment(t *testing.T) {
+	g := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{
+		{Provider: "openai", Fragment: "model.primary"},
+		{Provider: "openai", Fragment: "model.primary"},
+	}}}
+	if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("two models naming one fragment accepted: %v", err)
+	}
+	// Distinct fragment names are fine.
+	ok := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{
+		{Provider: "openai", Fragment: "model.primary"},
+		{Provider: "openai", Fragment: "model.fallback"},
+	}}}
+	if _, err := Seal(ok); err != nil {
+		t.Fatalf("distinct fragment names rejected: %v", err)
+	}
+}

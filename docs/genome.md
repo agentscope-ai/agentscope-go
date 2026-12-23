@@ -46,8 +46,15 @@ they are recorded on the genome but excluded from the address, so identical
 effective behavior with identical dependency versions yields an identical ID
 regardless of who captured it or when. This resolves the
 [RFC](https://github.com/agentscope-ai/agentscope-go/issues/306) wording
-"identical effective behavior ⇒ identical ID"; a rollback to an ancestor genome
-therefore reproduces the ancestor's ID.
+"identical effective behavior ⇒ identical ID". Re-expressing an ancestor genome
+(a rollback) keeps its ID; a derive that produces earlier content likewise
+reproduces that content's existing ID rather than minting a new one.
+
+`Parent`, `Created`, and `Actor` are **advisory** metadata on the genome object:
+a derive that reverts to earlier content yields the ancestor's existing ID with
+a different `Parent`, so one content ID can name several history points and a
+store keyed by ID keeps only one copy. The content address names behavior, not a
+unique history point.
 
 Canonicalization uses sorted object keys, no insignificant whitespace, fragments
 ordered by `Key`, and manifest entries sorted by their identity fields. Numbers
@@ -69,17 +76,30 @@ JSON), and `ErrCorruptGenome`.
 
 ## Diff
 
-`Diff(a, b)` compares fragments by `Key` and returns add/remove/change operations
-ordered by `Key`. Fragment content is compared canonically, so spec key order and
-whitespace do not create spurious changes. `GenomeDiff.Hash` gives a stable digest
-of the change set for provenance. Manifest and lineage differences are reflected
-in the content ID rather than the fragment diff.
+`Diff(a, b)` compares fragments by `Key` and dependencies by the fragment they
+back, returning add/remove/change operations ordered by `Key`. Fragment content
+is compared canonically, so spec key order and whitespace do not create spurious
+changes. `GenomeDiff.Changes` holds fragment changes; `GenomeDiff.Manifest` holds
+dependency changes, so a manifest-only derive is no longer an empty diff.
+`GenomeDiff.Hash` covers both, so two different manifest-only changes get
+different hashes. `GenomeDiff.ChangedKeys()` returns every changed key — fragment
+keys plus manifest pseudo-keys (`manifest.<fragment>`) — ready to pass to a
+provenance entry. Lineage differences are reflected in the content ID, not the
+diff.
+
+Each dependency (`ModelDep`, `ToolDep`, `SkillDep`, `MiddlewareDep`) carries a
+`Fragment` field naming the fragment it backs, so a manifest change is attributed
+to that fragment (a primary and a fallback model from one provider stay
+distinct). `Seal` rejects two dependencies of one type naming the same fragment,
+and reserves the `manifest.` prefix so a fragment key can never collide with a
+manifest pseudo-key.
 
 ```go
 d := genome.Diff(oldGenome, newGenome)
 for _, c := range d.Changes {
     // c.Key, c.Op (genome.OpAdd | OpRemove | OpChange), c.Before, c.After
 }
+keys := d.ChangedKeys() // fragment keys + manifest.<fragment> pseudo-keys
 ```
 
 ## Deferred (later slices of #306)

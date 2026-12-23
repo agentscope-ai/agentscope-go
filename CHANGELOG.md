@@ -14,10 +14,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
-  content-addressed `Genome` with fragment-level `Diff` and a `Parent` lineage
-  link (`Seal`, `Validate`, `VerifyID`). This is the substrate for the self-evolving
-  agent RFC (#306, item 1): reification and diff only — no evolution, flow-type
-  checking, promotion gate, or memory evolution yet.
+  content-addressed `Genome` with fragment and manifest `Diff` and a `Parent`
+  lineage link (`Seal`, `Validate`, `VerifyID`). `GenomeDiff` carries a manifest
+  section (included in `Hash`) and a `ChangedKeys` helper; dependencies name the
+  fragment they back, and the `manifest.` key prefix is reserved. This is the
+  substrate for the self-evolving agent RFC (#306, item 1): reification and diff
+  only — no evolution, flow-type checking, promotion gate, or memory evolution yet.
 
 ### Added — Completed-reply checkpoint history
 

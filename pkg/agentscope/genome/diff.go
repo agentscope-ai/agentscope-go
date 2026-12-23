@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // FragmentOp is the kind of change Diff reports for a fragment key.
@@ -33,11 +34,23 @@ type FragmentChange struct {
 // and lineage differences are not part of a fragment diff; they are reflected
 // in the content ID.
 type GenomeDiff struct {
-	Changes []FragmentChange `json:"changes"`
+	Changes  []FragmentChange `json:"changes"`
+	Manifest []ManifestChange `json:"manifest,omitempty"`
 }
 
-// Empty reports whether the diff carries no fragment change.
-func (d GenomeDiff) Empty() bool { return len(d.Changes) == 0 }
+// ManifestChange is one dependency change, identified by the fragment it backs
+// (or its natural identity when unnamed). Before is nil for an add, After nil
+// for a remove. The dependency is serialized as JSON.
+type ManifestChange struct {
+	Type   string          `json:"type"`
+	Key    string          `json:"key"`
+	Op     FragmentOp      `json:"op"`
+	Before json.RawMessage `json:"before,omitempty"`
+	After  json.RawMessage `json:"after,omitempty"`
+}
+
+// Empty reports whether the diff carries no fragment or manifest change.
+func (d GenomeDiff) Empty() bool { return len(d.Changes) == 0 && len(d.Manifest) == 0 }
 
 // Diff compares two genomes fragment by fragment, matching on Key. It is pure
 // and does not require the genomes to be sealed; fragment content is compared
@@ -77,7 +90,7 @@ func Diff(a, b *Genome) GenomeDiff {
 			changes = append(changes, FragmentChange{Key: k, Op: OpChange, Before: cloneFragment(&before), After: cloneFragment(&after)})
 		}
 	}
-	return GenomeDiff{Changes: changes}
+	return GenomeDiff{Changes: changes, Manifest: manifestDiff(a, b)}
 }
 
 // Hash returns a stable hex digest of the change set, for provenance entries
@@ -133,4 +146,116 @@ func cloneFragment(f *Fragment) *Fragment {
 	c.Capability.Effects = slices.Clone(f.Capability.Effects)
 	c.Capability.Resources = slices.Clone(f.Capability.Resources)
 	return &c
+}
+
+// ChangedKeys returns every key a derive/rollback changed: fragment keys plus
+// manifest pseudo-keys (ManifestKeyPrefix + the fragment a dependency backs),
+// sorted and deduplicated. Callers can pass it straight to ProvenanceEntry.
+// ChangedKeys instead of writing keys by hand.
+func (d GenomeDiff) ChangedKeys() []string {
+	var keys []string
+	for _, c := range d.Changes {
+		keys = append(keys, c.Key)
+	}
+	for _, m := range d.Manifest {
+		keys = append(keys, ManifestKeyPrefix+m.Key)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+func modelKey(d *ModelDep) string {
+	if d.Fragment != "" {
+		return d.Fragment
+	}
+	return d.Provider
+}
+
+func toolKey(d *ToolDep) string {
+	if d.Fragment != "" {
+		return d.Fragment
+	}
+	return d.Kind + "/" + d.Name
+}
+
+func skillKey(d *SkillDep) string {
+	if d.Fragment != "" {
+		return d.Fragment
+	}
+	return d.Name
+}
+
+func middlewareKey(d *MiddlewareDep) string {
+	if d.Fragment != "" {
+		return d.Fragment
+	}
+	return d.Key
+}
+
+// manifestDiff compares the dependency manifests of two genomes, matching each
+// dependency by the fragment it backs (or its natural identity when unnamed).
+func manifestDiff(a, b *Genome) []ManifestChange {
+	var am, bm DependencyManifest
+	if a != nil {
+		am = a.Manifest
+	}
+	if b != nil {
+		bm = b.Manifest
+	}
+	var out []ManifestChange
+	diffDeps("model", am.Models, bm.Models, modelKey, &out)
+	diffDeps("tool", am.Tools, bm.Tools, toolKey, &out)
+	diffDeps("skill", am.Skills, bm.Skills, skillKey, &out)
+	diffDeps("middleware", am.Middleware, bm.Middleware, middlewareKey, &out)
+	slices.SortFunc(out, func(x, y ManifestChange) int {
+		if c := strings.Compare(x.Type, y.Type); c != 0 {
+			return c
+		}
+		return strings.Compare(x.Key, y.Key)
+	})
+	return out
+}
+
+func diffDeps[T any](depType string, a, b []T, key func(*T) string, out *[]ManifestChange) {
+	am := make(map[string]T, len(a))
+	for i := range a {
+		am[key(&a[i])] = a[i]
+	}
+	bm := make(map[string]T, len(b))
+	for i := range b {
+		bm[key(&b[i])] = b[i]
+	}
+	keys := make([]string, 0, len(am)+len(bm))
+	seen := make(map[string]struct{}, len(am)+len(bm))
+	for k := range am {
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	for k := range bm {
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		before, inA := am[k]
+		after, inB := bm[k]
+		switch {
+		case inA && !inB:
+			bj, _ := json.Marshal(before)
+			*out = append(*out, ManifestChange{Type: depType, Key: k, Op: OpRemove, Before: bj})
+		case !inA && inB:
+			aj, _ := json.Marshal(after)
+			*out = append(*out, ManifestChange{Type: depType, Key: k, Op: OpAdd, After: aj})
+		case inA && inB:
+			bj, _ := json.Marshal(before)
+			aj, _ := json.Marshal(after)
+			if !bytes.Equal(bj, aj) {
+				*out = append(*out, ManifestChange{Type: depType, Key: k, Op: OpChange, Before: bj, After: aj})
+			}
+		}
+	}
 }

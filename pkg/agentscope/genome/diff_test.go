@@ -98,3 +98,64 @@ func TestDiffDetached(t *testing.T) {
 		t.Fatal("Diff result aliases source genome")
 	}
 }
+
+func TestDiffManifestSection(t *testing.T) {
+	a := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("p", "same")},
+		Manifest: DependencyManifest{Models: []ModelDep{{Provider: "openai", ConfigHash: "c", CardVersion: "v1", Fragment: "model.primary"}}}}
+	b := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("p", "same")},
+		Manifest: DependencyManifest{Models: []ModelDep{{Provider: "openai", ConfigHash: "c", CardVersion: "v2", Fragment: "model.primary"}}}}
+	d := Diff(a, b)
+	if len(d.Changes) != 0 {
+		t.Fatalf("fragment diff should be empty for a manifest-only change: %+v", d.Changes)
+	}
+	if d.Empty() {
+		t.Fatal("manifest-only change reported as empty diff")
+	}
+	if len(d.Manifest) != 1 || d.Manifest[0].Type != "model" || d.Manifest[0].Key != "model.primary" || d.Manifest[0].Op != OpChange {
+		t.Fatalf("manifest change = %+v", d.Manifest)
+	}
+	keys := d.ChangedKeys()
+	if len(keys) != 1 || keys[0] != "manifest.model.primary" {
+		t.Fatalf("ChangedKeys = %v, want [manifest.model.primary]", keys)
+	}
+}
+
+func TestDiffHashIncludesManifest(t *testing.T) {
+	base := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{{Provider: "openai", CardVersion: "v1", Fragment: "model.primary"}}}}
+	b1 := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{{Provider: "openai", CardVersion: "v2", Fragment: "model.primary"}}}}
+	b2 := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{{Provider: "openai", CardVersion: "v3", Fragment: "model.primary"}}}}
+	h1, _ := Diff(base, b1).Hash()
+	h2, _ := Diff(base, b2).Hash()
+	empty, _ := Diff(base, base).Hash()
+	if h1 == h2 || h1 == empty {
+		t.Fatalf("manifest-only diffs must have distinct, non-empty hashes: %s %s %s", h1, h2, empty)
+	}
+}
+
+func TestDiffChangedKeysMixed(t *testing.T) {
+	a := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("system_prompt", "old")},
+		Manifest: DependencyManifest{Tools: []ToolDep{{Kind: "builtin", Name: "bash", ConfigHash: "t1", Fragment: "tool.bash"}}}}
+	b := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("system_prompt", "new")},
+		Manifest: DependencyManifest{Tools: []ToolDep{{Kind: "builtin", Name: "bash", ConfigHash: "t2", Fragment: "tool.bash"}}}}
+	keys := Diff(a, b).ChangedKeys()
+	want := []string{"manifest.tool.bash", "system_prompt"}
+	if len(keys) != 2 || keys[0] != want[0] || keys[1] != want[1] {
+		t.Fatalf("ChangedKeys = %v, want %v", keys, want)
+	}
+}
+
+func TestDiffManifestNamedPrimaryFallback(t *testing.T) {
+	// Two models from one provider, distinguished by the fragment they back.
+	a := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{
+		{Provider: "openai", ConfigHash: "c", Fragment: "model.primary"},
+		{Provider: "openai", ConfigHash: "c", Fragment: "model.fallback"},
+	}}}
+	b := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{
+		{Provider: "openai", ConfigHash: "c", Fragment: "model.primary"},
+		{Provider: "openai", ConfigHash: "c2", Fragment: "model.fallback"},
+	}}}
+	d := Diff(a, b)
+	if len(d.Manifest) != 1 || d.Manifest[0].Key != "model.fallback" {
+		t.Fatalf("named primary/fallback diff = %+v, want only model.fallback changed", d.Manifest)
+	}
+}
