@@ -6,8 +6,9 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 )
 
-// WithoutTools returns a copy with the entire tool batch removed when the
-// provider reports a length stop. The original response is not modified.
+// WithoutTools returns a copy with all tool-call and tool-result blocks removed
+// when the provider reports a length stop and the response contains a tool call.
+// The original response is not modified.
 func WithoutTools(resp *model.ChatResponse) (*model.ChatResponse, bool) {
 	if resp == nil || resp.StopReason != model.StopReasonLength {
 		return resp, false
@@ -30,4 +31,25 @@ func WithoutTools(resp *model.ChatResponse) (*model.ChatResponse, bool) {
 		}
 	}
 	return &copyResp, true
+}
+
+// RejectedCallsPayload describes the calls removed by WithoutTools. Pass the
+// original content only after rejection. Copy identifiers and names, not tool
+// arguments or results, because hosts may record this event.
+func RejectedCallsPayload(content []message.ContentBlock) map[string]any {
+	calls := make([]map[string]string, 0)
+	for _, block := range content {
+		if block == nil || block.GetType() != message.ContentBlockToolCall {
+			continue
+		}
+		var name string
+		switch call := block.(type) {
+		case message.ToolCallBlock:
+			name = call.Name
+		case *message.ToolCallBlock:
+			name = call.Name
+		}
+		calls = append(calls, map[string]string{"id": block.GetID(), "name": name})
+	}
+	return map[string]any{"calls": calls, "count": len(calls)}
 }

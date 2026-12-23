@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Changed
+
+- The `truncated_tool_batch_rejected` event now reports `value.calls` (discarded
+  call IDs and names in response order) and `value.count` instead of a null
+  value. The event excludes tool arguments and results (#304).
+
 ## [v2.0.13] - 2026-12-21
 
 ### Added — Pipeline barrier
