@@ -71,6 +71,20 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   routes for command execution and file operations. Command output is read from
   the toolbox `result` field; `CommandTimeout` is also sent as the process
   timeout. See [Daytona](docs/daytona.md).
+### Added — Genome provenance store
+
+- Experimental `genome.ProvenanceStore` (memory + JSON Lines file) records
+  append-only lifecycle events (capture/derive/express/rollback/diff) with
+  idempotent dedup (a reused key for a different event conflicts), a genome-owned
+  environment epoch, a log schema version, and optional signatures. Entries carry
+  `ParentSeq`, an entry-level parent link required on derive/rollback, so
+  `Lineage(ctx, store, seq)` walks the exact history (a revert keeps its full
+  chain) and `Blame(ctx, store, seq, key)` attributes a fragment within one
+  revision's chain; an unknown start seq is an error. The file store is
+  single-writer: Open holds an exclusive lock on a separate <log>.lock file
+  (ErrProvenanceLocked), a read-only open skips truncation for concurrent
+  Lineage/Blame, and a stale-write guard (size + os.SameFile) backs it up. Replay
+  validates the schema version and parent ordering (#306, item 1).
 
 ## [v2.0.13] - 2026-12-21
 
