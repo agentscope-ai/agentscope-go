@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // SchemaVersion is the genome wire schema. It is independent of the
@@ -253,6 +254,9 @@ func validateFragments(frags []Fragment) error {
 			if err := rejectDuplicateKeys(f.Spec); err != nil {
 				return fmt.Errorf("%w: fragment %q spec: %w", ErrMalformed, f.Key, err)
 			}
+			if err := rejectInvalidUnicode(f.Spec); err != nil {
+				return fmt.Errorf("%w: fragment %q spec: %w", ErrMalformed, f.Key, err)
+			}
 		}
 	}
 	return nil
@@ -297,6 +301,78 @@ func validateManifest(m *DependencyManifest) error {
 		}
 	}
 	return nil
+}
+
+// rejectInvalidUnicode rejects raw bytes that are not valid UTF-8 and JSON
+// strings carrying an unpaired \u surrogate. encoding/json accepts an unpaired
+// surrogate and replaces it with U+FFFD on decode, so two distinct specs would
+// otherwise canonicalize to the same content address.
+func rejectInvalidUnicode(raw []byte) error {
+	if !utf8.Valid(raw) {
+		return errors.New("invalid UTF-8")
+	}
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if !inString {
+			if c == '"' {
+				inString = true
+			}
+			continue
+		}
+		if c == '"' {
+			inString = false
+			continue
+		}
+		if c != '\\' || i+1 >= len(raw) {
+			continue
+		}
+		if raw[i+1] != 'u' {
+			i++ // escaped character (e.g. \\ or \"); not a unicode escape
+			continue
+		}
+		if i+6 > len(raw) {
+			return errors.New("truncated \\u escape")
+		}
+		cu, ok := parseHex4(raw[i+2 : i+6])
+		if !ok {
+			return errors.New("invalid \\u escape")
+		}
+		switch {
+		case cu >= 0xD800 && cu <= 0xDBFF:
+			if i+12 > len(raw) || raw[i+6] != '\\' || raw[i+7] != 'u' {
+				return errors.New("unpaired high surrogate")
+			}
+			lo, ok := parseHex4(raw[i+8 : i+12])
+			if !ok || lo < 0xDC00 || lo > 0xDFFF {
+				return errors.New("unpaired high surrogate")
+			}
+			i += 11
+		case cu >= 0xDC00 && cu <= 0xDFFF:
+			return errors.New("unpaired low surrogate")
+		default:
+			i += 5
+		}
+	}
+	return nil
+}
+
+func parseHex4(b []byte) (rune, bool) {
+	var v rune
+	for _, c := range b {
+		v <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			v |= rune(c - '0')
+		case c >= 'a' && c <= 'f':
+			v |= rune(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			v |= rune(c-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return v, true
 }
 
 // computeID hashes the canonical content projection. Fragment and manifest

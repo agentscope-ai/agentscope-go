@@ -351,3 +351,34 @@ func TestSealDuplicateDepFragment(t *testing.T) {
 		t.Fatalf("distinct fragment names rejected: %v", err)
 	}
 }
+
+func TestSealRejectsInvalidUnicode(t *testing.T) {
+	bad := []string{
+		`{"t":"\ud800"}`,        // unpaired high surrogate
+		`{"t":"\udfff"}`,        // unpaired low surrogate
+		`{"t":"\ud800x\udc00"}`, // high not immediately followed by low
+		"{\"t\":\"\xff\xfe\"}",  // invalid UTF-8 raw bytes
+	}
+	for _, spec := range bad {
+		g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+			{Key: "p", Kind: KindPrompt, Spec: json.RawMessage(spec)},
+		}}
+		if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("Seal(%q) = %v, want ErrMalformed", spec, err)
+		}
+	}
+	good := []string{
+		`{"t":"\ud83d\ude00"}`, // valid surrogate pair (emoji)
+		`{"t":"\ufffd"}`,       // U+FFFD itself is valid
+		`{"t":"\\ud800"}`,      // escaped backslash + literal ud800, not a surrogate
+		`{"t":"hello"}`,
+	}
+	for _, spec := range good {
+		g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+			{Key: "p", Kind: KindPrompt, Spec: json.RawMessage(spec)},
+		}}
+		if _, err := Seal(g); err != nil {
+			t.Fatalf("Seal(%q) rejected: %v", spec, err)
+		}
+	}
+}
