@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -174,12 +175,12 @@ func Seal(g *Genome) (*Genome, error) {
 	if g.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("%w: %d", ErrSchema, g.SchemaVersion)
 	}
+	if err := validateFragments(g.Fragments); err != nil {
+		return nil, err
+	}
 	out := *g
 	out.Fragments = normalizedFragments(g.Fragments)
 	out.Manifest = normalizedManifest(&g.Manifest)
-	if err := validateFragments(out.Fragments); err != nil {
-		return nil, err
-	}
 	id, err := computeID(&out)
 	if err != nil {
 		return nil, err
@@ -233,6 +234,11 @@ func validateFragments(frags []Fragment) error {
 		if len(f.Spec) != 0 && !json.Valid(f.Spec) {
 			return fmt.Errorf("%w: fragment %q spec is not valid JSON", ErrMalformed, f.Key)
 		}
+		if len(f.Spec) != 0 {
+			if err := rejectDuplicateKeys(f.Spec); err != nil {
+				return fmt.Errorf("%w: fragment %q spec: %w", ErrMalformed, f.Key, err)
+			}
+		}
 	}
 	return nil
 }
@@ -267,11 +273,17 @@ func canonicalJSON(raw []byte) ([]byte, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("trailing data after JSON value")
+		}
+		return nil, err
+	}
 	return json.Marshal(v)
 }
 
 func normalizedFragments(frags []Fragment) []Fragment {
-	out := slices.Clone(frags)
+	out := cloneNonNil(frags)
 	slices.SortFunc(out, func(a, b Fragment) int { return strings.Compare(a.Key, b.Key) })
 	for i := range out {
 		out[i].Spec = canonicalSpec(out[i].Spec)
@@ -297,10 +309,10 @@ func canonicalSpec(spec json.RawMessage) json.RawMessage {
 
 func normalizedManifest(m *DependencyManifest) DependencyManifest {
 	out := DependencyManifest{
-		Models:     slices.Clone(m.Models),
-		Tools:      slices.Clone(m.Tools),
-		Skills:     slices.Clone(m.Skills),
-		Middleware: slices.Clone(m.Middleware),
+		Models:     cloneNonNil(m.Models),
+		Tools:      cloneNonNil(m.Tools),
+		Skills:     cloneNonNil(m.Skills),
+		Middleware: cloneNonNil(m.Middleware),
 	}
 	slices.SortFunc(out.Models, func(a, b ModelDep) int {
 		if c := strings.Compare(a.Provider, b.Provider); c != 0 {
@@ -348,4 +360,64 @@ func normalizedManifest(m *DependencyManifest) DependencyManifest {
 		return strings.Compare(a.ImplVersion, b.ImplVersion)
 	})
 	return out
+}
+
+// cloneNonNil clones a slice, mapping nil to an empty non-nil slice so a nil
+// and an empty list normalize to the same content address.
+func cloneNonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return slices.Clone(s)
+}
+
+// rejectDuplicateKeys reports an error when any object in raw repeats a key.
+// encoding/json keeps the last value for a repeated key, so two specs that
+// differ only in a shadowed key would otherwise share a content address.
+func rejectDuplicateKeys(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	type frame struct {
+		object    bool
+		keys      map[string]struct{}
+		expectKey bool
+	}
+	var stack []frame
+	markValue := func() {
+		if n := len(stack); n > 0 && stack[n-1].object {
+			stack[n-1].expectKey = true
+		}
+	}
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			switch t {
+			case '{':
+				stack = append(stack, frame{object: true, keys: make(map[string]struct{}), expectKey: true})
+			case '[':
+				stack = append(stack, frame{})
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+				markValue()
+			}
+		case string:
+			if n := len(stack); n > 0 && stack[n-1].object && stack[n-1].expectKey {
+				if _, dup := stack[n-1].keys[t]; dup {
+					return fmt.Errorf("duplicate object key %q", t)
+				}
+				stack[n-1].keys[t] = struct{}{}
+				stack[n-1].expectKey = false
+			} else {
+				markValue()
+			}
+		default:
+			markValue()
+		}
+	}
 }

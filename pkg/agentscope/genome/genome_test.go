@@ -261,3 +261,66 @@ func TestSealManifestTieBreaking(t *testing.T) {
 		t.Fatalf("manifest tie-break ordering changed ID: %q vs %q", a.ID, b.ID)
 	}
 }
+
+func TestSealRejectsTrailingData(t *testing.T) {
+	for _, spec := range []string{`{"a":1} trailing`, `{"a":1}{"b":2}`, `{"a":1} 0`} {
+		g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+			{Key: "p", Kind: KindPrompt, Spec: json.RawMessage(spec)},
+		}}
+		if err := Validate(g); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("Validate(%q) = %v, want ErrMalformed", spec, err)
+		}
+		if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("Seal(%q) = %v, want ErrMalformed (must agree with Validate)", spec, err)
+		}
+	}
+}
+
+func TestSealRejectsDuplicateKeys(t *testing.T) {
+	for _, spec := range []string{
+		`{"allow":false,"allow":true}`,
+		`{"a":{"x":1,"x":2}}`,
+		`{"a":[{"x":1,"x":2}]}`,
+	} {
+		g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+			{Key: "p", Kind: KindPermission, Spec: json.RawMessage(spec)},
+		}}
+		if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("Seal duplicate-key spec %q = %v, want ErrMalformed", spec, err)
+		}
+	}
+	// A nested object whose keys repeat only across different objects is fine.
+	ok := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+		{Key: "p", Kind: KindConfig, Spec: json.RawMessage(`{"a":{"x":1},"b":{"x":2}}`)},
+	}}
+	if _, err := Seal(ok); err != nil {
+		t.Fatalf("distinct nested objects rejected: %v", err)
+	}
+}
+
+func TestSealNilEmptySameID(t *testing.T) {
+	nilGenome, err := Seal(&Genome{SchemaVersion: SchemaVersion, Fragments: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyGenome, err := Seal(&Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nilGenome.ID != emptyGenome.ID {
+		t.Fatalf("nil vs empty fragments differ: %s vs %s", nilGenome.ID, emptyGenome.ID)
+	}
+	nilManifest, err := Seal(&Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyManifest, err := Seal(&Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{
+		Models: []ModelDep{}, Tools: []ToolDep{}, Skills: []SkillDep{}, Middleware: []MiddlewareDep{},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nilManifest.ID != emptyManifest.ID {
+		t.Fatalf("nil vs empty manifest differ: %s vs %s", nilManifest.ID, emptyManifest.ID)
+	}
+}

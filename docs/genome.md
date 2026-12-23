@@ -57,6 +57,11 @@ version changes the ID. Number *representation* is significant (`1` and `1.0`
 hash differently), and capability `Effects`/`Resources` are hashed as ordered
 slices in this slice; both are deliberate, documented tradeoffs.
 
+`Seal` and `Validate` agree on input validity: a spec must be a single complete
+JSON value (trailing data is rejected), and repeated object keys are rejected as
+malformed so a shadowed key cannot silently change meaning. A nil and an empty
+fragment list (or manifest list) normalize to the same address.
+
 `Validate` checks schema and structure; `VerifyID` additionally recomputes the
 address and returns `ErrCorruptGenome` on tampering. Errors are `ErrSchema`
 (unknown schema), `ErrMalformed` (empty/duplicate key, unknown kind, invalid spec
