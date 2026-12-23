@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
@@ -10,22 +11,43 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 )
 
+// checkpointHistoryStateSchema is the opt-in fork wire format, not an
+// ordinary LoadCheckpoint version.
+const checkpointHistoryStateSchema = 4
+
+// ErrCheckpointSchema indicates an unsupported or malformed checkpoint schema.
+var ErrCheckpointSchema = errors.New("agent: invalid checkpoint schema")
+
+func validateCheckpointSchema(version int, fork *CheckpointForkHistory) error {
+	if version < 0 || version > checkpointHistoryStateSchema {
+		return fmt.Errorf("%w: checkpoint schema version %d is outside supported 0-%d", ErrCheckpointSchema, version, checkpointHistoryStateSchema)
+	}
+	if (version == checkpointHistoryStateSchema) != (fork != nil) {
+		return fmt.Errorf("%w: checkpoint schema version %d and history fork marker disagree", ErrCheckpointSchema, version)
+	}
+	if fork != nil && (fork.SourceSession == "" || fork.Revision.ID == 0) {
+		return fmt.Errorf("%w: incomplete history fork marker", ErrCheckpointSchema)
+	}
+	return nil
+}
+
 // agentStateJSON is the JSON-friendly representation of AgentState.
 type agentStateJSON struct {
-	ReplyRecovery   *ReplyRecoveryState `json:"reply_recovery,omitempty"`
-	SchemaVersion   int                 `json:"schema_version,omitempty"`
-	SessionID       string              `json:"session_id"`
-	Context         []*message.Msg      `json:"context"`
-	Summary         string              `json:"summary,omitempty"`
-	ReplyID         string              `json:"reply_id"`
-	CurIter         int                 `json:"cur_iter"`
-	PermissionCtx   *permission.Context `json:"permission_context,omitempty"`
-	ToolCtx         *ToolStateContext   `json:"tool_context,omitempty"`
-	TasksCtx        *TasksStateContext  `json:"tasks_context,omitempty"`
-	MiddlewareState map[string]any      `json:"middleware_context,omitempty"`
-	ReadCacheData   json.RawMessage     `json:"read_cache_data,omitempty"`
-	Plan            []tool.PlanItem     `json:"plan,omitempty"`
-	SummaryOffer    *SummaryOffer       `json:"summary_offer,omitempty"`
+	HistoryFork     *CheckpointForkHistory `json:"checkpoint_history_fork,omitempty"`
+	ReplyRecovery   *ReplyRecoveryState    `json:"reply_recovery,omitempty"`
+	SchemaVersion   int                    `json:"schema_version,omitempty"`
+	SessionID       string                 `json:"session_id"`
+	Context         []*message.Msg         `json:"context"`
+	Summary         string                 `json:"summary,omitempty"`
+	ReplyID         string                 `json:"reply_id"`
+	CurIter         int                    `json:"cur_iter"`
+	PermissionCtx   *permission.Context    `json:"permission_context,omitempty"`
+	ToolCtx         *ToolStateContext      `json:"tool_context,omitempty"`
+	TasksCtx        *TasksStateContext     `json:"tasks_context,omitempty"`
+	MiddlewareState map[string]any         `json:"middleware_context,omitempty"`
+	ReadCacheData   json.RawMessage        `json:"read_cache_data,omitempty"`
+	Plan            []tool.PlanItem        `json:"plan,omitempty"`
+	SummaryOffer    *SummaryOffer          `json:"summary_offer,omitempty"`
 	// Thread state (schema version 3).
 	PeerSummary  *PeerSummary `json:"peer_summary,omitempty"`
 	ThreadCursor uint64       `json:"thread_cursor,omitempty"`
@@ -34,6 +56,7 @@ type agentStateJSON struct {
 // MarshalJSON serializes AgentState to JSON.
 func (s *AgentState) MarshalJSON() ([]byte, error) {
 	return json.Marshal(agentStateJSON{
+		HistoryFork:     s.HistoryFork,
 		ReplyRecovery:   s.ReplyRecovery,
 		SchemaVersion:   s.SchemaVersion,
 		SessionID:       s.SessionID,
@@ -61,9 +84,12 @@ func (s *AgentState) usesThreadState() bool {
 }
 
 // checkpointSchemaVersion returns the lowest schema version able to carry s:
-// 1 by default, 2 with reply-recovery counters, 3 with thread state.
+// 1 by default, 2 with reply-recovery counters, 3 with thread state, and
+// 4 for the history-fork marker required at activation.
 func (s *AgentState) checkpointSchemaVersion() int {
 	switch {
+	case s.HistoryFork != nil:
+		return checkpointHistoryStateSchema
 	case s.usesThreadState():
 		return 3
 	case s.ReplyRecovery != nil:
@@ -79,6 +105,10 @@ func (s *AgentState) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("unmarshal agent state: %w", err)
 	}
+	if err := validateCheckpointSchema(raw.SchemaVersion, raw.HistoryFork); err != nil {
+		return err
+	}
+	s.HistoryFork = raw.HistoryFork
 	s.SchemaVersion = raw.SchemaVersion
 	s.ReplyRecovery = raw.ReplyRecovery
 	s.SessionID = raw.SessionID

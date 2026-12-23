@@ -131,7 +131,7 @@ func textContent(raw json.RawMessage, allowNull bool) (string, error) {
 // hydrate accepts complete historical exchanges only. It never restores a
 // pending/allowed tool or any client-supplied permission/checkpoint state.
 func (r *chatRequest) hydrate() (string, *agent.AgentState, string, error) {
-	state := &agent.AgentState{SchemaVersion: agent.StateSchemaVersion, SessionID: agentscope.GenerateID()}
+	state := &agent.AgentState{SessionID: agentscope.GenerateID()}
 	var system []string
 	pending := make(map[string]string)
 	seen := make(map[string]bool)

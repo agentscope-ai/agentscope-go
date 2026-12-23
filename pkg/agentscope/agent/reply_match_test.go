@@ -259,7 +259,7 @@ func TestResumedReplyKeepsTheCheckpointReplyID(t *testing.T) {
 				WithPermissionContext(permission.NewContext(permission.ModeDefault)),
 				WithReactConfig(ReactConfig{MaxIters: 4}),
 				WithState(resumableState(&AgentState{
-					SchemaVersion: StateSchemaVersion, SessionID: "sess",
+					SessionID: "sess",
 					Context: []*message.Msg{
 						message.UserMsg("user", "do the thing"),
 						message.AssistantMsg("cp-agent", []message.ContentBlock{call}),
@@ -307,7 +307,7 @@ func TestResumedReplyKeepsTheCheckpointReplyID(t *testing.T) {
 				WithPermissionContext(permission.NewContext(permission.ModeDefault)),
 				WithReactConfig(ReactConfig{MaxIters: 4}),
 				WithState(resumableState(&AgentState{
-					SchemaVersion: StateSchemaVersion, SessionID: "sess",
+					SessionID: "sess",
 					Context: []*message.Msg{
 						message.UserMsg("user", "do the thing"),
 						message.AssistantMsg("cp-agent", []message.ContentBlock{call}),

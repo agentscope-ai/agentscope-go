@@ -57,3 +57,42 @@ Recovery middleware may invoke its reply handler at most once; invocations after
 the middleware output is sealed are rejected without executing another core.
 This API applies to UnifiedAgent replies; the loop bridge does not provide
 reply recovery.
+
+## Optional completed-reply history
+
+Use `storage.NewInMemoryCheckpointHistoryStorage(limit)` in place of a plain
+`StateSaver` to retain up to `limit` completed replies per session. History is
+off by default. This reference backend is process-local; the limit counts
+revisions rather than bytes. Ordinary crash-recovery checkpoints still replace
+the normal latest state and do not become history revisions.
+
+After a reply completes, use `ListCheckpointRevisions(ctx, sessionID)` to get
+the retained revisions oldest first. Older revisions are pruned on write;
+deleting a session removes both its latest state and its history. Revisions
+are not sessions and do not appear in `ListSessions`.
+
+Call `agent.ForkCheckpointRevision(ctx, saver, sessionID, revision, newID)` to
+save a new session without changing the original. The destination ID must not
+exist. Read the branch with `agent.LoadHistoryForkCheckpoint(ctx, saver, newID)`.
+Pass its state via `agent.WithState`, the history saver via
+`agent.WithStateSaver`, and the destination's current trusted policy via
+`agent.WithPermissionContext` before starting a new reply. Unlike the live
+`ForkSession`, a revision fork does not store working-directory grants, permission rules,
+tool activation, caches, middleware state, or the historical reply's ID or
+recovery data. Later saves on the branch still omit grants. If a host separately
+enables ordinary reply recovery, a new reply on the branch can produce its own
+recoverable checkpoint; it cannot recover any historical reply. Fork-marked
+states use the history-only schema 4. Both older guarded loaders and the
+ordinary `LoadCheckpoint` reject it; `StateSchemaVersion` remains 3.
+The opt-in reader requires the fork marker and does not accept ordinary
+checkpoints.
+
+The fork carries past text and the conversation summary. Tool history is
+display-only in `AgentState.HistoryFork`, kept separate from model messages
+and executable tool calls. Old unfinished calls have Pending display status,
+not an approval or retry handle; a valid new input changes that display status
+to Closed. Attachments and provider-specific content are not restored in this
+version. The destination can make new tool calls only through its normal
+current policy. There is no in-place rewind, old-call retry, or interrupt
+resume in checkpoint history. Backends should protect the stored conversation
+data even though it carries no authority.

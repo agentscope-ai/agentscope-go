@@ -53,6 +53,10 @@ func (a *UnifiedAgent) Checkpoint(ctx context.Context) {
 // recovery it includes synchronized counters; automatic safe points stop the
 // reply if persistence fails. Successful saving does not make tools exactly-once.
 func (a *UnifiedAgent) SaveCheckpoint(ctx context.Context) error {
+	return a.saveCheckpoint(ctx, nil, false)
+}
+
+func (a *UnifiedAgent) saveCheckpoint(ctx context.Context, end *event.ReplyEndEvent, historyOnly bool) error {
 	finishRetentionWrite := a.beginRetentionWrite()
 	defer finishRetentionWrite()
 	a.checkpointMu.Lock()
@@ -61,33 +65,24 @@ func (a *UnifiedAgent) SaveCheckpoint(ctx context.Context) error {
 		return fmt.Errorf("agent: no StateSaver configured")
 	}
 	a.mu.Lock()
-	st := *a.state
-	// Sync permission state from the engine: session-learned rules and
-	// user-granted working directories live there, while a.state.PermissionCtx
-	// only reflects what a checkpoint restore placed in it. SnapshotContext
-	// deep-copies under the engine lock; the lock order here is always
-	// agent.mu -> engine.mu and the engine never calls back into the agent.
-	if a.engine != nil {
-		st.PermissionCtx = a.engine.SnapshotContext()
+	history := checkpointHistoryReply(ctx)
+	if history != nil && (history.owner != a || history.sessionID != a.state.SessionID) {
+		history = nil
 	}
-	// Preserve legacy writes for readers that support only schema 1. Recovery
-	// counters require schema 2 and thread state schema 3; neither may
-	// silently disappear on downgrade, so their presence raises the version.
+	raw := a.historyMatchLocked(history, end)
+	capture := raw != nil
+	if historyOnly && !capture {
+		a.mu.Unlock()
+		return nil
+	}
 	run := a.activeRecovery
-	if run != nil {
-		st.ReplyRecovery = run.snapshot()
+	var err error
+	if !capture {
+		raw, err = a.marshalCheckpointLocked(ctx, run, false)
 	}
-	st.SchemaVersion = st.checkpointSchemaVersion()
-	if st.ReplyRecovery != nil {
-		if _, err := middleware.WithReplyBudgetSnapshot(ctx, &st.ReplyRecovery.Budgets); err != nil {
-			a.mu.Unlock()
-			return fmt.Errorf("agent: checkpoint budgets: %w", err)
-		}
-	}
-	raw, err := json.Marshal(&st)
 	a.mu.Unlock()
 	if err != nil {
-		return fmt.Errorf("agent: checkpoint marshal: %w", err)
+		return err
 	}
 	var detached AgentState
 	if err = json.Unmarshal(raw, &detached); err != nil {
@@ -98,7 +93,21 @@ func (a *UnifiedAgent) SaveCheckpoint(ctx context.Context) error {
 	if err = json.Unmarshal(raw, &own); err != nil {
 		return fmt.Errorf("agent: checkpoint snapshot: %w", err)
 	}
-	if err = a.stateSaver.SaveState(ctx, detached.SessionID, &detached); err != nil {
+	if history != nil {
+		var revision *CheckpointConversation
+		if capture {
+			value := checkpointConversation(&own)
+			revision = &value
+		}
+		var next uint64
+		next, err = history.saver.SaveHistoryCheckpoint(ctx, detached.SessionID, history.expected, &detached, revision)
+		if err == nil {
+			history.expected = next
+		}
+	} else {
+		err = a.stateSaver.SaveState(ctx, detached.SessionID, &detached)
+	}
+	if err != nil {
 		return fmt.Errorf("agent: save checkpoint: %w", err)
 	}
 	a.mu.Lock()
@@ -107,6 +116,51 @@ func (a *UnifiedAgent) SaveCheckpoint(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	return nil
+}
+
+// marshalCheckpointLocked reads the agent state at a single checkpoint
+// boundary, with checkpointMu and mu held. Only the candidate snapshot is
+// terminal here; the live recovery run is completed by the forwarder.
+func (a *UnifiedAgent) marshalCheckpointLocked(ctx context.Context, run *replyRecoveryRun, terminal bool) ([]byte, error) {
+	st := *a.state
+	if err := validateCheckpointSchema(st.SchemaVersion, st.HistoryFork); err != nil {
+		return nil, err
+	}
+	// Sync permission state from the engine: session-learned rules and
+	// user-granted working directories live there, while a.state.PermissionCtx
+	// only reflects what a checkpoint restore placed in it. SnapshotContext
+	// deep-copies under the engine lock; the lock order here is always
+	// agent.mu -> engine.mu and the engine never calls back into the agent.
+	if st.HistoryFork != nil {
+		// History branches use the current host's policy on every activation.
+		// A later checkpoint must not turn a current runtime grant into a
+		// stored grant for the next activation.
+		st.PermissionCtx = nil
+	} else if a.engine != nil {
+		st.PermissionCtx = a.engine.SnapshotContext()
+	}
+	// Preserve legacy writes for readers that support only schema 1. Recovery
+	// counters, thread state, and the required history-fork marker raise
+	// the version so they cannot silently disappear on downgrade.
+	if run != nil {
+		st.ReplyRecovery = run.snapshot()
+	}
+	if terminal && st.ReplyRecovery != nil {
+		completed := *st.ReplyRecovery
+		completed.Active = false
+		st.ReplyRecovery = &completed
+	}
+	st.SchemaVersion = st.checkpointSchemaVersion()
+	if st.ReplyRecovery != nil {
+		if _, err := middleware.WithReplyBudgetSnapshot(ctx, &st.ReplyRecovery.Budgets); err != nil {
+			return nil, fmt.Errorf("agent: checkpoint budgets: %w", err)
+		}
+	}
+	raw, err := json.Marshal(&st)
+	if err != nil {
+		return nil, fmt.Errorf("agent: checkpoint marshal: %w", err)
+	}
+	return raw, nil
 }
 
 // ForkSession branches the current session: it snapshots the live state
@@ -137,6 +191,10 @@ func (a *UnifiedAgent) ForkSession(ctx context.Context, newSessionID string) err
 		a.mu.Unlock()
 		return fmt.Errorf("agent: fork session: destination session id matches source")
 	}
+	if err := validateCheckpointSchema(st.SchemaVersion, st.HistoryFork); err != nil {
+		a.mu.Unlock()
+		return err
+	}
 	if a.engine != nil {
 		st.PermissionCtx = a.engine.SnapshotContext()
 	}
@@ -144,7 +202,7 @@ func (a *UnifiedAgent) ForkSession(ctx context.Context, newSessionID string) err
 	st.SessionID = newSessionID
 	st.ReplyID = ""
 	st.ReplyRecovery = nil
-	st.SchemaVersion = st.checkpointSchemaVersion() // 1, or 3 with thread state
+	st.SchemaVersion = st.checkpointSchemaVersion()
 	raw, err := json.Marshal(&st)
 	if err != nil {
 		return fmt.Errorf("agent: fork marshal: %w", err)
@@ -159,10 +217,22 @@ func (a *UnifiedAgent) ForkSession(ctx context.Context, newSessionID string) err
 	return nil
 }
 
-// LoadCheckpoint retrieves a persisted state for a session, ready to pass to
-// NewUnifiedAgent via WithState. Returns an error when the saver has no
-// state for the session.
+// LoadCheckpoint retrieves ordinary persisted state for a session, ready to
+// pass to NewUnifiedAgent via WithState. It accepts schemas up to
+// StateSchemaVersion. Use LoadHistoryForkCheckpoint for a history fork.
 func LoadCheckpoint(ctx context.Context, saver StateSaver, sessionID string) (*AgentState, error) {
+	st, err := loadCheckpointState(ctx, saver, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if st.SchemaVersion > StateSchemaVersion {
+		return nil, fmt.Errorf("%w: checkpoint schema version %d is newer than supported %d by LoadCheckpoint",
+			ErrCheckpointSchema, st.SchemaVersion, StateSchemaVersion)
+	}
+	return st, nil
+}
+
+func loadCheckpointState(ctx context.Context, saver StateSaver, sessionID string) (*AgentState, error) {
 	if saver == nil {
 		return nil, fmt.Errorf("agent: nil StateSaver")
 	}
@@ -173,9 +243,8 @@ func LoadCheckpoint(ctx context.Context, saver StateSaver, sessionID string) (*A
 	if st == nil {
 		return nil, fmt.Errorf("agent: no checkpoint for session %s", sessionID)
 	}
-	if st.SchemaVersion > StateSchemaVersion {
-		return nil, fmt.Errorf("agent: checkpoint schema version %d is newer than supported %d",
-			st.SchemaVersion, StateSchemaVersion)
+	if err := validateCheckpointSchema(st.SchemaVersion, st.HistoryFork); err != nil {
+		return nil, err
 	}
 	return st, nil
 }

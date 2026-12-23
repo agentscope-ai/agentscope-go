@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Completed-reply checkpoint history
+
+- Opt in to bounded in-memory checkpoint revisions and fork one into a fresh
+  session. Forks retain conversation data without past grants, approvals, or
+  runnable historical calls (#241, item 6).
+
 ### Changed
 
 - The `truncated_tool_batch_rejected` event now reports `value.calls` (discarded
