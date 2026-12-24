@@ -385,3 +385,20 @@ func TestFileProvenanceSameFileReplace(t *testing.T) {
 		t.Fatalf("append after same-size replacement = %v, want ErrProvenanceStale", err)
 	}
 }
+
+func TestFileProvenanceSymlinkLock(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	s1, err := OpenFileProvenanceStore(log, WithoutProvenanceSync())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(log, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFileProvenanceStore(alias, WithoutProvenanceSync()); !errors.Is(err, ErrProvenanceLocked) {
+		t.Fatalf("symlink alias second writer = %v, want ErrProvenanceLocked", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Provenance event kinds. They name the lifecycle operation an entry records
@@ -150,6 +151,18 @@ func validateProvenance(e *ProvenanceEntry) error {
 	}
 	if (e.Kind == EntryDerive || e.Kind == EntryRollback) && e.ParentSeq == 0 {
 		return fmt.Errorf("%w: %s requires a parent seq", ErrInvalidProvenance, e.Kind)
+	}
+	for _, field := range []struct{ name, val string }{
+		{"genome ID", e.GenomeID}, {"parent", e.Parent}, {"actor", e.Actor}, {"diff hash", e.DiffHash}, {"dedup key", e.DedupKey},
+	} {
+		if !utf8.ValidString(field.val) {
+			return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidProvenance, field.name)
+		}
+	}
+	for _, k := range e.ChangedKeys {
+		if !utf8.ValidString(k) {
+			return fmt.Errorf("%w: changed key is not valid UTF-8", ErrInvalidProvenance)
+		}
 	}
 	return nil
 }

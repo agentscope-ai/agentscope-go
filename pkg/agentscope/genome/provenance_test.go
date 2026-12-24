@@ -422,3 +422,21 @@ func TestLineageUnknownSeq(t *testing.T) {
 		t.Fatalf("Blame(42) on empty store = %v, want ErrProvenanceNotFound", err)
 	}
 }
+
+func TestProvenanceRejectsInvalidUTF8(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryProvenanceStore()
+	bad := string([]byte{0xff})
+	if _, err := s.Append(ctx, &ProvenanceEntry{Kind: EntryCapture, GenomeID: "a", DedupKey: bad}); !errors.Is(err, ErrInvalidProvenance) {
+		t.Fatalf("invalid-UTF8 DedupKey accepted: %v", err)
+	}
+	if _, err := s.Append(ctx, &ProvenanceEntry{Kind: EntryCapture, GenomeID: bad}); !errors.Is(err, ErrInvalidProvenance) {
+		t.Fatalf("invalid-UTF8 GenomeID accepted: %v", err)
+	}
+	if _, err := s.Append(ctx, &ProvenanceEntry{Kind: EntryCapture, GenomeID: "root"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Append(ctx, &ProvenanceEntry{Kind: EntryDerive, GenomeID: "b", ParentSeq: 1, ChangedKeys: []string{bad}}); !errors.Is(err, ErrInvalidProvenance) {
+		t.Fatalf("invalid-UTF8 ChangedKey accepted: %v", err)
+	}
+}

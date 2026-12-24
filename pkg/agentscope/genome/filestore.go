@@ -49,6 +49,16 @@ type FileProvenanceStore struct {
 
 var _ ProvenanceStore = (*FileProvenanceStore)(nil)
 
+// provenanceLockPath resolves symlinks in the log path so two paths to the same
+// file (e.g. a symlink alias) share one lock file. A not-yet-created log has no
+// symlink to resolve, so its own path is used.
+func provenanceLockPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved + ".lock"
+	}
+	return path + ".lock"
+}
+
 // OpenFileProvenanceStore opens or creates the log at path and replays it. A
 // final line that does not parse is a torn write and is truncated away; any
 // other unreadable line, or entries whose seqs are not contiguous from 1, fail
@@ -59,7 +69,7 @@ func OpenFileProvenanceStore(path string, opts ...ProvenanceOption) (*FileProven
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("genome: create provenance directory: %w", err)
 	}
-	lockFile, err := acquireProvenanceLock(path + ".lock")
+	lockFile, err := acquireProvenanceLock(provenanceLockPath(path))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrProvenanceLocked, path, err)
 	}

@@ -66,15 +66,14 @@ slices in this slice; both are deliberate, documented tradeoffs.
 
 `Seal` and `Validate` agree on input validity: a spec must be a single complete
 JSON value (trailing data is rejected), and repeated object keys are rejected as
-malformed so a shadowed key cannot silently change meaning. Unknown fragment
-kinds and capability effects are rejected (catching typos), as are invalid UTF-8
-and unpaired `\u` surrogates, so a spec cannot silently canonicalize to a
-different meaning. A nil and an empty fragment list (or manifest list) normalize
-to the same address.
+malformed so a shadowed key cannot silently change meaning. Invalid UTF-8 and
+unpaired `\u` surrogates are rejected too, so a spec cannot silently canonicalize
+to a different meaning. A nil and an empty fragment list (or manifest list)
+normalize to the same address.
 
 `Validate` checks schema and structure; `VerifyID` additionally recomputes the
 address and returns `ErrCorruptGenome` on tampering. Errors are `ErrSchema`
-(unknown schema), `ErrMalformed` (empty/duplicate key, unknown kind/effect, invalid spec
+(unknown schema), `ErrMalformed` (empty/duplicate key, unknown kind, invalid spec
 JSON), and `ErrCorruptGenome`.
 
 ## Diff
@@ -86,26 +85,23 @@ changes. `GenomeDiff.Changes` holds fragment changes; `GenomeDiff.Manifest` hold
 dependency changes, so a manifest-only derive is no longer an empty diff.
 `GenomeDiff.Hash` covers both, so two different manifest-only changes get
 different hashes. `GenomeDiff.ChangedKeys()` returns every changed key — fragment
-keys plus manifest pseudo-keys (`manifest.<type>.<key>`) — ready to pass to a
+keys plus manifest pseudo-keys (`manifest.<fragment>`) — ready to pass to a
 provenance entry. Lineage differences are reflected in the content ID, not the
 diff.
 
 Each dependency (`ModelDep`, `ToolDep`, `SkillDep`, `MiddlewareDep`) carries a
 `Fragment` field naming the fragment it backs, so a manifest change is attributed
 to that fragment (a primary and a fallback model from one provider stay
-distinct). `Seal`, `Validate`, and `VerifyID` reject two dependencies of one type
-that share the key `Diff` uses — so unnamed dependencies that would collide must
-be named — and a `Fragment` that names no fragment in the genome (catching typos).
-The `manifest.` prefix is reserved so a fragment key can never collide with a
-manifest pseudo-key, and pseudo-keys are type-qualified (`manifest.<type>.<key>`)
-so an unnamed skill and middleware both called `search` stay apart.
+distinct). `Seal` rejects two dependencies of one type naming the same fragment,
+and reserves the `manifest.` prefix so a fragment key can never collide with a
+manifest pseudo-key.
 
 ```go
 d := genome.Diff(oldGenome, newGenome)
 for _, c := range d.Changes {
     // c.Key, c.Op (genome.OpAdd | OpRemove | OpChange), c.Before, c.After
 }
-keys := d.ChangedKeys() // fragment keys + manifest.<type>.<key> pseudo-keys
+keys := d.ChangedKeys() // fragment keys + manifest.<fragment> pseudo-keys
 ```
 
 ## Provenance
@@ -122,7 +118,9 @@ recovers a torn final line.
 `DedupKey` already present is an idempotent retry **only for the same event** —
 reusing a key for a different event returns `ErrProvenanceConflict` rather than
 silently dropping it. `ChangedKeys` is accepted only on `derive`/`rollback`
-entries, and `derive`/`rollback` require a `ParentSeq`; when both `Parent` and
+entries, and `derive`/`rollback` require a `ParentSeq`; persisted strings
+(`GenomeID`, `Parent`, `Actor`, `DiffHash`, `DedupKey`, `ChangedKeys`) must be
+valid UTF-8 so they round-trip through JSON unchanged; when both `Parent` and
 `ParentSeq` are set they must agree (`Parent` is the `GenomeID` of the `ParentSeq`
 entry). `Read`/`Get`/`Head` return detached copies. Each entry carries a
 genome-owned `EnvEpoch` (a model/provider fingerprint), a schema version `v`,
@@ -130,7 +128,8 @@ and an optional `Sig` (stored, not verified in this slice).
 
 The file store is **single-writer**. `Open` takes a non-blocking exclusive lock
 on a separate `<log>.lock` file, held until `Close`; a second writer gets
-`ErrProvenanceLocked`. The lock is on a separate file so replacing the log does
+`ErrProvenanceLocked`. Symlinks in the log path are resolved first, so an alias
+of the log shares its lock. The lock is on a separate file so replacing the log does
 not transfer it, and the OS releases it if the process dies. Because opening the
 log truncates a torn final line (itself a write), a reader that opened the log
 mid-append could otherwise cut an in-progress entry; the lock prevents that.
