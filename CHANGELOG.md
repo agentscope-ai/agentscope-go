@@ -11,21 +11,32 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
-### Fixed — Main Thread own-note scheduling and sequential peer-before-own forks
+### Added — Behavior genome substrate
 
-- `thread.Coordinator` now scales default `SummaryPolicy.OwnInit`
-  (`max(10000, CompactAt/2)`) and `OwnEvery` (`max(5000, CompactAt/16)`) with
-  the participant's reported compaction line (`OwnInit < 0` disables own
-  notes), avoiding unused own-note forks on large-window cloud models.
-- When a fork job runs both a peer summary and own notes, `Coordinator` now
-  finishes the peer summary (and unblocks waiting edge handovers) before
-  starting own notes sequentially.
+- Experimental `genome` package reifies agent behavior into a versioned,
+  content-addressed `Genome` with fragment and manifest `Diff` and a `Parent`
+  lineage link (`Seal`, `Validate`, `VerifyID`). `GenomeDiff` carries a manifest
+  section (included in `Hash`) and a `ChangedKeys` helper; dependencies name the
+  fragment they back, and the `manifest.` key prefix is reserved. This is the
+  substrate for the self-evolving agent RFC (#306, item 1): reification and diff
+  only — no evolution, flow-type checking, promotion gate, or memory evolution yet.
 
 ### Added — Completed-reply checkpoint history
 
 - Opt in to bounded in-memory checkpoint revisions and fork one into a fresh
   session. Forks retain conversation data without past grants, approvals, or
   runnable historical calls (#241, item 6).
+
+### Fixed — Main Thread own-note scheduling and sequential peer-before-own forks
+
+- `thread.Coordinator` now scales default `SummaryPolicy.OwnInit`
+  (`max(10000, CompactAt/2)`) and `OwnEvery` (`max(5000, CompactAt/16)`) with
+  the participant's reported compaction line, avoiding unused own-note forks
+  on large-window cloud models. `OwnInit < 0`, which used to select the
+  default, now disables own notes.
+- When a fork job runs both a peer summary and own notes, `Coordinator` now
+  finishes the peer summary (and unblocks waiting edge handovers) before
+  starting own notes sequentially.
 
 ### Changed
 
