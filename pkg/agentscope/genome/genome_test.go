@@ -216,38 +216,42 @@ func TestSealDetached(t *testing.T) {
 }
 
 func TestSealManifestTieBreaking(t *testing.T) {
-	// Multiple entries sharing primary keys exercise every comparator branch.
+	// Dependencies share primary keys; Fragment breaks the tie and names a
+	// fragment present in the genome. Reversing the manifest must not change ID.
+	names := []string{"tool.bash.a", "tool.bash.b", "tool.srv.v1", "tool.srv.v2",
+		"mw.k.a", "mw.k.b", "mw.k.b1", "mw.k.b2", "model.p.a1", "model.p.a2", "model.p.b",
+		"skill.s.a", "skill.s.b"}
 	mk := func(reverse bool) *Genome {
 		tools := []ToolDep{
-			{Kind: "builtin", Name: "bash", ConfigHash: "a"},
-			{Kind: "builtin", Name: "bash", ConfigHash: "b"},
-			{Kind: "mcp", Name: "srv", ServerRef: "r1", ServerVersion: "v1"},
-			{Kind: "mcp", Name: "srv", ServerRef: "r1", ServerVersion: "v2"},
-			{Kind: "custom", Name: "x", ImplVersion: "1"},
-			{Kind: "custom", Name: "x", ImplVersion: "2"},
+			{Kind: "builtin", Name: "bash", ConfigHash: "a", Fragment: "tool.bash.a"},
+			{Kind: "builtin", Name: "bash", ConfigHash: "b", Fragment: "tool.bash.b"},
+			{Kind: "mcp", Name: "srv", ServerRef: "r1", ServerVersion: "v1", Fragment: "tool.srv.v1"},
+			{Kind: "mcp", Name: "srv", ServerRef: "r1", ServerVersion: "v2", Fragment: "tool.srv.v2"},
 		}
 		mw := []MiddlewareDep{
-			{Key: "k", ConfigHash: "a"},
-			{Key: "k", ConfigHash: "b"},
-			{Key: "k", ConfigHash: "b", Version: "1"},
-			{Key: "k", ConfigHash: "b", Version: "2"},
-			{Key: "k", ConfigHash: "b", Version: "2", ImplVersion: "i"},
+			{Key: "k", ConfigHash: "a", Fragment: "mw.k.a"},
+			{Key: "k", ConfigHash: "b", Fragment: "mw.k.b"},
+			{Key: "k", ConfigHash: "b", Version: "1", Fragment: "mw.k.b1"},
+			{Key: "k", ConfigHash: "b", Version: "2", Fragment: "mw.k.b2"},
 		}
 		models := []ModelDep{
-			{Provider: "p", ConfigHash: "a", CardVersion: "1"},
-			{Provider: "p", ConfigHash: "a", CardVersion: "2"},
-			{Provider: "p", ConfigHash: "b"},
+			{Provider: "p", ConfigHash: "a", CardVersion: "1", Fragment: "model.p.a1"},
+			{Provider: "p", ConfigHash: "a", CardVersion: "2", Fragment: "model.p.a2"},
+			{Provider: "p", ConfigHash: "b", Fragment: "model.p.b"},
 		}
-		skills := []SkillDep{{Name: "s", ContentHash: "a"}, {Name: "s", ContentHash: "b"}}
+		skills := []SkillDep{{Name: "s", ContentHash: "a", Fragment: "skill.s.a"}, {Name: "s", ContentHash: "b", Fragment: "skill.s.b"}}
 		if reverse {
 			slices.Reverse(tools)
 			slices.Reverse(mw)
 			slices.Reverse(models)
 			slices.Reverse(skills)
 		}
-		return &Genome{SchemaVersion: SchemaVersion,
-			Fragments: []Fragment{promptFragment("p", "x")},
-			Manifest:  DependencyManifest{Models: models, Tools: tools, Skills: skills, Middleware: mw}}
+		frags := make([]Fragment, 0, len(names))
+		for _, n := range names {
+			frags = append(frags, promptFragment(n, "x"))
+		}
+		return &Genome{SchemaVersion: SchemaVersion, Fragments: frags,
+			Manifest: DependencyManifest{Models: models, Tools: tools, Skills: skills, Middleware: mw}}
 	}
 	a, err := Seal(mk(false))
 	if err != nil {
@@ -342,8 +346,8 @@ func TestSealDuplicateDepFragment(t *testing.T) {
 	if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("two models naming one fragment accepted: %v", err)
 	}
-	// Distinct fragment names are fine.
-	ok := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{
+	// Distinct fragment names naming present fragments are fine.
+	ok := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("model.primary", "x"), promptFragment("model.fallback", "x")}, Manifest: DependencyManifest{Models: []ModelDep{
 		{Provider: "openai", Fragment: "model.primary"},
 		{Provider: "openai", Fragment: "model.fallback"},
 	}}}
@@ -380,5 +384,57 @@ func TestSealRejectsInvalidUnicode(t *testing.T) {
 		if _, err := Seal(g); err != nil {
 			t.Fatalf("Seal(%q) rejected: %v", spec, err)
 		}
+	}
+}
+
+func TestIDIgnoresManifestOrder(t *testing.T) {
+	frags := []Fragment{promptFragment("model.primary", "x"), promptFragment("model.fallback", "x")}
+	primary := ModelDep{Provider: "openai", ConfigHash: "h", Fragment: "model.primary"}
+	fallback := ModelDep{Provider: "openai", ConfigHash: "h", Fragment: "model.fallback"}
+	a, err := Seal(&Genome{SchemaVersion: SchemaVersion, Fragments: frags, Manifest: DependencyManifest{Models: []ModelDep{primary, fallback}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Seal(&Genome{SchemaVersion: SchemaVersion, Fragments: frags, Manifest: DependencyManifest{Models: []ModelDep{fallback, primary}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID != b.ID {
+		t.Fatalf("IDs differ by manifest order: %s vs %s", a.ID, b.ID)
+	}
+	if !Diff(a, b).Empty() {
+		t.Fatal("Diff between order-only variants should be empty")
+	}
+}
+
+func TestSealRejectsUnnamedDuplicates(t *testing.T) {
+	g := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{Models: []ModelDep{
+		{Provider: "openai", ConfigHash: "h1"},
+		{Provider: "openai", ConfigHash: "h2"},
+	}}}
+	if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("two unnamed models sharing a Diff key accepted: %v", err)
+	}
+}
+
+func TestValidateVerifyIDManifestConsistency(t *testing.T) {
+	g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("model.primary", "x")},
+		Manifest: DependencyManifest{Models: []ModelDep{
+			{Provider: "openai", Fragment: "model.primary"},
+			{Provider: "openai", Fragment: "model.primary"},
+		}}}
+	if err := Validate(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Validate accepted duplicate fragment names: %v", err)
+	}
+	if err := VerifyID(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("VerifyID accepted duplicate fragment names: %v", err)
+	}
+}
+
+func TestSealUnknownFragmentName(t *testing.T) {
+	g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("p", "x")},
+		Manifest: DependencyManifest{Models: []ModelDep{{Provider: "openai", Fragment: "model.typo"}}}}
+	if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("Fragment naming no fragment accepted: %v", err)
 	}
 }

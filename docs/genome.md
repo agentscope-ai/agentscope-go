@@ -85,23 +85,26 @@ changes. `GenomeDiff.Changes` holds fragment changes; `GenomeDiff.Manifest` hold
 dependency changes, so a manifest-only derive is no longer an empty diff.
 `GenomeDiff.Hash` covers both, so two different manifest-only changes get
 different hashes. `GenomeDiff.ChangedKeys()` returns every changed key — fragment
-keys plus manifest pseudo-keys (`manifest.<fragment>`) — ready to pass to a
+keys plus manifest pseudo-keys (`manifest.<type>.<key>`) — ready to pass to a
 provenance entry. Lineage differences are reflected in the content ID, not the
 diff.
 
 Each dependency (`ModelDep`, `ToolDep`, `SkillDep`, `MiddlewareDep`) carries a
 `Fragment` field naming the fragment it backs, so a manifest change is attributed
 to that fragment (a primary and a fallback model from one provider stay
-distinct). `Seal` rejects two dependencies of one type naming the same fragment,
-and reserves the `manifest.` prefix so a fragment key can never collide with a
-manifest pseudo-key.
+distinct). `Seal`, `Validate`, and `VerifyID` reject two dependencies of one type
+that share the key `Diff` uses — so unnamed dependencies that would collide must
+be named — and a `Fragment` that names no fragment in the genome (catching typos).
+The `manifest.` prefix is reserved so a fragment key can never collide with a
+manifest pseudo-key, and pseudo-keys are type-qualified (`manifest.<type>.<key>`)
+so an unnamed skill and middleware both called `search` stay apart.
 
 ```go
 d := genome.Diff(oldGenome, newGenome)
 for _, c := range d.Changes {
     // c.Key, c.Op (genome.OpAdd | OpRemove | OpChange), c.Before, c.After
 }
-keys := d.ChangedKeys() // fragment keys + manifest.<fragment> pseudo-keys
+keys := d.ChangedKeys() // fragment keys + manifest.<type>.<key> pseudo-keys
 ```
 
 ## Deferred (later slices of #306)

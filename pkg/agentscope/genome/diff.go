@@ -29,10 +29,10 @@ type FragmentChange struct {
 	After  *Fragment  `json:"after,omitempty"`
 }
 
-// GenomeDiff is the fragment-level difference from a to b, ordered by Key. An
-// empty Changes slice means the two genomes carry the same fragments. Manifest
-// and lineage differences are not part of a fragment diff; they are reflected
-// in the content ID.
+// GenomeDiff is the difference from a to b: fragment changes (Changes, ordered
+// by Key) and dependency changes (Manifest). An empty diff means the two genomes
+// carry the same fragments and dependencies. Lineage differences are reflected
+// in the content ID, not the diff.
 type GenomeDiff struct {
 	Changes  []FragmentChange `json:"changes"`
 	Manifest []ManifestChange `json:"manifest,omitempty"`
@@ -158,7 +158,7 @@ func (d GenomeDiff) ChangedKeys() []string {
 		keys = append(keys, c.Key)
 	}
 	for _, m := range d.Manifest {
-		keys = append(keys, ManifestKeyPrefix+m.Key)
+		keys = append(keys, ManifestKeyPrefix+m.Type+"."+m.Key)
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys)

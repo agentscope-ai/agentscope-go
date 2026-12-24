@@ -115,7 +115,7 @@ func TestDiffManifestSection(t *testing.T) {
 		t.Fatalf("manifest change = %+v", d.Manifest)
 	}
 	keys := d.ChangedKeys()
-	if len(keys) != 1 || keys[0] != "manifest.model.primary" {
+	if len(keys) != 1 || keys[0] != "manifest.model.model.primary" {
 		t.Fatalf("ChangedKeys = %v, want [manifest.model.primary]", keys)
 	}
 }
@@ -138,7 +138,7 @@ func TestDiffChangedKeysMixed(t *testing.T) {
 	b := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("system_prompt", "new")},
 		Manifest: DependencyManifest{Tools: []ToolDep{{Kind: "builtin", Name: "bash", ConfigHash: "t2", Fragment: "tool.bash"}}}}
 	keys := Diff(a, b).ChangedKeys()
-	want := []string{"manifest.tool.bash", "system_prompt"}
+	want := []string{"manifest.tool.tool.bash", "system_prompt"}
 	if len(keys) != 2 || keys[0] != want[0] || keys[1] != want[1] {
 		t.Fatalf("ChangedKeys = %v, want %v", keys, want)
 	}
@@ -157,5 +157,19 @@ func TestDiffManifestNamedPrimaryFallback(t *testing.T) {
 	d := Diff(a, b)
 	if len(d.Manifest) != 1 || d.Manifest[0].Key != "model.fallback" {
 		t.Fatalf("named primary/fallback diff = %+v, want only model.fallback changed", d.Manifest)
+	}
+}
+
+func TestChangedKeysCrossType(t *testing.T) {
+	a := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{
+		Skills:     []SkillDep{{Name: "search", ContentHash: "a"}},
+		Middleware: []MiddlewareDep{{Key: "search", ConfigHash: "a"}}}}
+	b := &Genome{SchemaVersion: SchemaVersion, Manifest: DependencyManifest{
+		Skills:     []SkillDep{{Name: "search", ContentHash: "b"}},
+		Middleware: []MiddlewareDep{{Key: "search", ConfigHash: "b"}}}}
+	keys := Diff(a, b).ChangedKeys()
+	want := []string{"manifest.middleware.search", "manifest.skill.search"}
+	if len(keys) != 2 || keys[0] != want[0] || keys[1] != want[1] {
+		t.Fatalf("ChangedKeys = %v, want %v (type-qualified, no cross-type collision)", keys, want)
 	}
 }

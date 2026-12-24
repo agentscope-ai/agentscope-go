@@ -188,7 +188,7 @@ func Seal(g *Genome) (*Genome, error) {
 	if err := validateFragments(g.Fragments); err != nil {
 		return nil, err
 	}
-	if err := validateManifest(&g.Manifest); err != nil {
+	if err := validateManifest(&g.Manifest, fragmentKeySet(g.Fragments)); err != nil {
 		return nil, err
 	}
 	out := *g
@@ -211,7 +211,10 @@ func Validate(g *Genome) error {
 	if g.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("%w: %d", ErrSchema, g.SchemaVersion)
 	}
-	return validateFragments(g.Fragments)
+	if err := validateFragments(g.Fragments); err != nil {
+		return err
+	}
+	return validateManifest(&g.Manifest, fragmentKeySet(g.Fragments))
 }
 
 // VerifyID recomputes the content address and reports ErrCorruptGenome when it
@@ -266,39 +269,46 @@ func validateFragments(frags []Fragment) error {
 // fragment, so a manifest pseudo-key uniquely identifies a dependency change.
 // An empty Fragment is allowed (the dependency is then keyed by its natural
 // identity); naming the fragment is recommended for unique attribution.
-func validateManifest(m *DependencyManifest) error {
-	check := func(depType string, fragments []string) error {
-		seen := make(map[string]struct{}, len(fragments))
-		for _, frag := range fragments {
-			if frag == "" {
-				continue
+func fragmentKeySet(frags []Fragment) map[string]struct{} {
+	m := make(map[string]struct{}, len(frags))
+	for _, f := range frags {
+		m[f.Key] = struct{}{}
+	}
+	return m
+}
+
+// validateManifest rejects two dependencies of one type that share the key Diff
+// uses (so Diff never collapses distinct dependencies), and a Fragment that names
+// no fragment in the genome (so a typo is caught). An unnamed dependency is keyed
+// by its natural identity; callers must name dependencies that would collide.
+func validateManifest(m *DependencyManifest, fragmentKeys map[string]struct{}) error {
+	check := func(depType string, n int, key func(int) string, frag func(int) string) error {
+		seen := make(map[string]struct{}, n)
+		for i := 0; i < n; i++ {
+			k := key(i)
+			if _, dup := seen[k]; dup {
+				return fmt.Errorf("%w: two %s dependencies share key %q; name them with Fragment", ErrMalformed, depType, k)
 			}
-			if _, dup := seen[frag]; dup {
-				return fmt.Errorf("%w: two %s dependencies name fragment %q", ErrMalformed, depType, frag)
+			seen[k] = struct{}{}
+			if f := frag(i); f != "" {
+				if _, ok := fragmentKeys[f]; !ok {
+					return fmt.Errorf("%w: %s dependency names unknown fragment %q", ErrMalformed, depType, f)
+				}
 			}
-			seen[frag] = struct{}{}
 		}
 		return nil
 	}
-	frags := func(n int, get func(int) string) []string {
-		out := make([]string, n)
-		for i := range out {
-			out[i] = get(i)
-		}
-		return out
+	if err := check("model", len(m.Models), func(i int) string { return modelKey(&m.Models[i]) }, func(i int) string { return m.Models[i].Fragment }); err != nil {
+		return err
 	}
-	for _, c := range []struct {
-		name  string
-		frags []string
-	}{
-		{"model", frags(len(m.Models), func(i int) string { return m.Models[i].Fragment })},
-		{"tool", frags(len(m.Tools), func(i int) string { return m.Tools[i].Fragment })},
-		{"skill", frags(len(m.Skills), func(i int) string { return m.Skills[i].Fragment })},
-		{"middleware", frags(len(m.Middleware), func(i int) string { return m.Middleware[i].Fragment })},
-	} {
-		if err := check(c.name, c.frags); err != nil {
-			return err
-		}
+	if err := check("tool", len(m.Tools), func(i int) string { return toolKey(&m.Tools[i]) }, func(i int) string { return m.Tools[i].Fragment }); err != nil {
+		return err
+	}
+	if err := check("skill", len(m.Skills), func(i int) string { return skillKey(&m.Skills[i]) }, func(i int) string { return m.Skills[i].Fragment }); err != nil {
+		return err
+	}
+	if err := check("middleware", len(m.Middleware), func(i int) string { return middlewareKey(&m.Middleware[i]) }, func(i int) string { return m.Middleware[i].Fragment }); err != nil {
+		return err
 	}
 	return nil
 }
@@ -453,7 +463,10 @@ func normalizedManifest(m *DependencyManifest) DependencyManifest {
 		if c := strings.Compare(a.ConfigHash, b.ConfigHash); c != 0 {
 			return c
 		}
-		return strings.Compare(a.CardVersion, b.CardVersion)
+		if c := strings.Compare(a.CardVersion, b.CardVersion); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Fragment, b.Fragment)
 	})
 	slices.SortFunc(out.Tools, func(a, b ToolDep) int {
 		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
@@ -471,13 +484,19 @@ func normalizedManifest(m *DependencyManifest) DependencyManifest {
 		if c := strings.Compare(a.ServerVersion, b.ServerVersion); c != 0 {
 			return c
 		}
-		return strings.Compare(a.ImplVersion, b.ImplVersion)
+		if c := strings.Compare(a.ImplVersion, b.ImplVersion); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Fragment, b.Fragment)
 	})
 	slices.SortFunc(out.Skills, func(a, b SkillDep) int {
 		if c := strings.Compare(a.Name, b.Name); c != 0 {
 			return c
 		}
-		return strings.Compare(a.ContentHash, b.ContentHash)
+		if c := strings.Compare(a.ContentHash, b.ContentHash); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Fragment, b.Fragment)
 	})
 	slices.SortFunc(out.Middleware, func(a, b MiddlewareDep) int {
 		if c := strings.Compare(a.Key, b.Key); c != 0 {
@@ -489,7 +508,10 @@ func normalizedManifest(m *DependencyManifest) DependencyManifest {
 		if c := strings.Compare(a.Version, b.Version); c != 0 {
 			return c
 		}
-		return strings.Compare(a.ImplVersion, b.ImplVersion)
+		if c := strings.Compare(a.ImplVersion, b.ImplVersion); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Fragment, b.Fragment)
 	})
 	return out
 }
