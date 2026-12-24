@@ -127,9 +127,10 @@ genome-owned `EnvEpoch` (a model/provider fingerprint), a schema version `v`,
 and an optional `Sig` (stored, not verified in this slice).
 
 The file store is **single-writer**. `Open` takes a non-blocking exclusive lock
-on a separate `<log>.lock` file, held until `Close`; a second writer gets
-`ErrProvenanceLocked`. Symlinks in the log path are resolved first, so an alias
-of the log shares its lock. The lock is on a separate file so replacing the log does
+on a separate lock file named by the log's file identity (device + inode on Unix,
+volume + file index on Windows), held until `Close`; a second writer gets
+`ErrProvenanceLocked`. Hard links and symlinks to the same file share that
+identity, so an alias cannot acquire a second writer lock. The lock is on a separate file so replacing the log does
 not transfer it, and the OS releases it if the process dies. Because opening the
 log truncates a torn final line (itself a write), a reader that opened the log
 mid-append could otherwise cut an in-progress entry; the lock prevents that.
@@ -141,8 +142,11 @@ when the file size differs from this handle's offset, the file cannot be stated,
 or `os.SameFile` shows the path was replaced by a different file. After a failed
 `Sync` the entry may still be durable, so a retry after restart must use a
 `DedupKey`. A torn final line is truncated on open with a logged warning (an entry
-may have been lost). A log line whose schema `v` is unknown, or whose `parent_seq`
-is not below its `seq`, is refused on replay.
+may have been lost). A log line whose schema `v` is unknown, whose `parent_seq` is not
+below its `seq`, or whose complete (newline-terminated) bytes are invalid UTF-8
+or carry an unpaired surrogate, is refused on replay (`ErrProvenanceCorrupt`)
+rather than silently rewritten to U+FFFD; only an incomplete final line is
+recovered as a torn tail.
 
 `Lineage(ctx, store, seq)` returns the exact history chain from the entry at
 `seq` back toward the root, following `ParentSeq`. `Blame(ctx, store, seq, key)`

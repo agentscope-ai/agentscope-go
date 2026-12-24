@@ -3,6 +3,7 @@
 package genome
 
 import (
+	"fmt"
 	"os"
 
 	"golang.org/x/sys/windows"
@@ -30,4 +31,14 @@ func releaseProvenanceLock(f *os.File) {
 	var ol windows.Overlapped
 	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &ol)
 	_ = f.Close()
+}
+
+// fileIdentity returns a stable identity for the open file (volume + file index),
+// so hard links and symlinks to the same file share one lock.
+func fileIdentity(f *os.File) (string, error) {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d-%d-%d", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), nil
 }

@@ -409,3 +409,38 @@ func TestFileProvenanceSymlinkLock(t *testing.T) {
 		t.Fatalf("symlink alias second writer = %v, want ErrProvenanceLocked", err)
 	}
 }
+
+func TestFileProvenanceHardLinkLock(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	s1, err := OpenFileProvenanceStore(log, WithoutProvenanceSync())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+	alias := filepath.Join(dir, "hard")
+	if err := os.Link(log, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFileProvenanceStore(alias, WithoutProvenanceSync()); !errors.Is(err, ErrProvenanceLocked) {
+		t.Fatalf("hard-link alias second writer = %v, want ErrProvenanceLocked", err)
+	}
+}
+
+func TestFileProvenanceReplayUnicode(t *testing.T) {
+	for _, line := range []string{
+		"{\"v\":1,\"seq\":1,\"kind\":\"capture\",\"genome_id\":\"\\ud800\"}\n",
+		"{\"v\":1,\"seq\":1,\"kind\":\"capture\",\"genome_id\":\"\xff\"}\n",
+	} {
+		path := filepath.Join(t.TempDir(), "prov.jsonl")
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenFileProvenanceStore(path, WithoutProvenanceSync()); !errors.Is(err, ErrProvenanceCorrupt) {
+			t.Fatalf("invalid-Unicode complete line = %v, want ErrProvenanceCorrupt", err)
+		}
+		if _, err := OpenFileProvenanceStoreReadOnly(path, WithoutProvenanceSync()); !errors.Is(err, ErrProvenanceCorrupt) {
+			t.Fatalf("read-only invalid-Unicode line = %v, want ErrProvenanceCorrupt", err)
+		}
+	}
+}
