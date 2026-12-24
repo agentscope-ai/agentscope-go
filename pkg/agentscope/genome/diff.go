@@ -133,7 +133,11 @@ func fragmentEqual(a, b *Fragment) bool {
 }
 
 func canonicalFragment(f *Fragment) ([]byte, error) {
-	raw, err := json.Marshal(f)
+	n := *f
+	if len(n.Spec) == 0 {
+		n.Spec = nil // an empty Spec marshals as null, like a nil one
+	}
+	raw, err := json.Marshal(&n)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +147,9 @@ func canonicalFragment(f *Fragment) ([]byte, error) {
 func cloneFragment(f *Fragment) *Fragment {
 	c := *f
 	c.Spec = slices.Clone(f.Spec)
+	if len(c.Spec) == 0 {
+		c.Spec = nil
+	}
 	c.Capability.Effects = slices.Clone(f.Capability.Effects)
 	c.Capability.Resources = slices.Clone(f.Capability.Resources)
 	return &c

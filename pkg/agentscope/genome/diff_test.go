@@ -173,3 +173,30 @@ func TestChangedKeysCrossType(t *testing.T) {
 		t.Fatalf("ChangedKeys = %v, want %v (type-qualified, no cross-type collision)", keys, want)
 	}
 }
+
+func TestDiffEmptySpec(t *testing.T) {
+	g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+		{Key: "p", Kind: KindPrompt, Spec: json.RawMessage{}},
+	}}
+	if d := Diff(g, g); !d.Empty() {
+		t.Fatalf("self-diff with empty Spec not empty: %+v", d.Changes)
+	}
+	if _, err := Diff(g, g).Hash(); err != nil {
+		t.Fatalf("self-diff Hash fails for empty Spec: %v", err)
+	}
+	empty := &Genome{SchemaVersion: SchemaVersion}
+	d := Diff(empty, g)
+	if len(d.Changes) != 1 || d.Changes[0].Op != OpAdd {
+		t.Fatalf("add empty Spec: %+v", d.Changes)
+	}
+	if _, err := d.Hash(); err != nil {
+		t.Fatalf("add diff Hash fails: %v", err)
+	}
+	d2 := Diff(g, empty)
+	if len(d2.Changes) != 1 || d2.Changes[0].Op != OpRemove {
+		t.Fatalf("remove empty Spec: %+v", d2.Changes)
+	}
+	if _, err := d2.Hash(); err != nil {
+		t.Fatalf("remove diff Hash fails: %v", err)
+	}
+}
