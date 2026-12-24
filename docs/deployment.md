@@ -171,11 +171,14 @@ Leverage Daytona for development-oriented sandbox environments:
 
 ```go
 ws, _ := workspace.NewDaytonaWorkspace(workspace.DaytonaConfig{
-    BaseURL:     "https://daytona.example.com",
+    BaseURL:     "https://app.daytona.io/api",
     APIKey:      os.Getenv("DAYTONA_API_KEY"),
-    WorkspaceID: "my-workspace",
+    WorkspaceID: "my-sandbox",
 })
 ```
+
+See [Daytona workspace](daytona.md) for the toolbox routes, command output
+mapping and current lifetime limitations.
 
 ### Apple Container Workspace
 
