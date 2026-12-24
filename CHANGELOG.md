@@ -11,6 +11,16 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Behavior genome substrate
+
+- Experimental `genome` package reifies agent behavior into a versioned,
+  content-addressed `Genome` with fragment and manifest `Diff` and a `Parent`
+  lineage link (`Seal`, `Validate`, `VerifyID`). `GenomeDiff` carries a manifest
+  section (included in `Hash`) and a `ChangedKeys` helper; dependencies name the
+  fragment they back, and the `manifest.` key prefix is reserved. This is the
+  substrate for the self-evolving agent RFC (#306, item 1): reification and diff
+  only — no evolution, flow-type checking, promotion gate, or memory evolution yet.
+
 ### Fixed — forced final summary tool schemas, fork capture, and tool-choice none
 
 - `UnifiedAgent` now sends the active toolkit schemas alongside
@@ -23,7 +33,9 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `tool_config.function_calling_config` (`"none"` -> `"NONE"`, `"auto"` ->
   `"AUTO"`, `"required"` / whitelist / named tool -> `"ANY"`), and
   `OllamaNativeChatModel` omits `tools` without logging a warning when
-  `ToolChoice.Mode == "none"`.
+  `ToolChoice.Mode == "none"`. Gemini requests used to drop the tool choice,
+  so the attempts of `model.GenerateStructuredOutput` that require a tool call
+  now force it there too.
 
 ### Added — Completed-reply checkpoint history
 

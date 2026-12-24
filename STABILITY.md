@@ -41,7 +41,7 @@ they are graded. That list includes `workspace`, `schedule`, `rag`,
 `rag/parser`, `middleware`, `storage`, `mcp`, `embedding`,
 `audit`, `device`, `metrics`, `replay`, `bench`, `wasm`, `hotreload`, `a2a`,
 `messagebus`, `pipeline`, `session`, `prompt`, `team`, `webui`, `access`,
-`resilience` and `tracing`. The 2026-09 sync batch added exported API to five of
+`resilience`, `tracing` and `genome`. The 2026-09 sync batch added exported API to five of
 them: `workspace.ExecPathResolver`, `schedule.TaskRemover`, `rag.Document.Score`
 and `rag.NewLLMReranker`, `rag/parser` `Unit` plus `Validate`, and `middleware`
 `WithRepetitionErrorThreshold` plus `WithRepetitionErrorHint`.
