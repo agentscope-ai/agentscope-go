@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -283,6 +284,9 @@ func TestFileProvenanceReplayParentSeq(t *testing.T) {
 }
 
 func TestFileProvenanceDeletedFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows blocks deleting an open file, so the external-deletion scenario cannot occur")
+	}
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "prov.jsonl")
 	s, err := OpenFileProvenanceStore(path, WithoutProvenanceSync())
@@ -361,6 +365,9 @@ func TestFileProvenanceReadOnly(t *testing.T) {
 }
 
 func TestFileProvenanceSameFileReplace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows blocks renaming over an open file, so the external-replacement scenario cannot occur")
+	}
 	ctx := context.Background()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "prov.jsonl")
