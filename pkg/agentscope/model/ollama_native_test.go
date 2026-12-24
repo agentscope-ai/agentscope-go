@@ -736,6 +736,19 @@ func TestOllamaNative_WireFormat_ToolChoice(t *testing.T) {
 	if !strings.Contains(raw, "get_weather") {
 		t.Errorf("whitelisted tool missing: %s", raw)
 	}
+
+	// Mode "none" omits tools on the wire (the native endpoint has no tool_choice field).
+	captured = nil
+	if _, err := m.Chat(context.Background(), testMessages(),
+		WithTools(ollamaNativeToolSchemas()),
+		WithToolChoice(&ToolChoice{Mode: "none"}),
+	); err != nil {
+		t.Fatalf("Chat(none): %v", err)
+	}
+	rawNone := string(captured)
+	if strings.Contains(rawNone, `"tools"`) || strings.Contains(rawNone, "get_weather") || strings.Contains(rawNone, "get_time") {
+		t.Errorf("tool_choice=none must omit tools on the native endpoint: %s", rawNone)
+	}
 }
 
 func TestOllamaNative_EmptyMessages(t *testing.T) {

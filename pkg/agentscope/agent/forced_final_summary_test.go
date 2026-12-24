@@ -2,13 +2,18 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/middleware"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
 )
 
@@ -18,6 +23,7 @@ import (
 type recordingLoopModel struct {
 	mu      sync.Mutex
 	choices []string
+	tools   [][]model.ToolSchema
 	calls   int
 }
 
@@ -33,6 +39,7 @@ func (m *recordingLoopModel) Chat(_ context.Context, _ []*message.Msg, opts ...m
 		mode = co.ToolChoice.Mode
 	}
 	m.choices = append(m.choices, mode)
+	m.tools = append(m.tools, append([]model.ToolSchema(nil), co.Tools...))
 	n := m.calls
 	m.mu.Unlock()
 
@@ -100,5 +107,60 @@ func TestForcedFinalSummaryAfterMaxIters(t *testing.T) {
 	}
 	if !sawSummaryText {
 		t.Error("forced summary text was not streamed to consumers")
+	}
+}
+
+// ctxReplacingMiddleware replaces ctx with a fresh context.Background() on
+// every model call, proving forcedFinalSummary's capture suppression does not
+// rely on context values surviving middleware.
+type ctxReplacingMiddleware struct{ middleware.BaseMiddleware }
+
+func (ctxReplacingMiddleware) OnModelCall(_ context.Context, in *middleware.ModelCallInput, next middleware.ModelCallHandler) (*model.ChatResponse, error) {
+	return next(context.Background(), in)
+}
+
+func TestForcedFinalSummaryKeepsToolsAndPreservesForkCapture(t *testing.T) {
+	mock := &recordingLoopModel{}
+	tk := tool.NewToolkit(tool.NewFunctionTool("ghost_tool", "noop", json.RawMessage(`{"type":"object"}`),
+		func(context.Context, map[string]any) (any, error) { return "ok", nil }))
+	a := NewUnifiedAgent("maxit", "sys", mock,
+		WithToolkit(tk),
+		WithPermissionContext(permission.NewContext(permission.ModeBypass)),
+		WithReactConfig(ReactConfig{MaxIters: 2}),
+		WithForkCapture(),
+		WithMiddlewares(&ctxReplacingMiddleware{}),
+	)
+	if _, err := a.Reply(context.Background(), "do work"); err != nil {
+		t.Fatal(err)
+	}
+
+	mock.mu.Lock()
+	if mock.calls != 3 {
+		t.Fatalf("model calls = %d, want 3", mock.calls)
+	}
+	if mock.choices[2] != "none" {
+		t.Errorf("forced call ToolChoice = %q, want none", mock.choices[2])
+	}
+	if len(mock.tools[0]) != 1 || len(mock.tools[2]) != 1 || mock.tools[2][0].Function.Name != "ghost_tool" {
+		t.Errorf("forced call tools = %+v, want same tools as loop (%+v)", mock.tools[2], mock.tools[0])
+	}
+	mock.mu.Unlock()
+
+	snap, err := a.ForkSnapshot()
+	if err != nil {
+		t.Fatalf("ForkSnapshot after forcedFinalSummary failed: %v", err)
+	}
+	if len(snap.Tools) != 1 || snap.Tools[0].Function.Name != "ghost_tool" {
+		t.Errorf("snap.Tools = %+v, want [ghost_tool]", snap.Tools)
+	}
+	if snap.toolChoice != nil {
+		t.Errorf("snap.toolChoice = %+v, want nil (main loop's toolChoice)", snap.toolChoice)
+	}
+	raw, _ := json.Marshal(snap.Messages)
+	if strings.Contains(string(raw), "maximum of 2 reasoning-acting iterations") {
+		t.Errorf("ForkSnapshot was poisoned with forcedFinalSummary's ephemeral system reminder: %s", raw)
+	}
+	if !strings.Contains(string(raw), "final summary of work") {
+		t.Errorf("ForkSnapshot missing forced finalization assistant text: %s", raw)
 	}
 }

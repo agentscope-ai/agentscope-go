@@ -233,9 +233,37 @@ func (m *GeminiChatModel) buildRequest(msgs []*message.Msg, callOpts *CallOption
 			})
 		}
 		req.Tools = []geminiTool{{FunctionDeclarations: funcs}}
+		if callOpts.ToolChoice != nil {
+			req.ToolConfig = formatToolConfigGemini(callOpts.ToolChoice)
+		}
 	}
 
 	return req, nil
+}
+
+func formatToolConfigGemini(tc *ToolChoice) *geminiToolConfig {
+	if tc == nil {
+		return nil
+	}
+	var cfg *geminiFunctionCallingConfig
+	switch tc.Mode {
+	case "none":
+		cfg = &geminiFunctionCallingConfig{Mode: "NONE"}
+	case "auto":
+		cfg = &geminiFunctionCallingConfig{Mode: "AUTO"}
+	case "required":
+		cfg = &geminiFunctionCallingConfig{Mode: "ANY", AllowedFunctionNames: append([]string(nil), tc.Tools...)}
+	case "":
+		if len(tc.Tools) > 0 {
+			cfg = &geminiFunctionCallingConfig{Mode: "ANY", AllowedFunctionNames: append([]string(nil), tc.Tools...)}
+		}
+	default:
+		cfg = &geminiFunctionCallingConfig{Mode: "ANY", AllowedFunctionNames: []string{tc.Mode}}
+	}
+	if cfg == nil {
+		return nil
+	}
+	return &geminiToolConfig{FunctionCallingConfig: cfg}
 }
 
 // appendGeminiMessage renders a stored message without changing its blocks.
@@ -359,6 +387,16 @@ type geminiRequest struct {
 	SystemInstruction *geminiContent          `json:"system_instruction,omitempty"`
 	GenerationConfig  *geminiGenerationConfig `json:"generation_config,omitempty"`
 	Tools             []geminiTool            `json:"tools,omitempty"`
+	ToolConfig        *geminiToolConfig       `json:"tool_config,omitempty"`
+}
+
+type geminiToolConfig struct {
+	FunctionCallingConfig *geminiFunctionCallingConfig `json:"function_calling_config,omitempty"`
+}
+
+type geminiFunctionCallingConfig struct {
+	Mode                 string   `json:"mode,omitempty"`
+	AllowedFunctionNames []string `json:"allowed_function_names,omitempty"`
 }
 
 type geminiContent struct {

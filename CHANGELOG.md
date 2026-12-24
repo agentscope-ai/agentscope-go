@@ -11,6 +11,20 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — forced final summary tool schemas, fork capture, and tool-choice none
+
+- `UnifiedAgent` now sends the active toolkit schemas alongside
+  `ToolChoice: "none"` on its max-iterations forced final summary call and
+  suppresses `WithForkCapture` recording for that fallback call, keeping the
+  prompt prefix aligned with normal rounds and preventing subsequent
+  `ForkSnapshot`/`ForkSummary` calls from inheriting `ToolChoice: "none"` or
+  the ephemeral max-iterations reminder.
+- `GeminiChatModel` now maps `model.ToolChoice` to Gemini
+  `tool_config.function_calling_config` (`"none"` -> `"NONE"`, `"auto"` ->
+  `"AUTO"`, `"required"` / whitelist / named tool -> `"ANY"`), and
+  `OllamaNativeChatModel` omits `tools` without logging a warning when
+  `ToolChoice.Mode == "none"`.
+
 ### Added — Completed-reply checkpoint history
 
 - Opt in to bounded in-memory checkpoint revisions and fork one into a fresh
