@@ -85,6 +85,15 @@ const (
 	EffectPrivileged         Effect = "privileged"
 )
 
+func (e Effect) valid() bool {
+	switch e {
+	case EffectReadOnly, EffectLocalWrite, EffectNetwork, EffectExternalSideEffect, EffectPrivileged:
+		return true
+	default:
+		return false
+	}
+}
+
 // CapabilityDesc describes a fragment's effects and the resources it touches.
 // Slice 1 hashes it as part of the fragment content; flow labels and
 // declassification rules arrive with item 2.
@@ -249,6 +258,11 @@ func validateFragments(frags []Fragment) error {
 		seen[f.Key] = struct{}{}
 		if !f.Kind.valid() {
 			return fmt.Errorf("%w: fragment %q has unknown kind %q", ErrMalformed, f.Key, f.Kind)
+		}
+		for _, eff := range f.Capability.Effects {
+			if !eff.valid() {
+				return fmt.Errorf("%w: fragment %q has unknown effect %q", ErrMalformed, f.Key, eff)
+			}
 		}
 		if len(f.Spec) != 0 && !json.Valid(f.Spec) {
 			return fmt.Errorf("%w: fragment %q spec is not valid JSON", ErrMalformed, f.Key)
@@ -530,6 +544,7 @@ func cloneNonNil[T any](s []T) []T {
 // differ only in a shadowed key would otherwise share a content address.
 func rejectDuplicateKeys(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	type frame struct {
 		object    bool
 		keys      map[string]struct{}

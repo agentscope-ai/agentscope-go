@@ -438,3 +438,46 @@ func TestSealUnknownFragmentName(t *testing.T) {
 		t.Fatalf("Fragment naming no fragment accepted: %v", err)
 	}
 }
+
+func TestSealMixedNamedUnnamedCollision(t *testing.T) {
+	// A named dep (Fragment "workspace") and an unnamed dep (Provider "workspace")
+	// share the effective Diff key; Seal must reject the collision.
+	g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{promptFragment("workspace", "x")},
+		Manifest: DependencyManifest{Models: []ModelDep{
+			{Provider: "p", Fragment: "workspace"},
+			{Provider: "workspace"},
+		}}}
+	if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("mixed named/unnamed key collision accepted: %v", err)
+	}
+}
+
+func TestSealRejectsUnknownEffect(t *testing.T) {
+	g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+		{Key: "t", Kind: KindTool, Capability: CapabilityDesc{Effects: []Effect{"local_wirte"}}},
+	}}
+	if _, err := Seal(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("unknown effect accepted by Seal: %v", err)
+	}
+	if err := Validate(g); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("unknown effect accepted by Validate: %v", err)
+	}
+	ok := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+		{Key: "t", Kind: KindTool, Capability: CapabilityDesc{Effects: []Effect{EffectLocalWrite, EffectNetwork}}},
+	}}
+	if _, err := Seal(ok); err != nil {
+		t.Fatalf("known effects rejected: %v", err)
+	}
+}
+
+func TestSealLargeNumber(t *testing.T) {
+	g := &Genome{SchemaVersion: SchemaVersion, Fragments: []Fragment{
+		{Key: "c", Kind: KindConfig, Spec: json.RawMessage(`{"n":1e400}`)},
+	}}
+	if _, err := Seal(g); err != nil {
+		t.Fatalf("large number rejected by Seal: %v", err)
+	}
+	if err := Validate(g); err != nil {
+		t.Fatalf("large number rejected by Validate: %v", err)
+	}
+}

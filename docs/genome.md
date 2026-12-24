@@ -66,14 +66,15 @@ slices in this slice; both are deliberate, documented tradeoffs.
 
 `Seal` and `Validate` agree on input validity: a spec must be a single complete
 JSON value (trailing data is rejected), and repeated object keys are rejected as
-malformed so a shadowed key cannot silently change meaning. Invalid UTF-8 and
-unpaired `\u` surrogates are rejected too, so a spec cannot silently canonicalize
-to a different meaning. A nil and an empty fragment list (or manifest list)
-normalize to the same address.
+malformed so a shadowed key cannot silently change meaning. Unknown fragment
+kinds and capability effects are rejected (catching typos), as are invalid UTF-8
+and unpaired `\u` surrogates, so a spec cannot silently canonicalize to a
+different meaning. A nil and an empty fragment list (or manifest list) normalize
+to the same address.
 
 `Validate` checks schema and structure; `VerifyID` additionally recomputes the
 address and returns `ErrCorruptGenome` on tampering. Errors are `ErrSchema`
-(unknown schema), `ErrMalformed` (empty/duplicate key, unknown kind, invalid spec
+(unknown schema), `ErrMalformed` (empty/duplicate key, unknown kind/effect, invalid spec
 JSON), and `ErrCorruptGenome`.
 
 ## Diff
