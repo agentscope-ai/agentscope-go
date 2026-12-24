@@ -298,10 +298,15 @@ writes when a takeover would no longer fit, not on a timer.
 
 The cloud's own history is handled the same way as the peer summary, from the
 same last request. The first notes are written once the cloud's input reaches
-10,000 tokens, in fixed sections: task, current state, files and identifiers,
-decisions, errors and fixes, next steps. Each 5,000 tokens of growth, an
+`SummaryPolicy.OwnInit` (default `max(10,000, CompactAt/2)` when the
+participant reports a compaction line, else 10,000; negative turns own notes
+off), in fixed sections: task, current state, files and identifiers,
+decisions, errors and fixes, next steps. Each `OwnEvery` tokens of growth
+(default `max(5,000, CompactAt/16)` when `CompactAt` is known, else 5,000), an
 update fork receives the current notes and answers only with FIND/REPLACE
 edits or `NO CHANGES`. An answer that is neither never replaces the notes.
+When a fork job runs both a peer summary and own notes, the peer summary
+finishes and unblocks any waiting handover before own notes run sequentially.
 
 The notes are not applied when written. The Coordinator offers them to the
 agent (`OfferSummary`), which saves the offer with its state and installs it

@@ -99,14 +99,17 @@ type SummaryPolicy struct {
 	PeerPrompt string
 	// PeerMaxTokens defaults to twice the target's SummaryBudget, at least 512.
 	PeerMaxTokens int
-	// OwnInit and OwnEvery schedule a cloud participant's own notes the way
-	// Claude Code schedules its session memory: the first notes once its
-	// input reaches OwnInit (default 10000 tokens), then an update whenever
-	// the input grew OwnEvery (default 5000) since the last one, checked at
-	// the end of each reply. An update edits the previous notes
-	// (OwnUpdatePrompt). The notes are not applied when written: the
-	// participant holds them and installs them, without a model call, when
-	// its context reaches its compaction line (Forker.OfferOwnSummary).
+	// OwnInit and OwnEvery schedule a cloud participant's own notes: the first
+	// notes once its input reaches OwnInit, then an update whenever the input
+	// grew OwnEvery since the last one, checked at the end of each reply. A
+	// negative OwnInit turns own notes off. Zero OwnInit defaults to
+	// max(10000, CompactAt/2) when the participant reports a compaction line
+	// (else 10000); zero or negative OwnEvery defaults to
+	// max(5000, CompactAt/16) when CompactAt is known (else 5000). An update
+	// edits the previous notes (OwnUpdatePrompt). The notes are not applied
+	// when written: the participant holds them and installs them, without a
+	// model call, when its context reaches its compaction line
+	// (Forker.OfferOwnSummary).
 	OwnInit  int
 	OwnEvery int
 	// OwnPrompt asks for the first notes; it defaults to DefaultOwnPrompt.
@@ -488,11 +491,8 @@ func (cfg *Config) normalize() error {
 	if s.PeerPrompt == "" {
 		s.PeerPrompt = DefaultPeerPrompt
 	}
-	if s.OwnInit <= 0 {
-		s.OwnInit = defaultOwnInit
-	}
-	if s.OwnEvery <= 0 {
-		s.OwnEvery = defaultOwnEvery
+	if s.OwnEvery < 0 {
+		s.OwnEvery = 0
 	}
 	if s.OwnPrompt == "" {
 		s.OwnPrompt = DefaultOwnPrompt

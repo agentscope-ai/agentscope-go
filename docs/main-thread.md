@@ -355,9 +355,13 @@ it writes.
   sealed entry, excluding entries written by others after the cloud's cursor.
 * **Own notes (for the cloud).** The forker also writes notes for the
   cloud's own window once its input reaches `SummaryPolicy.OwnInit` (default
-  10,000 tokens), updated whenever the input grew `OwnEvery` (default 5,000).
-  The Coordinator offers them to the cloud (`Forker.OfferOwnSummary`), which
-  installs them at its own compaction line. Notes are offered only once a
+  `max(10,000, CompactAt/2)` when the participant reports a compaction line,
+  else 10,000; negative turns own notes off), updated whenever the input grew
+  `OwnEvery` (default `max(5,000, CompactAt/16)` when `CompactAt` is known,
+  else 5,000). When a job runs both a peer summary and own notes, the peer
+  summary finishes and unblocks any waiting handover first, and the own notes
+  follow. The Coordinator offers them to the cloud (`Forker.OfferOwnSummary`),
+  which installs them at its own compaction line. Notes are offered only once a
   peer summary covers their snapshot: once they replace the history, its tool
   work could no longer reach the edge. A `UnifiedAgent` saves the offer with
   its state (`UnifiedAgent.OfferSummary`), so a team master rebuilt for the

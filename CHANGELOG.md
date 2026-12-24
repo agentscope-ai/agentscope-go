@@ -11,6 +11,16 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Main Thread own-note scheduling and sequential peer-before-own forks
+
+- `thread.Coordinator` now scales default `SummaryPolicy.OwnInit`
+  (`max(10000, CompactAt/2)`) and `OwnEvery` (`max(5000, CompactAt/16)`) with
+  the participant's reported compaction line (`OwnInit < 0` disables own
+  notes), avoiding unused own-note forks on large-window cloud models.
+- When a fork job runs both a peer summary and own notes, `Coordinator` now
+  finishes the peer summary (and unblocks waiting edge handovers) before
+  starting own notes sequentially.
+
 ### Added — Completed-reply checkpoint history
 
 - Opt in to bounded in-memory checkpoint revisions and fork one into a fresh
