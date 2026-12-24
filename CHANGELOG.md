@@ -31,11 +31,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   the ephemeral max-iterations reminder.
 - `GeminiChatModel` now maps `model.ToolChoice` to Gemini
   `tool_config.function_calling_config` (`"none"` -> `"NONE"`, `"auto"` ->
-  `"AUTO"`, `"required"` / whitelist / named tool -> `"ANY"`), and
-  `OllamaNativeChatModel` omits `tools` without logging a warning when
-  `ToolChoice.Mode == "none"`. Gemini requests used to drop the tool choice,
-  so the attempts of `model.GenerateStructuredOutput` that require a tool call
-  now force it there too.
+  `"AUTO"`, `"required"` / named tool -> `"ANY"`), filters the declared
+  functions by a `ToolChoice.Tools` whitelist in the default and `"auto"`
+  modes, and `OllamaNativeChatModel` omits `tools` without logging a warning
+  when `ToolChoice.Mode == "none"`. Gemini requests used to drop the tool
+  choice, so the attempts of `model.GenerateStructuredOutput` that require a
+  tool call now force it there too, and fall back to `"auto"` when Gemini
+  rejects the forced call.
 
 ### Added — Completed-reply checkpoint history
 

@@ -282,10 +282,12 @@ The adapter targets the Gemini Developer API. Custom `BaseURL` endpoints must
 accept these ID fields; Vertex-style endpoint compatibility is not guaranteed.
 When tools are supplied, `model.WithToolChoice` maps to
 `tool_config.function_calling_config` (`"none"` -> `"NONE"`, `"auto"` ->
-`"AUTO"`, `"required"` / whitelist / named tool -> `"ANY"` with
-`allowed_function_names` when specified). The attempts of
-`model.GenerateStructuredOutput` that require a tool call therefore force it on
-Gemini too.
+`"AUTO"`, `"required"` / named tool -> `"ANY"`, with a `Tools` whitelist or the
+named tool in `allowed_function_names`). In the default and `"auto"` modes a
+`Tools` whitelist filters the declared functions and the call stays optional.
+The attempts of `model.GenerateStructuredOutput` that require a tool call force
+it on Gemini too; when Gemini answers a forced call with HTTP 400, which it may
+do for a large or deeply nested schema, the next attempt uses `"auto"`.
 
 #### Gemini thinking (v2.0.12)
 
