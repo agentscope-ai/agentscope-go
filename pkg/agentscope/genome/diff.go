@@ -149,8 +149,8 @@ func cloneFragment(f *Fragment) *Fragment {
 }
 
 // ChangedKeys returns every key a derive/rollback changed: fragment keys plus
-// manifest pseudo-keys (ManifestKeyPrefix + the fragment a dependency backs),
-// sorted and deduplicated. Callers can pass it straight to ProvenanceEntry.
+// type-qualified manifest pseudo-keys (ManifestKeyPrefix + type + "." + the key
+// the dependency is identified by), sorted and deduplicated. Callers can pass it straight to ProvenanceEntry.
 // ChangedKeys instead of writing keys by hand.
 func (d GenomeDiff) ChangedKeys() []string {
 	var keys []string
