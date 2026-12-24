@@ -444,3 +444,46 @@ func TestFileProvenanceReplayUnicode(t *testing.T) {
 		}
 	}
 }
+
+func TestFileProvenanceCrossDirAliasLock(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "a")
+	dirB := filepath.Join(root, "b")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dirA, "log")
+	s1, err := OpenFileProvenanceStore(log, WithoutProvenanceSync())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+	alias := filepath.Join(dirB, "alias")
+	if err := os.Link(log, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFileProvenanceStore(alias, WithoutProvenanceSync()); !errors.Is(err, ErrProvenanceLocked) {
+		t.Fatalf("cross-dir hard-link alias second writer = %v, want ErrProvenanceLocked", err)
+	}
+}
+
+func TestFileProvenanceUnterminatedUnicode(t *testing.T) {
+	for _, rec := range []string{
+		"{\"v\":1,\"seq\":1,\"kind\":\"capture\",\"genome_id\":\"\\ud800\"}",
+		"{\"v\":1,\"seq\":1,\"kind\":\"capture\",\"genome_id\":\"\xff\"}",
+	} {
+		path := filepath.Join(t.TempDir(), "prov.jsonl")
+		if err := os.WriteFile(path, []byte(rec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenFileProvenanceStore(path, WithoutProvenanceSync()); !errors.Is(err, ErrProvenanceCorrupt) {
+			t.Fatalf("unterminated invalid-Unicode record (write open) = %v, want ErrProvenanceCorrupt", err)
+		}
+		if _, err := OpenFileProvenanceStoreReadOnly(path, WithoutProvenanceSync()); !errors.Is(err, ErrProvenanceCorrupt) {
+			t.Fatalf("unterminated invalid-Unicode record (read-only) = %v, want ErrProvenanceCorrupt", err)
+		}
+	}
+}

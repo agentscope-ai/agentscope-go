@@ -49,6 +49,17 @@ type FileProvenanceStore struct {
 
 var _ ProvenanceStore = (*FileProvenanceStore)(nil)
 
+// provenanceLockPath returns a lock file named by the log's file identity in a
+// shared directory, so aliases of the same file in different directories still
+// share one lock (a per-directory lock file would not).
+func provenanceLockPath(identity string) (string, error) {
+	dir := filepath.Join(os.TempDir(), "agentscope-genome-locks")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, identity+".lock"), nil
+}
+
 // OpenFileProvenanceStore opens or creates the log at path and replays it. A
 // final line that does not parse is a torn write and is truncated away; any
 // other unreadable line, or entries whose seqs are not contiguous from 1, fail
@@ -79,7 +90,12 @@ func OpenFileProvenanceStore(path string, opts ...ProvenanceOption) (*FileProven
 		_ = f.Close()
 		return nil, fmt.Errorf("genome: identify provenance log: %w", err)
 	}
-	lockFile, err := acquireProvenanceLock(filepath.Join(dir, "."+identity+".lock"))
+	lockPath, err := provenanceLockPath(identity)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("genome: provenance lock path: %w", err)
+	}
+	lockFile, err := acquireProvenanceLock(lockPath)
 	if err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("%w: %s: %w", ErrProvenanceLocked, path, err)
@@ -161,20 +177,18 @@ func replayProvenance(state *provenanceState, data []byte) (int64, error) {
 			end, next = pos+i, pos+i+1
 		}
 		line := data[pos:end]
-		if end < len(data) {
-			// A complete (newline-terminated) line must be valid UTF-8 without
-			// unpaired surrogates before decoding, which would otherwise rewrite
-			// invalid input to U+FFFD silently. Only an incomplete final line is
-			// treated as a torn tail below.
-			if err := rejectInvalidUnicode(line); err != nil {
-				return 0, fmt.Errorf("%w: line %d: %w", ErrProvenanceCorrupt, lineNo, err)
-			}
-		}
 		var e ProvenanceEntry
 		if err := json.Unmarshal(line, &e); err != nil {
 			if next >= len(data) {
 				return int64(pos), nil
 			}
+			return 0, fmt.Errorf("%w: line %d: %w", ErrProvenanceCorrupt, lineNo, err)
+		}
+		// A parseable record — newline-terminated or a complete-but-unterminated
+		// final record — must be valid UTF-8 without unpaired surrogates; decoding
+		// would otherwise rewrite invalid input to U+FFFD silently. Only an
+		// unparseable final line is a genuinely torn tail (handled above).
+		if err := rejectInvalidUnicode(line); err != nil {
 			return 0, fmt.Errorf("%w: line %d: %w", ErrProvenanceCorrupt, lineNo, err)
 		}
 		if err := validateProvenance(&e); err != nil {
