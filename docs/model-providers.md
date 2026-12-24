@@ -283,7 +283,9 @@ accept these ID fields; Vertex-style endpoint compatibility is not guaranteed.
 When tools are supplied, `model.WithToolChoice` maps to
 `tool_config.function_calling_config` (`"none"` -> `"NONE"`, `"auto"` ->
 `"AUTO"`, `"required"` / whitelist / named tool -> `"ANY"` with
-`allowed_function_names` when specified).
+`allowed_function_names` when specified). The attempts of
+`model.GenerateStructuredOutput` that require a tool call therefore force it on
+Gemini too.
 
 #### Gemini thinking (v2.0.12)
 

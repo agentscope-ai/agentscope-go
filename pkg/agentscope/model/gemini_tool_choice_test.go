@@ -49,8 +49,13 @@ func TestGeminiWireFormatToolChoice(t *testing.T) {
 		{"no tools omits tool_config even with choice", nil, &ToolChoice{Mode: "none"}, true, "", nil},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for i := range 2 * len(cases) {
+		tc, stream := cases[i/2], i%2 == 1
+		name := tc.name + "/chat"
+		if stream {
+			name = tc.name + "/stream"
+		}
+		t.Run(name, func(t *testing.T) {
 			var gotReq geminiRequest
 			var rawWire map[string]any
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,8 +67,14 @@ func TestGeminiWireFormatToolChoice(t *testing.T) {
 				}
 				_ = json.Unmarshal(body, &gotReq)
 				_ = json.Unmarshal(body, &rawWire)
+				const resp = `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("data: " + resp + "\n\n"))
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`))
+				_, _ = w.Write([]byte(resp))
 			}))
 			t.Cleanup(srv.Close)
 
@@ -78,7 +89,18 @@ func TestGeminiWireFormatToolChoice(t *testing.T) {
 			if tc.choice != nil {
 				opts = append(opts, WithToolChoice(tc.choice))
 			}
-			if _, err := m.Chat(context.Background(), []*message.Msg{message.UserMsg("u", "hi")}, opts...); err != nil {
+			msgs := []*message.Msg{message.UserMsg("u", "hi")}
+			if stream {
+				ch, err := m.ChatStream(context.Background(), msgs, opts...)
+				if err != nil {
+					t.Fatalf("ChatStream: %v", err)
+				}
+				for r := range ch {
+					if r.Error != nil {
+						t.Fatalf("ChatStream response: %v", r.Error)
+					}
+				}
+			} else if _, err := m.Chat(context.Background(), msgs, opts...); err != nil {
 				t.Fatalf("Chat: %v", err)
 			}
 			if tc.wantNil {
