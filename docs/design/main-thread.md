@@ -282,7 +282,9 @@ marked `Lossy`. Notes over `OwnMaxTokens` are cut the same way.
 At the end of a cloud reply, the Coordinator measures what a handover would
 bring the edge: its newest peer summary, the entries after it, and what the
 reply added. When that reaches `PeerRatio` (0.8) of the edge's window, the
-peer fork writes a new summary. A transfer to the edge also forces one. The
+peer fork writes a new summary. A transfer to the edge also forces one, unless
+the cloud is still writing its own notes: a participant runs one fork job at a
+time, and that handover uses the newest summary and the entries after it. The
 rule aims to let the edge take over within its window, failover included,
 without waiting for a fork. It predicts the next reply's growth from the last
 one, so it is an estimate, not a bound: a reply that grows faster, a failed
@@ -510,7 +512,7 @@ reports the right cursor before its first activation.
 | Crossing the boundary | Members cannot transfer or assign across the boundary. A need for device work goes back to the master, which assigns it |
 | Publishing | A member's result is a tool result in the master's context; the master decides what to publish. Member tool calls appear in the digest as `member/tool` |
 | Ledger | Member usage is recorded under the cloud participant, by path |
-| Summaries | Forks start only from the master; members' work reaches a summary through the master's context. Notes that finish after the next activation has built its master are offered to that master, which matches them by message ID |
+| Summaries | Forks start only from the master; members' work reaches a summary through the master's context. The next activation does not wait for notes still to be written: the master that took their snapshot writes them, and they are offered to the new master, which matches them by message ID |
 | Handed-off ends | `TeamRun` treats the leader's `ReplyHandedOff` as a normal end |
 | Recovery | The master is rebuilt from its checkpoint; after a crash it gets the `restarted` input and checks the actual state (section 12) |
 

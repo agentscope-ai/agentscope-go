@@ -381,6 +381,46 @@ func TestTeamOfferReachesTheRebuiltMaster(t *testing.T) {
 	}
 }
 
+// TestTeamForkAfterTheMasterWasRebuilt: a fork may start only after the next
+// activation built a new master (own notes wait for the peer summary of
+// their job). It runs on the master that took the snapshot, and the notes
+// reach the new master.
+func TestTeamForkAfterTheMasterWasRebuilt(t *testing.T) {
+	ctx := context.Background()
+	f := newTeamFixture(t, teamOptions{master: queued(textResp("first"), textResp("second")), member: queued()})
+	activate(t, f.tp, foreground(1, "hi"), nil)
+	snap, err := f.tp.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	activate(t, f.tp, foreground(2, "again"), nil)
+	if len(f.masters) != 2 {
+		t.Fatalf("masters = %d", len(f.masters))
+	}
+	out, err := f.tp.Fork(ctx, snap, thread.ForkSpec{Prompt: "summarize"})
+	if err != nil || out.Text != "fork summary" || out.Calls != 1 {
+		t.Fatalf("fork = %+v %v", out, err)
+	}
+	if in := f.master.input(f.master.calls() - 1); !strings.Contains(in, "first") || strings.Contains(in, "again") {
+		t.Fatalf("the fork must read the snapshot's context: %q", in)
+	}
+	if err := f.tp.OfferOwnSummary(ctx, snap, out.Text); err != nil {
+		t.Fatalf("offer to the rebuilt master: %v", err)
+	}
+
+	other := newTeamFixture(t, teamOptions{master: queued(textResp("other")), member: queued()})
+	activate(t, other.tp, foreground(1, "hi"), nil)
+	foreign, err := other.tp.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]thread.Snapshot{"another participant's": foreign, "nil": nil} {
+		if out, err := f.tp.Fork(ctx, s, thread.ForkSpec{Prompt: "summarize"}); !errors.Is(err, thread.ErrNoSnapshot) || out.Calls != 0 {
+			t.Fatalf("a fork of %s snapshot = %+v %v", name, out, err)
+		}
+	}
+}
+
 func TestTeamHandedOffIsNormalEnd(t *testing.T) {
 	f := newTeamFixture(t, teamOptions{
 		master: queued(resp("Over to the edge.", call("t1", ToolTransfer, transferArgs("edge"))), textResp("must not run")),

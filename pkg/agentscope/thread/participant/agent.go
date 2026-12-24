@@ -326,7 +326,7 @@ func (p *AgentParticipant) SubmitUserConfirm(path string, result *event.UserConf
 // between can only make the cursor older than the snapshot, so a summary
 // built from it never claims entries the snapshot does not hold.
 func (p *AgentParticipant) Snapshot() (thread.Snapshot, error) {
-	return snapshotOf(p.agent)
+	return snapshotOf(p.agent, p.c)
 }
 
 // Fork asks the agent's model for a summary of snap. Its usage is returned,
@@ -345,6 +345,7 @@ func (p *AgentParticipant) OfferOwnSummary(ctx context.Context, snap thread.Snap
 
 // forkSnapshot is the thread.Snapshot of an agent participant.
 type forkSnapshot struct {
+	owner  *core // the participant that took it
 	agent  *agent.UnifiedAgent
 	snap   *agent.ForkSnapshot
 	cursor uint64
@@ -353,7 +354,7 @@ type forkSnapshot struct {
 // Cursor is the participant's thread cursor when the snapshot was taken.
 func (s *forkSnapshot) Cursor() uint64 { return s.cursor }
 
-func snapshotOf(a *agent.UnifiedAgent) (thread.Snapshot, error) {
+func snapshotOf(a *agent.UnifiedAgent, owner *core) (thread.Snapshot, error) {
 	cursor := a.ThreadView().Cursor
 	snap, err := a.ForkSnapshot()
 	if err != nil {
@@ -362,7 +363,7 @@ func snapshotOf(a *agent.UnifiedAgent) (thread.Snapshot, error) {
 		}
 		return nil, err
 	}
-	return &forkSnapshot{agent: a, snap: snap, cursor: cursor}, nil
+	return &forkSnapshot{owner: owner, agent: a, snap: snap, cursor: cursor}, nil
 }
 
 // ownSnapshot returns snap as a snapshot this participant took of a. A

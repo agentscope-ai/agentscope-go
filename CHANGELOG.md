@@ -36,7 +36,9 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   default, now disables own notes.
 - When a fork job runs both a peer summary and own notes, `Coordinator` now
   finishes the peer summary (and unblocks waiting edge handovers) before
-  starting own notes sequentially.
+  starting own notes sequentially. `participant.TeamParticipant.Fork` runs on
+  the master that took the snapshot, so notes that start after the next turn
+  built a new master are still written and offered to it.
 
 ### Changed
 
