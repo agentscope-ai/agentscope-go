@@ -245,7 +245,7 @@ documented defaults.
 | **What fills it** | Its own full context, with its own notes in place of older history | Peer summary, own summary, imports and the current turn | A fixed-size state |
 | **Summary written for it** | Own notes, capped at `OwnMaxTokens` (8,192) | Peer summary within `Descriptor.SummaryBudget`, or 5/6 of the summary total (2,560) | None; with `IncludeHistory` it reads the peer summary |
 | **Who writes it** | The cloud's own-notes fork | Peer summary: the cloud's peer fork. Own summary: the edge's synchronous compression | — |
-| **When** | First at 10,000 input tokens (`OwnInit`), then every 5,000 (`OwnEvery`); installed at the compaction line | When a handover's load reaches 80% of the edge window (`PeerRatio`), and on a transfer to the edge | Each query the earlier routing steps leave open |
+| **When** | First at `OwnInit` input tokens (default half the compaction line, at least 10,000), then every `OwnEvery` (default 1/16 of the line, at least 5,000); installed at the compaction line | When a handover's load reaches 80% of the edge window (`PeerRatio`), and on a transfer to the edge | Each query the earlier routing steps leave open |
 | **Summary total** | — | `ThreadSummaryTokens`: 3/8 of the window (3,072), shared by the own and the peer summary | Query 1,500; recent 1,500; participants 300; total 6,000 |
 | **Imports** | In full | Up to half the window, less what the edge already holds (`EdgeShare` 0.5); chunked, up to 8 rounds (`MaxRounds`), when that does not fit | — |
 | **Reads** | Every entry | Every entry | The query and descriptors; with `IncludeHistory`, also the peer summary, recent entries and lag |

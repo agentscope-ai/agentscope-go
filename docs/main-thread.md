@@ -204,8 +204,9 @@ returns the exact state for logs. The Coordinator records each classifier
 call in the ledger under the participant name `router`, kind `classifier`.
 
 The three windows involved are therefore bounded separately: the cloud's own
-window (own notes from 10,000 tokens), the edge's 8K window (peer summary and
-budgeted imports) and the classifier's prompt (fixed state budget).
+window (own notes, by default from half its compaction line and at least 10,000
+tokens), the edge's 8K window (peer summary and budgeted imports) and the
+classifier's prompt (fixed state budget).
 
 ## Handing the foreground over
 

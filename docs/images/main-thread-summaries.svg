@@ -35,7 +35,7 @@
 <text class="ts" x="522" y="106">same snapshot</text>
 <rect class="box" x="20" y="124" width="300" height="80" rx="4"/>
 <text class="tb" x="36" y="147">Own-notes fork</text>
-<text class="t" x="36" y="169">first at 10K input tokens, then every 5K</text>
+<text class="t" x="36" y="169">from half the compaction line, then every 1/16</text>
 <text class="ts" x="36" y="190">FIND/REPLACE edits; tool choice none</text>
 <rect class="box" x="345" y="124" width="335" height="80" rx="4"/>
 <text class="tb" x="361" y="147">Peer fork, for the edge</text>
