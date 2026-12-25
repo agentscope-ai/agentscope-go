@@ -69,3 +69,26 @@ func TestListMemoryToolCheckPermissions(t *testing.T) {
 		t.Fatalf("list_memory must be auto-allowed, got %v", d.Behavior)
 	}
 }
+
+func TestMemoryToolLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		v    any
+		def  int
+		want int
+	}{
+		{"absent", nil, 50, 50},
+		{"non-numeric", "many", 50, 50},
+		{"zero", float64(0), 50, 50},
+		{"negative", float64(-3), 50, 50},
+		{"positive", float64(7), 50, 7},
+		{"clamped", float64(1e9), 50, maxMemoryToolLimit},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := memoryToolLimit(tc.v, tc.def); got != tc.want {
+				t.Fatalf("memoryToolLimit(%v,%d) = %d, want %d", tc.v, tc.def, got, tc.want)
+			}
+		})
+	}
+}

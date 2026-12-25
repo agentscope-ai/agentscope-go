@@ -82,6 +82,24 @@ var listMemorySchema = json.RawMessage(`{
 	}
 }`)
 
+// maxMemoryToolLimit caps the limit argument of the memory tools so the
+// float64->int conversion cannot overflow a 32-bit int (CodeQL
+// go/incorrect-integer-conversion). A list/search beyond this is impractical.
+const maxMemoryToolLimit = 1000
+
+// memoryToolLimit parses a positive integer limit from a tool argument, falling
+// back to def when absent/invalid and clamping to maxMemoryToolLimit.
+func memoryToolLimit(v any, def int) int {
+	f, ok := v.(float64)
+	if !ok || f <= 0 {
+		return def
+	}
+	if f > maxMemoryToolLimit {
+		f = maxMemoryToolLimit
+	}
+	return int(f)
+}
+
 // SearchMemoryTool searches the memory store for relevant memories.
 type SearchMemoryTool struct {
 	tool.BaseTool
@@ -117,12 +135,7 @@ func (t *SearchMemoryTool) Execute(ctx context.Context, input map[string]any) (*
 		return tool.NewTextResponse("(no keywords supplied -- nothing to search)"), nil
 	}
 
-	limit := 5
-	if v, ok := input["limit"]; ok {
-		if f, ok := v.(float64); ok && f > 0 {
-			limit = int(f)
-		}
-	}
+	limit := memoryToolLimit(input["limit"], 5)
 
 	opts := &SearchOptions{TopK: limit}
 	if t.scoped && t.agentID != "" {
@@ -368,10 +381,7 @@ func newListMemoryTool(store MemoryStore, userID string) *ListMemoryTool {
 }
 
 func (t *ListMemoryTool) Execute(ctx context.Context, input map[string]any) (*tool.ToolResponse, error) {
-	limit := 50
-	if v, ok := input["limit"].(float64); ok && v > 0 {
-		limit = int(v)
-	}
+	limit := memoryToolLimit(input["limit"], 50)
 	mems, err := t.store.List(ctx, t.userID)
 	if err != nil {
 		return tool.NewErrorResponse(fmt.Errorf("failed to list memories: %w", err)), nil
