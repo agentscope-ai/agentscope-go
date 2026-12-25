@@ -116,7 +116,7 @@ func TestNewMemoryToolsIncludesDelete(t *testing.T) {
 	for _, tl := range tools {
 		names[tl.Name()] = true
 	}
-	for _, want := range []string{"search_memory", "add_memory", "delete_memory", "edit_memory"} {
+	for _, want := range []string{"search_memory", "add_memory", "delete_memory", "edit_memory", "list_memory"} {
 		if !names[want] {
 			t.Fatalf("NewMemoryTools missing %q (got %v)", want, names)
 		}

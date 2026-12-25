@@ -71,6 +71,17 @@ var editMemorySchema = json.RawMessage(`{
 	"required": ["id", "content"]
 }`)
 
+var listMemorySchema = json.RawMessage(`{
+	"type": "object",
+	"properties": {
+		"limit": {
+			"type": "integer",
+			"default": 50,
+			"description": "Maximum number of memories to return."
+		}
+	}
+}`)
+
 // SearchMemoryTool searches the memory store for relevant memories.
 type SearchMemoryTool struct {
 	tool.BaseTool
@@ -225,6 +236,7 @@ func NewMemoryTools(store MemoryStore, userID, agentID string, scopeSearchByAgen
 		newAddMemoryTool(store, userID, agentID),
 		newDeleteMemoryTool(store),
 		newEditMemoryTool(store),
+		newListMemoryTool(store, userID),
 	}
 }
 
@@ -329,5 +341,61 @@ func (t *EditMemoryTool) CheckPermissions(_ map[string]any, _ *permission.Contex
 	return permission.Decision{
 		Behavior: permission.BehaviorAllow,
 		Message:  "auto-allowed: memory edit tool",
+	}
+}
+
+// ListMemoryTool browses the stored memories with their IDs so the agent can
+// review what it remembers and target edit_memory / delete_memory (RFC #315
+// A16). Unlike search_memory it does not filter by topic; it is read-only.
+type ListMemoryTool struct {
+	tool.BaseTool
+	store  MemoryStore
+	userID string
+}
+
+func newListMemoryTool(store MemoryStore, userID string) *ListMemoryTool {
+	return &ListMemoryTool{
+		BaseTool: tool.BaseTool{
+			ToolName:        "list_memory",
+			ToolDescription: "List your stored memories with their IDs so you can review, edit, or delete them. Use search_memory to find memories by topic instead.",
+			ToolSchema:      listMemorySchema,
+			ConcurrencySafe: true,
+			ReadOnly:        true,
+		},
+		store:  store,
+		userID: userID,
+	}
+}
+
+func (t *ListMemoryTool) Execute(ctx context.Context, input map[string]any) (*tool.ToolResponse, error) {
+	limit := 50
+	if v, ok := input["limit"].(float64); ok && v > 0 {
+		limit = int(v)
+	}
+	mems, err := t.store.List(ctx, t.userID)
+	if err != nil {
+		return tool.NewErrorResponse(fmt.Errorf("failed to list memories: %w", err)), nil
+	}
+	if len(mems) == 0 {
+		return tool.NewTextResponse("(no memories stored)"), nil
+	}
+	if len(mems) > limit {
+		mems = mems[:limit]
+	}
+	var sb strings.Builder
+	for _, m := range mems {
+		sb.WriteString("- ")
+		sb.WriteString(m.Text)
+		sb.WriteString(" (id: ")
+		sb.WriteString(m.ID)
+		sb.WriteString(")\n")
+	}
+	return tool.NewTextResponse(sb.String()), nil
+}
+
+func (t *ListMemoryTool) CheckPermissions(_ map[string]any, _ *permission.Context) permission.Decision {
+	return permission.Decision{
+		Behavior: permission.BehaviorAllow,
+		Message:  "auto-allowed: memory list tool",
 	}
 }
