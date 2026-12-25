@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"sync"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/audit"
@@ -23,8 +24,11 @@ import (
 // the typed ErrToolRepetition becomes the tool result the model sees on
 // the next turn.
 //
-// Known limitation: spins whose inputs vary by timestamps/random values are
-// not detected (hash-based matching).
+// Spins whose inputs vary only by timestamps/random values are caught by
+// installing a normalizer (WithRepetitionNormalizer) that masks the variable
+// parts before hashing; NormalizeCommonVariables is a ready-made normalizer
+// for ISO-8601 timestamps, UUIDs, and long digit runs. Without a normalizer,
+// matching is exact (hash-based).
 //
 // Streak state lives on the middleware instance guarded by a mutex because
 // OnActing runs concurrently for parallel tool batches — MiddleContext is
@@ -43,6 +47,11 @@ type RepetitionBreakerMiddleware struct {
 	errThreshold int
 	errHint      string
 	errStreak    map[string]repetitionStreak
+
+	// normalizer, when set, rewrites the call input before hashing so a spin
+	// that varies only in timestamps/random values still matches. nil keeps
+	// exact matching.
+	normalizer func(name, input string) string
 
 	mu     sync.Mutex
 	streak map[string]repetitionStreak // per agent name + reply ID
@@ -109,6 +118,15 @@ func WithRepetitionErrorHint(hint string) RepetitionBreakerOption {
 	}
 }
 
+// WithRepetitionNormalizer installs a function that rewrites the call input
+// before the repetition signature is hashed, so spins that vary only in
+// timestamps, UUIDs, or random numbers are detected. The function receives the
+// tool name and raw input and returns the normalized input. nil restores exact
+// matching. NormalizeCommonVariables is a ready-made normalizer.
+func WithRepetitionNormalizer(fn func(name, input string) string) RepetitionBreakerOption {
+	return func(m *RepetitionBreakerMiddleware) { m.normalizer = fn }
+}
+
 // NewRepetitionBreaker creates the middleware with defaults (threshold 3).
 func NewRepetitionBreaker(opts ...RepetitionBreakerOption) *RepetitionBreakerMiddleware {
 	m := &RepetitionBreakerMiddleware{
@@ -162,7 +180,11 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	streakKey := repetitionStreakKey(ctx, input.AgentName)
-	key := repetitionKey(input.ToolCall.Name, input.ToolCall.Input)
+	callInput := input.ToolCall.Input
+	if m.normalizer != nil {
+		callInput = m.normalizer(input.ToolCall.Name, callInput)
+	}
+	key := repetitionKey(input.ToolCall.Name, callInput)
 
 	// Upstream #1816: a failed result (handler error OR error-state tool
 	// response) feeds the error streak and resets the success streak — the
@@ -228,4 +250,24 @@ func repetitionStreakKey(ctx context.Context, agentName string) string {
 func repetitionKey(name, input string) string {
 	sum := sha256.Sum256([]byte(name + "\x00" + input))
 	return hex.EncodeToString(sum[:16])
+}
+
+// Normalizer patterns for NormalizeCommonVariables.
+var (
+	isoTimestampRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?`)
+	uuidRe         = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	longDigitsRe   = regexp.MustCompile(`\d{6,}`)
+)
+
+// NormalizeCommonVariables masks ISO-8601 timestamps, UUIDs, and long digit
+// runs (epoch millis, random IDs) in a tool-call input so a spin that varies
+// only in those values hashes identically. It is a ready-made normalizer for
+// WithRepetitionNormalizer; hosts with other variable shapes can supply their
+// own. The tool name is returned unchanged in the signature (only the input is
+// normalized).
+func NormalizeCommonVariables(_, input string) string {
+	s := isoTimestampRe.ReplaceAllString(input, "<ts>")
+	s = uuidRe.ReplaceAllString(s, "<uuid>")
+	s = longDigitsRe.ReplaceAllString(s, "<num>")
+	return s
 }

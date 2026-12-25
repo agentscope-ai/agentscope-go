@@ -11,6 +11,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — repetition-breaker input normalizer
+
+- `middleware.WithRepetitionNormalizer` rewrites a tool-call input before the
+  repetition signature is hashed, so spins that vary only in timestamps, UUIDs,
+  or random numbers are detected; `NormalizeCommonVariables` is a ready-made
+  normalizer for those shapes. Without a normalizer, matching stays exact
+  (#315, A17).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
