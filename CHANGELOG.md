@@ -11,6 +11,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — scheduler persistence and restore
+
+- `app.SchedulerManager` can persist schedules to a `ScheduleStore`
+  (`storage.FullStorage` satisfies it) via `SetStore`: `Create` saves each
+  schedule, `Cancel` removes it, and `Restore` re-arms the active ones under
+  their original IDs after a restart (past-due fires skipped, no burst).
+  `storage.ScheduleRecord` gains `RunOnce` so one-shot schedules round-trip
+  (#315, A6).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,

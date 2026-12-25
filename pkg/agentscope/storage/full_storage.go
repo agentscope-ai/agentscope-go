@@ -40,6 +40,7 @@ type ScheduleRecord struct {
 	SessionID string    `json:"session_id"`
 	CronExpr  string    `json:"cron_expr,omitempty"`
 	Input     string    `json:"input"`
+	RunOnce   bool      `json:"run_once,omitempty"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
