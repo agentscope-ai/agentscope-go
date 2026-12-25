@@ -16,7 +16,7 @@ var lspSchema = json.RawMessage(`{
     "properties": {
         "operation": {
             "type": "string",
-            "enum": ["goToDefinition", "findReferences", "hover", "documentSymbol", "workspaceSymbol"],
+            "enum": ["goToDefinition", "findReferences", "hover", "documentSymbol", "workspaceSymbol", "diagnostics", "codeActions", "rename"],
             "description": "The LSP operation to perform"
         },
         "filePath": {
@@ -34,6 +34,10 @@ var lspSchema = json.RawMessage(`{
         "query": {
             "type": "string",
             "description": "The symbol name to search for (workspaceSymbol only)"
+        },
+        "newName": {
+            "type": "string",
+            "description": "The new symbol name (rename only); returns the proposed edits without applying them"
         }
     },
     "required": ["operation", "filePath"]
@@ -93,6 +97,7 @@ func (t *lspTool) Execute(ctx context.Context, args map[string]any) (*ToolRespon
 		}
 	}
 	query, _ := args["query"].(string)
+	newName, _ := args["newName"].(string)
 
 	srv, err := t.getServer(ctx, filePath)
 	if err != nil {
@@ -137,6 +142,31 @@ func (t *lspTool) Execute(ctx context.Context, args map[string]any) (*ToolRespon
 			return NewErrorResponse(fmt.Errorf("workspace symbol: %w", err)), nil
 		}
 		return NewTextResponse(lsp.FormatWorkspaceSymbols(symbols)), nil
+
+	case "diagnostics":
+		diags, err := srv.Diagnostics(ctx, filePath)
+		if err != nil {
+			return NewErrorResponse(fmt.Errorf("diagnostics: %w", err)), nil
+		}
+		return NewTextResponse(lsp.FormatDiagnostics(diags)), nil
+
+	case "codeActions":
+		rng := lsp.Range{Start: lsp.Position{Line: line, Character: char}, End: lsp.Position{Line: line, Character: char}}
+		actions, err := srv.CodeActions(ctx, filePath, rng, nil)
+		if err != nil {
+			return NewErrorResponse(fmt.Errorf("code actions: %w", err)), nil
+		}
+		return NewTextResponse(lsp.FormatCodeActions(actions)), nil
+
+	case "rename":
+		if newName == "" {
+			return NewErrorResponse(fmt.Errorf("newName is required for rename")), nil
+		}
+		edit, err := srv.Rename(ctx, filePath, line, char, newName)
+		if err != nil {
+			return NewErrorResponse(fmt.Errorf("rename: %w", err)), nil
+		}
+		return NewTextResponse(lsp.FormatWorkspaceEdit(edit)), nil
 
 	default:
 		return NewErrorResponse(fmt.Errorf("unknown operation: %s", operation)), nil
@@ -211,7 +241,7 @@ func LSPTool(opts ...LSPOption) Tool {
 	t := &lspTool{
 		BaseTool: BaseTool{
 			ToolName:        "LSP",
-			ToolDescription: "Interact with Language Server Protocol servers to get code intelligence (go-to-definition, find-references, hover, symbols).",
+			ToolDescription: "Interact with Language Server Protocol servers to get code intelligence (go-to-definition, find-references, hover, symbols, diagnostics, code actions, rename previews).",
 			ToolSchema:      lspSchema,
 			ReadOnly:        true,
 			ConcurrencySafe: true,

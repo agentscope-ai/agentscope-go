@@ -11,6 +11,17 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — LSP diagnostics/code-actions/rename and MCP resources/prompts
+
+- The `LSP` tool gains `diagnostics` (pull diagnostics), `codeActions`
+  (quick-fixes / refactorings), and `rename` (returns the proposed WorkspaceEdit
+  without applying it) operations; the `lsp` client adds `Diagnostics`,
+  `CodeActions`, `Rename` and formatters (RFC #315, A7).
+- MCP `StdioClient` and `HttpClient` gain `ListResources`, `ReadResource`,
+  `ListPrompts`, and `GetPrompt` (resources/prompts primitives). The `Client`
+  interface is unchanged, so existing implementations are not broken
+  (RFC #315, A5).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,

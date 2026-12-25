@@ -209,3 +209,58 @@ type mcpContent struct {
 		MimeType string  `json:"mimeType,omitempty"`
 	} `json:"resource,omitempty"`
 }
+
+// Resource is an MCP resource exposed by a server (resources/list).
+type Resource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+}
+
+// ResourceContents is one content item returned by resources/read. Text is set
+// for textual resources; Blob (base64) for binary ones.
+type ResourceContents struct {
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Blob     string `json:"blob,omitempty"`
+}
+
+// PromptArgument describes a parameter of an MCP prompt.
+type PromptArgument struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
+
+// Prompt is an MCP prompt template exposed by a server (prompts/list).
+type Prompt struct {
+	Name        string           `json:"name"`
+	Description string           `json:"description,omitempty"`
+	Arguments   []PromptArgument `json:"arguments,omitempty"`
+}
+
+// PromptMessage is one message in a rendered prompt (prompts/get).
+type PromptMessage struct {
+	Role    string     `json:"role"`
+	Content mcpContent `json:"content"`
+}
+
+// PromptResult is a rendered prompt returned by prompts/get.
+type PromptResult struct {
+	Description string          `json:"description,omitempty"`
+	Messages    []PromptMessage `json:"messages"`
+}
+
+type resourceListResult struct {
+	Resources []Resource `json:"resources"`
+}
+
+type resourceReadResult struct {
+	Contents []ResourceContents `json:"contents"`
+}
+
+type promptListResult struct {
+	Prompts []Prompt `json:"prompts"`
+}
