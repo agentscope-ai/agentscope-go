@@ -605,6 +605,11 @@ immediate compression.
 `GetOutputText()` returns the string or the first text block; inspect the block
 list to consume all text and media.
 
+When collecting a tool stream with `tool.CollectStream`, text and base64 data
+fragments can be values or pointers. Fragments with the same nonempty ID and
+block type merge into a value at the first fragment's position. URL sources,
+blocks without IDs and single fragments keep their original representation.
+
 ## Agent-driven compression (upstream #2143)
 
 ```go
