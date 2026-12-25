@@ -25,6 +25,10 @@ var spawnSchema = json.RawMessage(`{
 		"max_iters": {
 			"type": "integer",
 			"description": "Optional maximum reasoning-acting iterations for the subagent (uses the agent default when omitted)"
+		},
+		"agent": {
+			"type": "string",
+			"description": "Optional name of a predefined agent definition to spawn; its prompt and iteration budget are used as defaults"
 		}
 	},
 	"required": ["prompt"]
@@ -44,6 +48,7 @@ type SpawnConfig struct {
 	SystemPrompt string
 	Timeout      time.Duration
 	MaxIters     int
+	Agent        string
 }
 
 // SpawnResult mirrors agent.SpawnResult for the tool layer.
@@ -82,10 +87,12 @@ func (t *spawnTool) Execute(ctx context.Context, args map[string]any) (*ToolResp
 	if maxIters < 0 {
 		maxIters = 0
 	}
+	agentName, _ := args["agent"].(string)
 
 	cfg := &SpawnConfig{
 		SystemPrompt: systemPrompt,
 		MaxIters:     maxIters,
+		Agent:        agentName,
 	}
 
 	result, err := t.spawner.Spawn(ctx, cfg, prompt)

@@ -51,3 +51,43 @@ func TestAgentSpawnerEmptyTask(t *testing.T) {
 		t.Fatal("empty task must error")
 	}
 }
+
+func TestAgentSpawnerDefinitionByName(t *testing.T) {
+	parent := NewUnifiedAgent("parent", "helpful", &mockChatModel{responses: []model.ChatResponse{
+		{Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "reviewed"}}, IsLast: true},
+	}})
+	s := AgentSpawner{Parent: parent, Definitions: map[string]AgentDefinition{
+		"reviewer": {Name: "reviewer", SystemPrompt: "be terse", MaxIters: 4},
+	}}
+	res, err := s.Spawn(context.Background(), &tool.SpawnConfig{Agent: "reviewer"}, "review this")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "reviewed" {
+		t.Fatalf("output = %q", res.Output)
+	}
+}
+
+func TestAgentSpawnerUnknownDefinition(t *testing.T) {
+	parent := NewUnifiedAgent("parent", "helpful", &mockChatModel{})
+	s := AgentSpawner{Parent: parent}
+	if _, err := s.Spawn(context.Background(), &tool.SpawnConfig{Agent: "nope"}, "task"); err == nil {
+		t.Fatal("unknown definition must error")
+	}
+}
+
+func TestAgentSpawnerDefinitionOverride(t *testing.T) {
+	parent := NewUnifiedAgent("parent", "helpful", &mockChatModel{responses: []model.ChatResponse{
+		{Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "done"}}, IsLast: true},
+	}})
+	s := AgentSpawner{Parent: parent, Definitions: map[string]AgentDefinition{
+		"reviewer": {Name: "reviewer", SystemPrompt: "default", MaxIters: 1},
+	}}
+	res, err := s.Spawn(context.Background(), &tool.SpawnConfig{Agent: "reviewer", SystemPrompt: "explicit", MaxIters: 9}, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "done" {
+		t.Fatalf("output = %q", res.Output)
+	}
+}

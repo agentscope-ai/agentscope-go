@@ -118,3 +118,14 @@ func TestSpawnToolSpawnerError(t *testing.T) {
 		t.Fatalf("spawner error must surface: %+v", resp)
 	}
 }
+
+func TestSpawnToolParsesAgent(t *testing.T) {
+	sp := &captureSpawner{}
+	tl := SpawnTool(WithSpawner(sp))
+	if _, err := tl.Execute(context.Background(), map[string]any{"prompt": "x", "agent": "reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	if sp.got.Agent != "reviewer" {
+		t.Fatalf("agent name not forwarded: %+v", sp.got)
+	}
+}
