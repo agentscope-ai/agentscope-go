@@ -111,3 +111,37 @@ func (a *UnifiedAgent) Spawn(ctx context.Context, cfg *SpawnConfig, task string)
 
 	return result, nil
 }
+
+// AgentSpawner adapts a UnifiedAgent to the tool.Spawner interface so the spawn
+// tool can launch subagents of a parent agent. The subagent inherits the
+// parent's model and runs with its own context and a default toolkit; Model and
+// Tools are runtime instances, not JSON parameters. The tool result carries the
+// subagent's final output; its event stream is not surfaced in this slice.
+type AgentSpawner struct {
+	Parent *UnifiedAgent
+}
+
+// Spawn implements tool.Spawner.
+func (s AgentSpawner) Spawn(ctx context.Context, cfg *tool.SpawnConfig, task string) (*tool.SpawnResult, error) {
+	if s.Parent == nil {
+		return nil, fmt.Errorf("agent spawner: no parent agent configured")
+	}
+	if cfg == nil {
+		cfg = &tool.SpawnConfig{}
+	}
+	res, err := s.Parent.Spawn(ctx, &SpawnConfig{
+		Name:         cfg.Name,
+		SystemPrompt: cfg.SystemPrompt,
+		MaxIters:     cfg.MaxIters,
+		Timeout:      cfg.Timeout,
+	}, task)
+	if err != nil {
+		return nil, err
+	}
+	return &tool.SpawnResult{
+		Output:    res.Output,
+		TokensIn:  res.TokensIn,
+		TokensOut: res.TokensOut,
+		Duration:  res.Duration,
+	}, nil
+}

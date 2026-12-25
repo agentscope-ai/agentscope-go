@@ -21,22 +21,29 @@ var spawnSchema = json.RawMessage(`{
 		"system_prompt": {
 			"type": "string",
 			"description": "Optional system prompt for the subagent"
+		},
+		"max_iters": {
+			"type": "integer",
+			"description": "Optional maximum reasoning-acting iterations for the subagent (uses the agent default when omitted)"
 		}
 	},
 	"required": ["prompt"]
 }`)
 
 // Spawner is the interface used by the spawn tool to create subagents.
-// Implemented by *agent.UnifiedAgent via its Spawn method.
+// Implemented by agent.AgentSpawner, which adapts *agent.UnifiedAgent.
 type Spawner interface {
 	Spawn(ctx context.Context, cfg *SpawnConfig, task string) (*SpawnResult, error)
 }
 
-// SpawnConfig mirrors agent.SpawnConfig for the tool layer.
+// SpawnConfig mirrors agent.SpawnConfig for the tool layer. Model and Tools are
+// runtime instances resolved by the Spawner, not JSON parameters; MaxIters is
+// serializable and forwarded by the built-in adapter.
 type SpawnConfig struct {
 	Name         string
 	SystemPrompt string
 	Timeout      time.Duration
+	MaxIters     int
 }
 
 // SpawnResult mirrors agent.SpawnResult for the tool layer.
@@ -71,9 +78,14 @@ func (t *spawnTool) Execute(ctx context.Context, args map[string]any) (*ToolResp
 	}
 
 	systemPrompt, _ := args["system_prompt"].(string)
+	maxIters := toInt(args["max_iters"])
+	if maxIters < 0 {
+		maxIters = 0
+	}
 
 	cfg := &SpawnConfig{
 		SystemPrompt: systemPrompt,
+		MaxIters:     maxIters,
 	}
 
 	result, err := t.spawner.Spawn(ctx, cfg, prompt)

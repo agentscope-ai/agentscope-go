@@ -11,6 +11,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Spawn tool iteration limit and agent adapter
+
+- The `Agent` spawn tool accepts an optional `max_iters` argument forwarded to
+  the subagent's reasoning-acting loop, and `agent.AgentSpawner` adapts a
+  `*UnifiedAgent` to `tool.Spawner` so the tool can launch subagents of a parent
+  agent (RFC #315, A2).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
