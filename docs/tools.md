@@ -704,7 +704,8 @@ correct spelling is backend-specific (`workspace.ExecPathResolver`):
 
 | Backend | Path spelling | Confidence |
 |---|---|---|
-| Docker, Daytona, AppleContainer | absolute in-sandbox path | Verified. `docker exec` has no `-w`, so a relative path would resolve against the image WORKDIR |
+| Docker, AppleContainer | absolute in-sandbox path | Verified. `docker exec` has no `-w`, so a relative path would resolve against the image WORKDIR |
+| Daytona | absolute in-sandbox path | Commands run in the sandbox toolbox; `ExecPath` resolves relative paths against `/home/daytona`. See [Daytona](daytona.md) |
 | K8s, bubblewrap | caller-relative path | By design. bubblewrap binds its host root to `/`, so an absolute `BasePath`-joined path would name a file that does not exist inside the sandbox |
 | E2B | caller-relative path | Files explicitly select `user`; commands select the same user and `/home/user` as `cwd`. See [E2B](e2b.md) for template requirements |
 | OpenSandbox | caller-relative path | File operations resolve against `WorkDir`; commands pass the same directory as execd `cwd`. See [OpenSandbox](opensandbox.md) |

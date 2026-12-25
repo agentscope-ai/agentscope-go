@@ -4,261 +4,303 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	pathpkg "path"
 	"strings"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 )
 
+const daytonaMaxResponseBytes = 32 << 20
+
 // DaytonaConfig configures a DaytonaWorkspace.
 type DaytonaConfig struct {
-	BaseURL        string
+	BaseURL        string // Lifecycle API URL, for example https://app.daytona.io/api.
 	APIKey         string
 	SecretAPIKey   model.SecretStr // Preferred over APIKey. Use model.NewSecretStr(key).
-	WorkspaceID    string
-	CommandTimeout time.Duration // default: 30s
+	WorkspaceID    string          // Sandbox ID or name; resolved to the sandbox ID on construction.
+	CommandTimeout time.Duration   // Default: 30s; sent as the process timeout and used as the HTTP timeout.
 }
 
-// DaytonaWorkspace implements Workspace using the Daytona REST API.
+// DaytonaWorkspace implements Workspace using the Daytona lifecycle and
+// toolbox APIs. The adapter attaches to an existing sandbox; it does not create
+// or delete one.
 type DaytonaWorkspace struct {
-	baseURL     string
-	apiKey      string
-	workspaceID string
-	httpClient  *http.Client
+	baseURL        string
+	apiKey         string
+	toolboxURL     string
+	commandTimeout time.Duration
+	httpClient     *http.Client
 }
 
 // Compile-time interface check.
 var _ Workspace = (*DaytonaWorkspace)(nil)
 
-// NewDaytonaWorkspace creates a Daytona workspace client and verifies the
-// workspace exists by calling GET /workspace/{id}.
+// NewDaytonaWorkspace creates a Daytona workspace client and verifies that the
+// sandbox exists by calling GET /sandbox/{idOrName}. The sandbox ID and its
+// toolbox proxy URL come from the lifecycle response.
 func NewDaytonaWorkspace(cfg DaytonaConfig) (*DaytonaWorkspace, error) {
 	if cfg.BaseURL == "" {
-		return nil, fmt.Errorf("workspace: daytona base URL is required")
+		return nil, fmt.Errorf("daytona: base URL is required")
+	}
+	if err := validateDaytonaURL(cfg.BaseURL); err != nil {
+		return nil, fmt.Errorf("daytona: base URL %w", err)
 	}
 	apiKey := model.ResolveAPIKey(cfg.APIKey, cfg.SecretAPIKey)
 	if apiKey == "" {
-		return nil, fmt.Errorf("workspace: daytona API key is required")
+		return nil, fmt.Errorf("daytona: API key is required")
 	}
 	if cfg.WorkspaceID == "" {
-		return nil, fmt.Errorf("workspace: daytona workspace ID is required")
+		return nil, fmt.Errorf("daytona: workspace ID is required")
 	}
 
 	timeout := cfg.CommandTimeout
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
-
-	w := &DaytonaWorkspace{
-		baseURL:     strings.TrimRight(cfg.BaseURL, "/"),
-		apiKey:      apiKey,
-		workspaceID: cfg.WorkspaceID,
-		httpClient:  &http.Client{Timeout: timeout},
+	if timeout < time.Millisecond {
+		return nil, fmt.Errorf("daytona: command timeout must be at least one millisecond")
 	}
 
-	// Verify workspace exists.
+	w := &DaytonaWorkspace{
+		baseURL:        strings.TrimRight(cfg.BaseURL, "/"),
+		apiKey:         apiKey,
+		commandTimeout: timeout,
+		httpClient: &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("%s/workspace/%s", w.baseURL, w.workspaceID), nil)
-	if err != nil {
-		return nil, fmt.Errorf("workspace: create request: %w", err)
+	var sandbox struct {
+		ID              string `json:"id"`
+		ToolboxProxyURL string `json:"toolboxProxyUrl"`
 	}
-	w.setAuth(req)
+	if err := w.apiJSON(ctx, http.MethodGet, "/sandbox/"+url.PathEscape(cfg.WorkspaceID), nil, &sandbox); err != nil {
+		var status *httpx.StatusError
+		if errors.As(err, &status) && status.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("daytona: sandbox %q not found: %w", cfg.WorkspaceID, err)
+		}
+		return nil, fmt.Errorf("daytona: verify sandbox %q: %w", cfg.WorkspaceID, err)
+	}
+	if sandbox.ID == "" {
+		return nil, fmt.Errorf("daytona: sandbox response has no sandbox ID")
+	}
 
-	resp, err := w.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("workspace: verify workspace: %w", err)
+	toolboxProxyURL := sandbox.ToolboxProxyURL
+	if toolboxProxyURL == "" {
+		var proxy struct {
+			URL string `json:"url"`
+		}
+		if err := w.apiJSON(ctx, http.MethodGet, "/sandbox/"+url.PathEscape(sandbox.ID)+"/toolbox-proxy-url", nil, &proxy); err != nil {
+			return nil, fmt.Errorf("daytona: get toolbox proxy URL: %w", err)
+		}
+		toolboxProxyURL = proxy.URL
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("workspace: daytona workspace %q not found (status %d): %s",
-			cfg.WorkspaceID, resp.StatusCode, strings.TrimSpace(string(body)))
+	if toolboxProxyURL == "" {
+		return nil, fmt.Errorf("daytona: sandbox response has no toolbox proxy URL")
 	}
+	if err := validateDaytonaURL(toolboxProxyURL); err != nil {
+		return nil, fmt.Errorf("daytona: invalid toolbox proxy URL: %w", err)
+	}
+	w.toolboxURL = strings.TrimRight(toolboxProxyURL, "/") + "/" + url.PathEscape(sandbox.ID)
 
 	return w, nil
 }
 
-// BasePath returns the default working directory in a Daytona workspace.
+func validateDaytonaURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("must be an HTTP(S) URL without credentials, query or fragment")
+	}
+	return nil
+}
+
+// BasePath returns the default working directory in a Daytona sandbox.
 func (w *DaytonaWorkspace) BasePath() string { return "/home/daytona" }
 
-// Execute runs a command in the Daytona workspace via the toolbox API.
+// Execute runs a command in the Daytona sandbox via the toolbox API. The
+// toolbox exposes a single Result string, so ExecResult.Stdout holds it and
+// ExecResult.Stderr is empty.
 func (w *DaytonaWorkspace) Execute(ctx context.Context, command string) (*ExecResult, error) {
-	reqBody := daytonaExecRequest{Command: command}
-	bodyBytes, err := json.Marshal(reqBody)
+	timeoutSeconds := int64((w.commandTimeout + time.Second - 1) / time.Second)
+	payload, err := json.Marshal(daytonaExecRequest{Command: command, Timeout: timeoutSeconds})
 	if err != nil {
-		return nil, fmt.Errorf("workspace: marshal exec request: %w", err)
+		return nil, fmt.Errorf("daytona: marshal exec request: %w", err)
 	}
 
-	endpoint := fmt.Sprintf("%s/workspace/%s/toolbox/process/execute", w.baseURL, w.workspaceID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	data, err := w.toolboxRequest(ctx, http.MethodPost, "/process/execute", nil, bytes.NewReader(payload), "application/json")
 	if err != nil {
-		return nil, fmt.Errorf("workspace: create request: %w", err)
+		return nil, fmt.Errorf("daytona: execute: %w", err)
 	}
-	w.setAuth(req)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := w.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("workspace: execute command: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("workspace: read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("workspace: execute failed (status %d): %s",
-			resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
-
 	var execResp daytonaExecResponse
-	if err := json.Unmarshal(respBody, &execResp); err != nil {
-		return nil, fmt.Errorf("workspace: unmarshal exec response: %w", err)
+	if err := json.Unmarshal(data, &execResp); err != nil {
+		return nil, fmt.Errorf("daytona: decode execute response: %w", err)
 	}
-
+	if execResp.Result == nil {
+		return nil, fmt.Errorf("daytona: execute response missing result")
+	}
 	return &ExecResult{
-		Stdout:   execResp.Stdout,
-		Stderr:   execResp.Stderr,
+		Stdout:   *execResp.Result,
 		ExitCode: execResp.ExitCode,
 	}, nil
 }
 
-// WriteFile uploads file content to the Daytona workspace.
+// WriteFile uploads file content to the Daytona sandbox.
 func (w *DaytonaWorkspace) WriteFile(ctx context.Context, path string, data []byte) error {
 	fullPath := w.resolvePath(path)
 
-	endpoint := fmt.Sprintf("%s/workspace/%s/toolbox/files?path=%s",
-		w.baseURL, w.workspaceID, url.QueryEscape(fullPath))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(data))
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", pathpkg.Base(fullPath))
 	if err != nil {
-		return fmt.Errorf("workspace: create request: %w", err)
+		return fmt.Errorf("daytona: create upload: %w", err)
 	}
-	w.setAuth(req)
-	req.Header.Set("Content-Type", "application/octet-stream")
+	if _, err := part.Write(data); err != nil {
+		return fmt.Errorf("daytona: write upload: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("daytona: finish upload: %w", err)
+	}
 
-	resp, err := w.httpClient.Do(req)
+	_, err = w.toolboxRequest(ctx, http.MethodPost, "/files/upload-v2",
+		url.Values{"path": {fullPath}}, &body, writer.FormDataContentType())
 	if err != nil {
-		return fmt.Errorf("workspace: write file: %w", err)
+		return fmt.Errorf("daytona: write file: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("workspace: write file failed (status %d): %s",
-			resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
 	return nil
 }
 
-// ReadFile downloads file content from the Daytona workspace.
+// ReadFile downloads file content from the Daytona sandbox.
 func (w *DaytonaWorkspace) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	fullPath := w.resolvePath(path)
-
-	endpoint := fmt.Sprintf("%s/workspace/%s/toolbox/files?path=%s",
-		w.baseURL, w.workspaceID, url.QueryEscape(fullPath))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	data, err := w.toolboxRequest(ctx, http.MethodGet, "/files/download",
+		url.Values{"path": {fullPath}}, nil, "")
 	if err != nil {
-		return nil, fmt.Errorf("workspace: create request: %w", err)
+		return nil, fmt.Errorf("daytona: read file: %w", err)
 	}
-	w.setAuth(req)
-
-	resp, err := w.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("workspace: read file: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("workspace: read file failed (status %d): %s",
-			resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	return io.ReadAll(resp.Body)
+	return data, nil
 }
 
-// ListFiles lists files in a directory in the Daytona workspace.
+// ListFiles lists one level of a directory in the Daytona sandbox.
 func (w *DaytonaWorkspace) ListFiles(ctx context.Context, dir string) ([]FileInfo, error) {
 	fullDir := w.resolvePath(dir)
-
-	endpoint := fmt.Sprintf("%s/workspace/%s/toolbox/files/list?path=%s",
-		w.baseURL, w.workspaceID, url.QueryEscape(fullDir))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	data, err := w.toolboxRequest(ctx, http.MethodGet, "/files",
+		url.Values{"path": {fullDir}}, nil, "")
 	if err != nil {
-		return nil, fmt.Errorf("workspace: create request: %w", err)
-	}
-	w.setAuth(req)
-
-	resp, err := w.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("workspace: list files: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("workspace: read response: %w", err)
+		return nil, fmt.Errorf("daytona: list files: %w", err)
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("workspace: list files failed (status %d): %s",
-			resp.StatusCode, strings.TrimSpace(string(respBody)))
+	var entries []daytonaFileInfo
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, fmt.Errorf("daytona: decode file list: %w", err)
 	}
-
-	var daytonaFiles []daytonaFileInfo
-	if err := json.Unmarshal(respBody, &daytonaFiles); err != nil {
-		return nil, fmt.Errorf("workspace: unmarshal file list: %w", err)
+	files := make([]FileInfo, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name == "" {
+			return nil, fmt.Errorf("daytona: directory entry missing name")
+		}
+		entryPath := entry.Path
+		if entryPath == "" {
+			entryPath = pathpkg.Join(fullDir, entry.Name)
+		}
+		files = append(files, FileInfo{
+			Name:  entry.Name,
+			Path:  entryPath,
+			IsDir: entry.IsDir,
+			Size:  entry.Size,
+		})
 	}
-
-	files := make([]FileInfo, 0, len(daytonaFiles))
-	for _, f := range daytonaFiles {
-		files = append(files, FileInfo(f))
-	}
-
 	return files, nil
 }
 
-// RemoveFile deletes a file from the Daytona workspace.
+// RemoveFile deletes a file from the Daytona sandbox.
 func (w *DaytonaWorkspace) RemoveFile(ctx context.Context, path string) error {
 	fullPath := w.resolvePath(path)
-
-	endpoint := fmt.Sprintf("%s/workspace/%s/toolbox/files?path=%s",
-		w.baseURL, w.workspaceID, url.QueryEscape(fullPath))
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	_, err := w.toolboxRequest(ctx, http.MethodDelete, "/files",
+		url.Values{"path": {fullPath}}, nil, "")
 	if err != nil {
-		return fmt.Errorf("workspace: create request: %w", err)
+		return fmt.Errorf("daytona: remove file: %w", err)
 	}
-	w.setAuth(req)
-
-	resp, err := w.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("workspace: remove file: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("workspace: remove file failed (status %d): %s",
-			resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
 	return nil
 }
 
 // setAuth adds Bearer token authorization to a request.
 func (w *DaytonaWorkspace) setAuth(req *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+w.apiKey)
+}
+
+// apiJSON sends a JSON request to the lifecycle API and decodes the response.
+func (w *DaytonaWorkspace) apiJSON(ctx context.Context, method, route string, body, result any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("daytona: marshal request: %w", err)
+		}
+		reader = bytes.NewReader(data)
+	}
+	data, err := w.request(ctx, method, w.baseURL+route, reader, "application/json")
+	if err != nil {
+		return err
+	}
+	if result != nil {
+		if err := json.Unmarshal(data, result); err != nil {
+			return fmt.Errorf("daytona: decode response: %w", err)
+		}
+	}
+	return nil
+}
+
+// toolboxRequest sends a request to the sandbox's toolbox proxy.
+func (w *DaytonaWorkspace) toolboxRequest(ctx context.Context, method, endpoint string, query url.Values, body io.Reader, contentType string) ([]byte, error) {
+	target := w.toolboxURL + endpoint
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	return w.request(ctx, method, target, body, contentType)
+}
+
+func (w *DaytonaWorkspace) request(ctx context.Context, method, target string, body io.Reader, contentType string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, fmt.Errorf("daytona: create request: %w", err)
+	}
+	w.setAuth(req)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+
+	resp, err := w.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("daytona: request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, daytonaMaxResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("daytona: read response: %w", err)
+	}
+	if len(data) > daytonaMaxResponseBytes {
+		return nil, fmt.Errorf("daytona: response exceeds 32 MiB")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &httpx.StatusError{StatusCode: resp.StatusCode, Body: data}
+	}
+	return data, nil
 }
 
 // resolvePath returns the full path for a given workspace-relative path.
@@ -280,12 +322,12 @@ func (w *DaytonaWorkspace) resolvePath(path string) string {
 
 type daytonaExecRequest struct {
 	Command string `json:"command"`
+	Timeout int64  `json:"timeout,omitempty"`
 }
 
 type daytonaExecResponse struct {
-	Stdout   string `json:"stdout"`
-	Stderr   string `json:"stderr"`
-	ExitCode int    `json:"exitCode"`
+	Result   *string `json:"result"`
+	ExitCode int     `json:"exitCode"`
 }
 
 type daytonaFileInfo struct {

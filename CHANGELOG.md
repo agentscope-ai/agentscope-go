@@ -33,6 +33,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   call IDs and names in response order) and `value.count` instead of a null
   value. The event excludes tool arguments and results (#304).
 
+### Fixed — Daytona workspace API compatibility
+
+- Replace the obsolete `/workspace/...` routes with the current Daytona
+  lifecycle `GET /sandbox/{idOrName}` lookup and the sandbox's toolbox proxy
+  routes for command execution and file operations. Command output is read from
+  the toolbox `result` field; `CommandTimeout` is also sent as the process
+  timeout. See [Daytona](docs/daytona.md).
+
 ## [v2.0.13] - 2026-12-21
 
 ### Added — Pipeline barrier
