@@ -11,6 +11,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — agent-level thinking/reasoning config
+
+- `agent.ModelConfig.Thinking` (`*ThinkingConfig`) forwards extended thinking,
+  thinking budget, reasoning effort, and thinking level to the model on every
+  reply-loop call; each provider maps or ignores the fields per its adapter.
+  Previously these reached the model only through a host `ChatModel` decorator
+  (#315, A1).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
