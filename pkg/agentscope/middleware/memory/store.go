@@ -40,6 +40,15 @@ type MemoryStore interface {
 	Delete(ctx context.Context, id string) error
 }
 
+// MemoryUpdater is an optional capability for editing an existing memory in
+// place. It is separate from MemoryStore so a backend can gain edit support
+// without breaking existing MemoryStore implementations. Backends that cannot
+// edit simply do not implement it; the edit_memory tool then reports
+// ErrStoreUnsupported.
+type MemoryUpdater interface {
+	Update(ctx context.Context, id string, text string) error
+}
+
 // InMemoryStore is a simple in-memory MemoryStore that uses case-insensitive
 // substring matching for search. Suitable for testing and lightweight use.
 type InMemoryStore struct {
@@ -122,6 +131,22 @@ func (s *InMemoryStore) Delete(_ context.Context, id string) error {
 	for i, m := range s.memories {
 		if m.ID == id {
 			s.memories = append(s.memories[:i], s.memories[i+1:]...)
+			return nil
+		}
+	}
+	return fmt.Errorf("memory %q not found", id)
+}
+
+// Update replaces the text of an existing memory, keeping its ID and metadata.
+func (s *InMemoryStore) Update(_ context.Context, id string, text string) error {
+	if text == "" {
+		return fmt.Errorf("memory: empty text")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, m := range s.memories {
+		if m.ID == id {
+			s.memories[i].Text = text
 			return nil
 		}
 	}

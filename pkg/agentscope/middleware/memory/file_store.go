@@ -20,6 +20,7 @@ const FileStoreFilename = "memories.jsonl"
 
 // Compile-time interface check.
 var _ MemoryStore = (*FileStore)(nil)
+var _ MemoryUpdater = (*FileStore)(nil)
 
 // FileStore is a MemoryStore persisted as JSON Lines in one directory —
 // the file-based store of the long-term-memory trio (InMemory / Mem0 /
@@ -256,6 +257,37 @@ func (s *FileStore) Delete(_ context.Context, id string) error {
 		return err
 	}
 	s.memories = remaining
+	return nil
+}
+
+// Update replaces the text of an existing memory and atomically rewrites the
+// backing file, keeping the memory's ID and metadata.
+func (s *FileStore) Update(_ context.Context, id string, text string) error {
+	if text == "" {
+		return fmt.Errorf("memory: empty text")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return err
+	}
+	idx := -1
+	for i, m := range s.memories {
+		if m.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("memory %q not found", id)
+	}
+	updated := make([]Memory, len(s.memories))
+	copy(updated, s.memories)
+	updated[idx].Text = text
+	if err := s.rewriteLocked(updated); err != nil {
+		return err
+	}
+	s.memories = updated
 	return nil
 }
 

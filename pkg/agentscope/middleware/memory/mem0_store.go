@@ -229,3 +229,22 @@ func (s *Mem0Store) Delete(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// mem0UpdateRequest is the request body for PUT /memories/{id}.
+type mem0UpdateRequest struct {
+	Text string `json:"text"`
+}
+
+// Update replaces the text of an existing memory via the mem0 API
+// (PUT /memories/{id}).
+func (s *Mem0Store) Update(ctx context.Context, id string, text string) error {
+	if text == "" {
+		return fmt.Errorf("mem0: empty text")
+	}
+	url := fmt.Sprintf("%s/memories/%s", s.baseURL, id)
+	req := mem0UpdateRequest{Text: text}
+	if err := httpx.DoJSONRequest(ctx, s.client, http.MethodPut, url, req, nil, s.headers()); err != nil {
+		return fmt.Errorf("mem0: update memory %q: %w", id, err)
+	}
+	return nil
+}
