@@ -11,6 +11,16 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Agent thinking passthrough and sub-agent spawn controls
+
+- `ModelConfig.Thinking` forwards extended thinking / budget / reasoning effort /
+  level to the model on every reply-loop call (previously only injectable via a
+  host `ChatModel` decorator wrapping `Chat()`).
+- The `Agent` spawn tool accepts an optional `max_iters` bound forwarded to the
+  subagent's reasoning-acting loop, and `agent.AgentSpawner` adapts a
+  `*UnifiedAgent` to `tool.Spawner` so the tool can launch subagents of a parent
+  agent (RFC #315, A1/A2).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
