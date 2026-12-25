@@ -43,8 +43,10 @@ const maxHookOutputBytes = 8 << 10
 // events, and auto-registration into a live SessionEngine are follow-ups; a host
 // wires settings to the executor with RegisterCommandHooks.
 //
-// A timeout kills the direct shell process; a hook that spawns children may
-// leave them running after the timeout (process-group kill is a follow-up).
+// On Unix a timeout kills the hook's whole process group (the shell and any
+// children it spawned); on Windows only the direct process is killed, so
+// spawned children may survive. WaitDelay bounds the wait for I/O pipes after
+// cancellation so a timed-out hook cannot hang the caller.
 type CommandHook struct {
 	event    SessionHookEvent
 	commands []commandSpec

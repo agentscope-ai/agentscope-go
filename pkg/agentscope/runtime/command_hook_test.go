@@ -80,7 +80,10 @@ func TestCommandHookSuccess(t *testing.T) {
 
 func TestCommandHookTimeoutIsolated(t *testing.T) {
 	skipWithoutPOSIXShell(t)
-	h, err := NewCommandHook(HookPreTurn, []config.HookConfig{{Command: "sleep 5", Timeout: 1}})
+	// "sleep 5 & wait" forces the shell to fork a child that inherits stdout,
+	// so a timeout must kill the whole process group (not just the shell) or
+	// the child holds the output pipe open and blocks the caller.
+	h, err := NewCommandHook(HookPreTurn, []config.HookConfig{{Command: "sleep 5 & wait", Timeout: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
