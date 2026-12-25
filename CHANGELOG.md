@@ -11,6 +11,18 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Scheduler persistence and configured hook execution
+
+- `SchedulerManager` can persist schedules to a `ScheduleStore` and restore them
+  on startup (`SetStore`/`Restore`), so scheduled tasks survive a restart
+  (RFC #315, A6).
+- `runtime.CommandHook` executes shell commands configured in settings
+  (`config.HookConfig`) on session events, with a JSON payload on stdin and a
+  per-command timeout; a non-zero exit blocks the turn/tool.
+  `RegisterCommandHooks` bridges settings hooks to a `SessionHookManager`
+  (RFC #315, A3). Commands run with the host process's privileges, like git
+  hooks; load settings only from trusted sources.
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
