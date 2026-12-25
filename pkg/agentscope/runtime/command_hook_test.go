@@ -207,3 +207,28 @@ func TestRegisterCommandHooksNilManager(t *testing.T) {
 		t.Fatal("nil manager must error")
 	}
 }
+
+func TestCommandHookEnvExposure(t *testing.T) {
+	skipWithoutPOSIXShell(t)
+	path := filepath.Join(t.TempDir(), "env.txt")
+	h, err := NewCommandHook(HookPreToolUse, []config.HookConfig{
+		{Command: "printf 'EVENT=%s\\nPAYLOAD=%s\\n' \"$AGENTSCOPE_HOOK_EVENT\" \"$AGENTSCOPE_HOOK_PAYLOAD\" > '" + path + "'", Timeout: 5},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.On(HookPreToolUse, map[string]any{"tool": "bash"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "EVENT=pre_tool_use") {
+		t.Fatalf("AGENTSCOPE_HOOK_EVENT must be the event name, got %q", text)
+	}
+	if !strings.Contains(text, "PAYLOAD={") || !strings.Contains(text, `"tool":"bash"`) {
+		t.Fatalf("AGENTSCOPE_HOOK_PAYLOAD must carry the JSON envelope, got %q", text)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -32,7 +33,11 @@ const maxHookOutputBytes = 8 << 10
 //
 //	{"event": "<event_name>", "payload": <payload>}
 //
-// and runs under a per-command timeout (default 30s). A non-zero exit status
+// The event name and the same JSON envelope are also exposed through the
+// AGENTSCOPE_HOOK_EVENT and AGENTSCOPE_HOOK_PAYLOAD environment variables, which
+// the shell interpolates in the command (e.g. `echo "$AGENTSCOPE_HOOK_EVENT"`).
+//
+// Each command runs under a per-command timeout (default 30s). A non-zero exit status
 // returns an error, which stops the SessionHookManager.Fire chain — so a
 // pre_turn or pre_tool_use command can block the turn/tool by exiting non-zero.
 // Commands for one event run in configuration order.
@@ -97,6 +102,10 @@ func runHookCommand(event SessionHookEvent, spec commandSpec, body []byte) error
 	defer cancel()
 	cmd := hookShellCommand(ctx, spec.command)
 	cmd.Stdin = bytes.NewReader(body)
+	cmd.Env = append(os.Environ(),
+		"AGENTSCOPE_HOOK_EVENT="+event.String(),
+		"AGENTSCOPE_HOOK_PAYLOAD="+string(body),
+	)
 	out := &cappedBuffer{limit: maxHookOutputBytes}
 	cmd.Stdout = out
 	cmd.Stderr = out

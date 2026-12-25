@@ -18,10 +18,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   (RFC #315, A6).
 - `runtime.CommandHook` executes shell commands configured in settings
   (`config.HookConfig`) on session events, with a JSON payload on stdin and a
-  per-command timeout; a non-zero exit blocks the turn/tool.
-  `RegisterCommandHooks` bridges settings hooks to a `SessionHookManager`
-  (RFC #315, A3). Commands run with the host process's privileges, like git
-  hooks; load settings only from trusted sources.
+  per-command timeout; a non-zero exit blocks the turn/tool. The event name and
+  payload are also exposed via `AGENTSCOPE_HOOK_EVENT` / `AGENTSCOPE_HOOK_PAYLOAD`
+  environment variables. `RegisterCommandHooks` bridges settings hooks to a
+  `SessionHookManager` (RFC #315, A3). Commands run with the host process's
+  privileges, like git hooks; load settings only from trusted sources.
 
 ### Added — Behavior genome substrate
 
