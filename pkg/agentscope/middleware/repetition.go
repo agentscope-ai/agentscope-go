@@ -264,7 +264,9 @@ var (
 // only in those values hashes identically. It is a ready-made normalizer for
 // WithRepetitionNormalizer; hosts with other variable shapes can supply their
 // own. The tool name is returned unchanged in the signature (only the input is
-// normalized).
+// normalized). Long-digit masking is a heuristic and may over-mask meaningful
+// large numbers (significant IDs, constants); hosts needing finer control should
+// supply a custom normalizer.
 func NormalizeCommonVariables(_, input string) string {
 	s := isoTimestampRe.ReplaceAllString(input, "<ts>")
 	s = uuidRe.ReplaceAllString(s, "<uuid>")
