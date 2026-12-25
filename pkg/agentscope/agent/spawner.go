@@ -111,3 +111,58 @@ func (a *UnifiedAgent) Spawn(ctx context.Context, cfg *SpawnConfig, task string)
 
 	return result, nil
 }
+
+// AgentSpawner adapts a UnifiedAgent to the tool.Spawner interface so the spawn
+// tool can launch subagents of a parent agent. The subagent inherits the
+// parent's model and runs with its own context and a default toolkit; Model and
+// Tools are runtime instances, not JSON parameters. The tool result carries the
+// subagent's final output; its event stream is not surfaced in this slice.
+//
+// Definitions, when set, lets the spawn tool reference a predefined agent by
+// name (SpawnConfig.Agent): the definition supplies default Name/SystemPrompt/
+// MaxIters, which explicit spawn arguments override.
+type AgentSpawner struct {
+	Parent      *UnifiedAgent
+	Definitions map[string]AgentDefinition
+}
+
+// Spawn implements tool.Spawner.
+func (s AgentSpawner) Spawn(ctx context.Context, cfg *tool.SpawnConfig, task string) (*tool.SpawnResult, error) {
+	if s.Parent == nil {
+		return nil, fmt.Errorf("agent spawner: no parent agent configured")
+	}
+	if cfg == nil {
+		cfg = &tool.SpawnConfig{}
+	}
+	name, systemPrompt, maxIters := cfg.Name, cfg.SystemPrompt, cfg.MaxIters
+	if cfg.Agent != "" {
+		def, ok := s.Definitions[cfg.Agent]
+		if !ok {
+			return nil, fmt.Errorf("agent spawner: unknown agent definition %q", cfg.Agent)
+		}
+		if name == "" {
+			name = def.Name
+		}
+		if systemPrompt == "" {
+			systemPrompt = def.SystemPrompt
+		}
+		if maxIters == 0 {
+			maxIters = def.MaxIters
+		}
+	}
+	res, err := s.Parent.Spawn(ctx, &SpawnConfig{
+		Name:         name,
+		SystemPrompt: systemPrompt,
+		MaxIters:     maxIters,
+		Timeout:      cfg.Timeout,
+	}, task)
+	if err != nil {
+		return nil, err
+	}
+	return &tool.SpawnResult{
+		Output:    res.Output,
+		TokensIn:  res.TokensIn,
+		TokensOut: res.TokensOut,
+		Duration:  res.Duration,
+	}, nil
+}

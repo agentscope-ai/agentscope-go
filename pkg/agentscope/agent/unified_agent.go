@@ -182,6 +182,23 @@ type ModelConfig struct {
 	// escaped (codex stream_idle_timeout parity). Zero selects the default
 	// (defaultStreamIdleTimeout); a negative value disables the guard.
 	StreamIdleTimeout time.Duration
+
+	// Thinking configures extended thinking / reasoning effort on every model
+	// call in the reply loop. nil leaves the provider default. Each provider
+	// maps or ignores the fields per its own adapter.
+	Thinking *ThinkingConfig
+}
+
+// ThinkingConfig carries the agent-level thinking/reasoning settings forwarded
+// to the model on every reply-loop call. Enable toggles extended thinking;
+// Budget sets the thinking token budget when positive; ReasoningEffort and
+// Level are passed through as model.WithReasoningEffort / model.WithThinkingLevel
+// when non-empty.
+type ThinkingConfig struct {
+	Enable          bool
+	Budget          int
+	ReasoningEffort string
+	Level           string
 }
 
 // StateSchemaVersion is the newest ordinary schema LoadCheckpoint accepts.
@@ -1509,6 +1526,15 @@ func (a *UnifiedAgent) buildModelCallHandler(ch chan<- event.Event, replyID stri
 			opts = append(opts, model.WithToolChoice(input.ToolChoice))
 		}
 		opts = ApplyResponseFormat(opts, a.responseFormat)
+		if t := a.modelCfg.Thinking; t != nil {
+			opts = append(opts, model.WithThinking(t.Enable, t.Budget))
+			if t.ReasoningEffort != "" {
+				opts = append(opts, model.WithReasoningEffort(t.ReasoningEffort))
+			}
+			if t.Level != "" {
+				opts = append(opts, model.WithThinkingLevel(t.Level))
+			}
+		}
 		if a.forkCaptureOn && (skipForkCapture == nil || !*skipForkCapture) {
 			a.captureForkRequest(input) // WithForkCapture: record the request about to be sent
 		}
