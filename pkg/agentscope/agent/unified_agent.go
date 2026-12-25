@@ -998,7 +998,8 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 			return
 		}
 	}
-	modelCallHandler := a.buildModelCallHandler(ch, replyID)
+	var skipForkCapture bool
+	modelCallHandler := a.buildModelCallHandler(ch, replyID, &skipForkCapture)
 	actingHandler := a.buildActingHandler()
 
 	// Swallow loop (Python #2322): an OnReply middleware may swallow the
@@ -1012,7 +1013,7 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 	madeProgress := true
 	for {
 		var complete bool
-		reason, progress, errInfo := a.reactRound(ctx, ch, replyID, hooks, modelCallHandler, actingHandler, permissionHooks, &complete)
+		reason, progress, errInfo := a.reactRound(ctx, ch, replyID, hooks, modelCallHandler, actingHandler, permissionHooks, &complete, &skipForkCapture)
 		if run != nil && run.err() != nil {
 			a.emitTurnStats(endCtx, ch, replyID)
 			emit(endCtx, ch, event.NewReplyEndEventWithError(a.state.SessionID, replyID, types.ErrorInternal, checkpointError(run.err()).Message))
@@ -1088,6 +1089,7 @@ func (a *UnifiedAgent) reactRound(
 	actingHandler middleware.ActingHandler,
 	permissionHooks bool,
 	complete *bool,
+	skipForkCapture *bool,
 ) (reason types.ReplyFinishedReason, madeProgress bool, errInfo *types.ReplyErrorInfo) {
 	curState := protocol.StateReason
 	finishedNormally := false
@@ -1440,7 +1442,7 @@ reactLoop:
 		// reminder — so the reply ends with a text summary instead of
 		// silence. The reply still finishes as EXCEED_MAX_ITERS (Python
 		// parity); the end is swallowable like any non-interrupted end.
-		if a.forcedFinalSummary(ctx, ch, replyID, modelCallHandler) {
+		if a.forcedFinalSummary(ctx, ch, replyID, modelCallHandler, skipForkCapture) {
 			madeProgress = true
 		}
 		emit(ctx, ch, event.NewExceedMaxItersEvent(replyID, a.name))
@@ -1497,7 +1499,7 @@ func emitContentEvents(ctx context.Context, ch chan<- event.Event, replyID strin
 }
 
 // buildModelCallHandler returns a ModelCallHandler wrapped with middleware.
-func (a *UnifiedAgent) buildModelCallHandler(ch chan<- event.Event, replyID string) middleware.ModelCallHandler {
+func (a *UnifiedAgent) buildModelCallHandler(ch chan<- event.Event, replyID string, skipForkCapture *bool) middleware.ModelCallHandler {
 	core := func(ctx context.Context, input *middleware.ModelCallInput) (*model.ChatResponse, error) {
 		var opts []model.CallOption
 		if len(input.Tools) > 0 {
@@ -1507,7 +1509,7 @@ func (a *UnifiedAgent) buildModelCallHandler(ch chan<- event.Event, replyID stri
 			opts = append(opts, model.WithToolChoice(input.ToolChoice))
 		}
 		opts = ApplyResponseFormat(opts, a.responseFormat)
-		if a.forkCaptureOn {
+		if a.forkCaptureOn && (skipForkCapture == nil || !*skipForkCapture) {
 			a.captureForkRequest(input) // WithForkCapture: record the request about to be sent
 		}
 		if a.streamsModel() {
@@ -2507,7 +2509,7 @@ func filterAudioBlocks(content []message.ContentBlock) []message.ContentBlock {
 // after the react budget is exhausted (upstream #2443). Events mirror a
 // regular loop iteration so consumers and accounting see the call. It
 // reports whether a final response was produced.
-func (a *UnifiedAgent) forcedFinalSummary(ctx context.Context, ch chan<- event.Event, replyID string, modelCallHandler middleware.ModelCallHandler) bool {
+func (a *UnifiedAgent) forcedFinalSummary(ctx context.Context, ch chan<- event.Event, replyID string, modelCallHandler middleware.ModelCallHandler, skipForkCapture *bool) bool {
 	hint := fmt.Sprintf(
 		"<system-reminder>You have reached the maximum of %d reasoning-acting iterations. Summarize the work and findings so far and return the final answer as text. Do not call any tools.</system-reminder>",
 		a.reactCfg.MaxIters)
@@ -2520,11 +2522,25 @@ func (a *UnifiedAgent) forcedFinalSummary(ctx context.Context, ch chan<- event.E
 		},
 	}))
 
+	// Keep the active toolkit schemas alongside ToolChoice "none" so providers
+	// that key prompt prefix caches on the tool list can reuse the loop's
+	// cached prefix. Skip captureForkRequest via the reply-local flag (immune
+	// to middleware replacing ctx) so a subsequent ForkSnapshot/ForkSummary
+	// does not inherit ToolChoice "none" or the ephemeral max-iterations hint.
+	var tools []model.ToolSchema
+	if a.toolkit != nil {
+		tools = a.toolkit.GetToolSchemas()
+	}
+	if skipForkCapture != nil {
+		*skipForkCapture = true
+		defer func() { *skipForkCapture = false }()
+	}
+
 	emit(ctx, ch, event.NewModelCallStartEvent(replyID, ""))
 	resp, err := modelCallHandler(ctx, &middleware.ModelCallInput{
 		AgentName:  a.name,
 		Messages:   msgs,
-		Tools:      nil,
+		Tools:      tools,
 		ToolChoice: &model.ToolChoice{Mode: "none"},
 	})
 	if err == nil && resp == nil {

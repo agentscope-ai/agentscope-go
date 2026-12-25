@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -98,6 +99,9 @@ func (m *GeminiChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ..
 			"x-goog-api-key": m.apiKey,
 		}, m.defaultHeaders),
 	); err != nil {
+		if rejectsForcedCall(reqBody.ToolConfig, err) {
+			return nil, fmt.Errorf("gemini: request with a forced tool_choice: %w", err)
+		}
 		return nil, fmt.Errorf("gemini: %w", err)
 	}
 
@@ -223,9 +227,15 @@ func (m *GeminiChatModel) buildRequest(msgs []*message.Msg, callOpts *CallOption
 	}
 
 	// Tools
-	if len(callOpts.Tools) > 0 {
+	tools, choice := callOpts.Tools, callOpts.ToolChoice
+	if choice != nil && len(choice.Tools) > 0 && (choice.Mode == "" || choice.Mode == "auto") {
+		// allowed_function_names goes with mode ANY, which forces a call. A
+		// whitelist without a forced call narrows the declarations instead.
+		tools = filterToolSchemas(tools, choice.Tools)
+	}
+	if len(tools) > 0 {
 		var funcs []geminiFunctionDeclaration
-		for _, t := range callOpts.Tools {
+		for _, t := range tools {
 			funcs = append(funcs, geminiFunctionDeclaration{
 				Name:        t.Function.Name,
 				Description: t.Function.Description,
@@ -233,9 +243,40 @@ func (m *GeminiChatModel) buildRequest(msgs []*message.Msg, callOpts *CallOption
 			})
 		}
 		req.Tools = []geminiTool{{FunctionDeclarations: funcs}}
+		req.ToolConfig = formatToolConfigGemini(choice)
 	}
 
 	return req, nil
+}
+
+// rejectsForcedCall reports whether err may reject cfg's mode ANY, which Gemini
+// supports for fewer schemas than AUTO. The caller then names tool_choice in
+// the error, the marker GenerateStructuredOutput looks for before it tries its
+// next strategy: Gemini's own message does not name it.
+func rejectsForcedCall(cfg *geminiToolConfig, err error) bool {
+	var status *httpx.StatusError
+	return cfg != nil && cfg.FunctionCallingConfig.Mode == "ANY" &&
+		errors.As(err, &status) && status.StatusCode == http.StatusBadRequest && !IsContextLimitExceeded(err)
+}
+
+// formatToolConfigGemini maps tc's mode. The default mode sends no
+// tool_config, which leaves the call optional.
+func formatToolConfigGemini(tc *ToolChoice) *geminiToolConfig {
+	if tc == nil || tc.Mode == "" {
+		return nil
+	}
+	var cfg *geminiFunctionCallingConfig
+	switch tc.Mode {
+	case "none":
+		cfg = &geminiFunctionCallingConfig{Mode: "NONE"}
+	case "auto":
+		cfg = &geminiFunctionCallingConfig{Mode: "AUTO"}
+	case "required":
+		cfg = &geminiFunctionCallingConfig{Mode: "ANY", AllowedFunctionNames: append([]string(nil), tc.Tools...)}
+	default:
+		cfg = &geminiFunctionCallingConfig{Mode: "ANY", AllowedFunctionNames: []string{tc.Mode}}
+	}
+	return &geminiToolConfig{FunctionCallingConfig: cfg}
 }
 
 // appendGeminiMessage renders a stored message without changing its blocks.
@@ -359,6 +400,16 @@ type geminiRequest struct {
 	SystemInstruction *geminiContent          `json:"system_instruction,omitempty"`
 	GenerationConfig  *geminiGenerationConfig `json:"generation_config,omitempty"`
 	Tools             []geminiTool            `json:"tools,omitempty"`
+	ToolConfig        *geminiToolConfig       `json:"tool_config,omitempty"`
+}
+
+type geminiToolConfig struct {
+	FunctionCallingConfig *geminiFunctionCallingConfig `json:"function_calling_config,omitempty"`
+}
+
+type geminiFunctionCallingConfig struct {
+	Mode                 string   `json:"mode,omitempty"`
+	AllowedFunctionNames []string `json:"allowed_function_names,omitempty"`
 }
 
 type geminiContent struct {

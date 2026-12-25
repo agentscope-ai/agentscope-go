@@ -20,8 +20,8 @@ import (
 // /api/chat endpoint, allowing per-request options (num_ctx, think) the
 // OpenAI-compatible endpoint cannot set. No API key is required. Tool calling
 // is supported: WithTools maps to the native tools field; tool_choice has no
-// native counterpart, so its Tools whitelist filters the sent tools and a
-// non-default mode only logs a warning. Tool call IDs keep the server-returned
+// native counterpart, so Mode "none" omits tools cleanly, a Tools whitelist
+// filters the sent tools, and other non-default modes log a warning. Tool call IDs keep the server-returned
 // value when present and fall back to a generated UUID when empty (a
 // deliberate difference from the Python adapter, which always generates
 // client-side IDs): current Ollama sends IDs, older servers omit them, and an
@@ -190,14 +190,19 @@ func (m *OllamaNativeChatModel) buildRequest(msgs []*message.Msg, callOpts *Call
 	if len(callOpts.Tools) > 0 {
 		tools := callOpts.Tools
 		if tc := callOpts.ToolChoice; tc != nil {
-			// The native endpoint has no tool_choice field: a whitelist filters
-			// the sent tools, while a mode cannot be expressed — "auto" matches
-			// the native default and needs no warning.
-			if tc.Mode != "" && tc.Mode != "auto" {
-				logrus.WithField("mode", tc.Mode).Warn("ollama native: tool_choice mode is not supported by the native endpoint and was not sent")
-			}
-			if len(tc.Tools) > 0 {
-				tools = filterToolSchemas(tools, tc.Tools)
+			// The native endpoint has no tool_choice field: "none" disables
+			// tools by omitting them, a whitelist filters the sent tools, and
+			// "auto" matches the native default. Any other mode cannot be
+			// expressed on the wire.
+			if tc.Mode == "none" {
+				tools = nil
+			} else {
+				if tc.Mode != "" && tc.Mode != "auto" {
+					logrus.WithField("mode", tc.Mode).Warn("ollama native: tool_choice mode is not supported by the native endpoint and was not sent")
+				}
+				if len(tc.Tools) > 0 {
+					tools = filterToolSchemas(tools, tc.Tools)
+				}
 			}
 		}
 		reqBody.Tools = tools

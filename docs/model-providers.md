@@ -280,6 +280,14 @@ Later model text starts a new model entry. Any call's thought signature stays on
 its original call part. This projection leaves the stored reply intact.
 The adapter targets the Gemini Developer API. Custom `BaseURL` endpoints must
 accept these ID fields; Vertex-style endpoint compatibility is not guaranteed.
+When tools are supplied, `model.WithToolChoice` maps to
+`tool_config.function_calling_config` (`"none"` -> `"NONE"`, `"auto"` ->
+`"AUTO"`, `"required"` / named tool -> `"ANY"`, with a `Tools` whitelist or the
+named tool in `allowed_function_names`). In the default and `"auto"` modes a
+`Tools` whitelist filters the declared functions and the call stays optional.
+The attempts of `model.GenerateStructuredOutput` that require a tool call force
+it on Gemini too; when Gemini answers a forced call with HTTP 400, which it may
+do for a large or deeply nested schema, the next attempt uses `"auto"`.
 
 #### Gemini thinking (v2.0.12)
 
@@ -366,9 +374,10 @@ Modelfile. The native adapter also maps `model.WithThinking` to the `think`
 toggle, supports native structured output via `model.WithResponseFormat`
 (`"json"` or an embedded schema object), and reports usage from the server's
 actual token counts. Tool calling is supported: `model.WithTools` maps to the
-native `tools` field; `model.WithToolChoice` has no native counterpart, so its
-tool whitelist filters the sent tools while a non-default mode is ignored with
-a warning.
+native `tools` field; `model.WithToolChoice` has no native counterpart, so
+`Mode: "none"` omits `tools` without logging a warning, a `Tools` whitelist
+filters the sent tools, and other non-default modes are ignored with a
+warning.
 
 If neither of the first two [structured output](#structured-output) attempts
 yields usable JSON and the failure permits a retry, `model.GenerateStructuredOutput`

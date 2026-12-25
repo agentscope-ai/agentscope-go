@@ -21,6 +21,24 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   substrate for the self-evolving agent RFC (#306, item 1): reification and diff
   only — no evolution, flow-type checking, promotion gate, or memory evolution yet.
 
+### Fixed — forced final summary tool schemas, fork capture, and tool-choice none
+
+- `UnifiedAgent` now sends the active toolkit schemas alongside
+  `ToolChoice: "none"` on its max-iterations forced final summary call and
+  suppresses `WithForkCapture` recording for that fallback call, keeping the
+  prompt prefix aligned with normal rounds and preventing subsequent
+  `ForkSnapshot`/`ForkSummary` calls from inheriting `ToolChoice: "none"` or
+  the ephemeral max-iterations reminder.
+- `GeminiChatModel` now maps `model.ToolChoice` to Gemini
+  `tool_config.function_calling_config` (`"none"` -> `"NONE"`, `"auto"` ->
+  `"AUTO"`, `"required"` / named tool -> `"ANY"`), filters the declared
+  functions by a `ToolChoice.Tools` whitelist in the default and `"auto"`
+  modes, and `OllamaNativeChatModel` omits `tools` without logging a warning
+  when `ToolChoice.Mode == "none"`. Gemini requests used to drop the tool
+  choice, so the attempts of `model.GenerateStructuredOutput` that require a
+  tool call now force it there too, and fall back to `"auto"` when Gemini
+  rejects the forced call.
+
 ### Added — Completed-reply checkpoint history
 
 - Opt in to bounded in-memory checkpoint revisions and fork one into a fresh
