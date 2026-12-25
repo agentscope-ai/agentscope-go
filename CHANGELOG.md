@@ -11,6 +11,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — memory curation tool
+
+- `middleware/memory` exposes a `delete_memory` tool (alongside `search_memory`
+  and `add_memory`) so an agent can remove wrong or stale memories by ID;
+  `search_memory` now shows each memory ID. Backends without deletion support
+  return a clear error (`ErrStoreUnsupported`) (#315, A16).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,

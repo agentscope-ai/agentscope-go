@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -41,6 +42,18 @@ var addMemorySchema = json.RawMessage(`{
 		}
 	},
 	"required": ["thinking", "content"]
+}`)
+
+var deleteMemorySchema = json.RawMessage(`{
+	"type": "object",
+	"properties": {
+		"ids": {
+			"type": "array",
+			"items": {"type": "string"},
+			"description": "The IDs of the memories to delete, as shown by search_memory."
+		}
+	},
+	"required": ["ids"]
 }`)
 
 // SearchMemoryTool searches the memory store for relevant memories.
@@ -121,7 +134,9 @@ func (t *SearchMemoryTool) Execute(ctx context.Context, input map[string]any) (*
 	for _, m := range allResults {
 		sb.WriteString("- ")
 		sb.WriteString(m.Text)
-		sb.WriteString("\n")
+		sb.WriteString(" (id: ")
+		sb.WriteString(m.ID)
+		sb.WriteString(")\n")
 	}
 	return tool.NewTextResponse(sb.String()), nil
 }
@@ -193,5 +208,59 @@ func NewMemoryTools(store MemoryStore, userID, agentID string, scopeSearchByAgen
 	return []tool.Tool{
 		newSearchMemoryTool(store, userID, agentID, scopeSearchByAgent),
 		newAddMemoryTool(store, userID, agentID),
+		newDeleteMemoryTool(store),
+	}
+}
+
+// DeleteMemoryTool removes memories by ID so the agent can curate its own
+// memory (RFC #315 A16). Backends that cannot delete return ErrStoreUnsupported.
+type DeleteMemoryTool struct {
+	tool.BaseTool
+	store MemoryStore
+}
+
+func newDeleteMemoryTool(store MemoryStore) *DeleteMemoryTool {
+	return &DeleteMemoryTool{
+		BaseTool: tool.BaseTool{
+			ToolName:        "delete_memory",
+			ToolDescription: "Delete memories by ID when they are wrong or no longer relevant. Use search_memory to find the IDs first.",
+			ToolSchema:      deleteMemorySchema,
+			ConcurrencySafe: false,
+			ReadOnly:        false,
+		},
+		store: store,
+	}
+}
+
+func (t *DeleteMemoryTool) Execute(ctx context.Context, input map[string]any) (*tool.ToolResponse, error) {
+	idsRaw, ok := input["ids"]
+	if !ok {
+		return tool.NewErrorResponse(fmt.Errorf("ids is required")), nil
+	}
+	idsList, ok := idsRaw.([]any)
+	if !ok || len(idsList) == 0 {
+		return tool.NewErrorResponse(fmt.Errorf("ids must be a non-empty array")), nil
+	}
+	var deleted int
+	for _, item := range idsList {
+		id, ok := item.(string)
+		if !ok || id == "" {
+			continue
+		}
+		if err := t.store.Delete(ctx, id); err != nil {
+			if errors.Is(err, ErrStoreUnsupported) {
+				return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support deletion: %w", err)), nil
+			}
+			return tool.NewErrorResponse(fmt.Errorf("failed to delete memory %q: %w", id, err)), nil
+		}
+		deleted++
+	}
+	return tool.NewTextResponse(fmt.Sprintf("Deleted %d memory item(s).", deleted)), nil
+}
+
+func (t *DeleteMemoryTool) CheckPermissions(_ map[string]any, _ *permission.Context) permission.Decision {
+	return permission.Decision{
+		Behavior: permission.BehaviorAllow,
+		Message:  "auto-allowed: memory delete tool",
 	}
 }
