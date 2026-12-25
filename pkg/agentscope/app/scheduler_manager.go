@@ -328,7 +328,8 @@ func (m *SchedulerManager) persist(ctx context.Context, rec *ScheduleRecord, run
 // Restore re-arms active schedules from the store after a restart. Schedules
 // already present in memory are skipped. Past-due fires are skipped by the same
 // cron logic Create uses (no burst of missed runs). It returns the number
-// re-armed. With no store configured it is a no-op.
+// re-armed. With no store configured it is a no-op. Restore is a single
+// startup operation: call it once before serving, not concurrently.
 func (m *SchedulerManager) Restore(ctx context.Context) (int, error) {
 	m.mu.RLock()
 	store := m.store
