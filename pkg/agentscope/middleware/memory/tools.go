@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -41,6 +42,33 @@ var addMemorySchema = json.RawMessage(`{
 		}
 	},
 	"required": ["thinking", "content"]
+}`)
+
+var deleteMemorySchema = json.RawMessage(`{
+	"type": "object",
+	"properties": {
+		"ids": {
+			"type": "array",
+			"items": {"type": "string"},
+			"description": "The IDs of the memories to delete, as shown by search_memory."
+		}
+	},
+	"required": ["ids"]
+}`)
+
+var editMemorySchema = json.RawMessage(`{
+	"type": "object",
+	"properties": {
+		"id": {
+			"type": "string",
+			"description": "The ID of the memory to edit, as shown by search_memory."
+		},
+		"content": {
+			"type": "string",
+			"description": "The corrected or updated memory text that replaces the old content."
+		}
+	},
+	"required": ["id", "content"]
 }`)
 
 // SearchMemoryTool searches the memory store for relevant memories.
@@ -121,7 +149,9 @@ func (t *SearchMemoryTool) Execute(ctx context.Context, input map[string]any) (*
 	for _, m := range allResults {
 		sb.WriteString("- ")
 		sb.WriteString(m.Text)
-		sb.WriteString("\n")
+		sb.WriteString(" (id: ")
+		sb.WriteString(m.ID)
+		sb.WriteString(")\n")
 	}
 	return tool.NewTextResponse(sb.String()), nil
 }
@@ -193,5 +223,111 @@ func NewMemoryTools(store MemoryStore, userID, agentID string, scopeSearchByAgen
 	return []tool.Tool{
 		newSearchMemoryTool(store, userID, agentID, scopeSearchByAgent),
 		newAddMemoryTool(store, userID, agentID),
+		newDeleteMemoryTool(store),
+		newEditMemoryTool(store),
+	}
+}
+
+// DeleteMemoryTool removes memories by ID so the agent can curate its own
+// memory (RFC #315 A16). Backends that cannot delete return ErrStoreUnsupported.
+type DeleteMemoryTool struct {
+	tool.BaseTool
+	store MemoryStore
+}
+
+func newDeleteMemoryTool(store MemoryStore) *DeleteMemoryTool {
+	return &DeleteMemoryTool{
+		BaseTool: tool.BaseTool{
+			ToolName:        "delete_memory",
+			ToolDescription: "Delete memories by ID when they are wrong or no longer relevant. Use search_memory to find the IDs first.",
+			ToolSchema:      deleteMemorySchema,
+			ConcurrencySafe: false,
+			ReadOnly:        false,
+		},
+		store: store,
+	}
+}
+
+func (t *DeleteMemoryTool) Execute(ctx context.Context, input map[string]any) (*tool.ToolResponse, error) {
+	idsRaw, ok := input["ids"]
+	if !ok {
+		return tool.NewErrorResponse(fmt.Errorf("ids is required")), nil
+	}
+	idsList, ok := idsRaw.([]any)
+	if !ok || len(idsList) == 0 {
+		return tool.NewErrorResponse(fmt.Errorf("ids must be a non-empty array")), nil
+	}
+	var deleted int
+	for _, item := range idsList {
+		id, ok := item.(string)
+		if !ok || id == "" {
+			continue
+		}
+		if err := t.store.Delete(ctx, id); err != nil {
+			if errors.Is(err, ErrStoreUnsupported) {
+				return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support deletion: %w", err)), nil
+			}
+			return tool.NewErrorResponse(fmt.Errorf("failed to delete memory %q: %w", id, err)), nil
+		}
+		deleted++
+	}
+	return tool.NewTextResponse(fmt.Sprintf("Deleted %d memory item(s).", deleted)), nil
+}
+
+func (t *DeleteMemoryTool) CheckPermissions(_ map[string]any, _ *permission.Context) permission.Decision {
+	return permission.Decision{
+		Behavior: permission.BehaviorAllow,
+		Message:  "auto-allowed: memory delete tool",
+	}
+}
+
+// EditMemoryTool updates a memory by ID so the agent can correct outdated or
+// wrong information in place (RFC #315 A16). It requires the backend to
+// implement the optional MemoryUpdater interface; backends that cannot edit
+// return ErrStoreUnsupported.
+type EditMemoryTool struct {
+	tool.BaseTool
+	store MemoryStore
+}
+
+func newEditMemoryTool(store MemoryStore) *EditMemoryTool {
+	return &EditMemoryTool{
+		BaseTool: tool.BaseTool{
+			ToolName:        "edit_memory",
+			ToolDescription: "Edit a memory by ID when it is outdated or incorrect. Use search_memory to find the ID first. The new content replaces the old memory text.",
+			ToolSchema:      editMemorySchema,
+			ConcurrencySafe: false,
+			ReadOnly:        false,
+		},
+		store: store,
+	}
+}
+
+func (t *EditMemoryTool) Execute(ctx context.Context, input map[string]any) (*tool.ToolResponse, error) {
+	id, _ := input["id"].(string)
+	if id == "" {
+		return tool.NewErrorResponse(fmt.Errorf("id is required")), nil
+	}
+	content, _ := input["content"].(string)
+	if strings.TrimSpace(content) == "" {
+		return tool.NewErrorResponse(fmt.Errorf("content is required")), nil
+	}
+	updater, ok := t.store.(MemoryUpdater)
+	if !ok {
+		return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support editing: %w", ErrStoreUnsupported)), nil
+	}
+	if err := updater.Update(ctx, id, content); err != nil {
+		if errors.Is(err, ErrStoreUnsupported) {
+			return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support editing: %w", err)), nil
+		}
+		return tool.NewErrorResponse(fmt.Errorf("failed to edit memory %q: %w", id, err)), nil
+	}
+	return tool.NewTextResponse(fmt.Sprintf("Edited memory %s.", id)), nil
+}
+
+func (t *EditMemoryTool) CheckPermissions(_ map[string]any, _ *permission.Context) permission.Decision {
+	return permission.Decision{
+		Behavior: permission.BehaviorAllow,
+		Message:  "auto-allowed: memory edit tool",
 	}
 }

@@ -11,6 +11,16 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Memory management tools and repetition-input normalizer
+
+- The memory middleware exposes `delete_memory` and `edit_memory` tools so an
+  agent can curate its own memory, and `search_memory` shows each memory's ID.
+  Editing uses the optional `MemoryUpdater` backend capability (InMemory, File,
+  Mem0); backends without it report `ErrStoreUnsupported` (RFC #315, A16).
+- `WithRepetitionNormalizer` rewrites a tool-call input before hashing so the
+  repetition breaker catches spins that vary only in timestamps / UUIDs / random
+  numbers; `NormalizeCommonVariables` is a ready-made normalizer (RFC #315, A17).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,

@@ -266,14 +266,20 @@ func TestAddMemoryTool_MissingContent(t *testing.T) {
 func TestNewMemoryTools(t *testing.T) {
 	store := NewInMemoryStore()
 	tools := NewMemoryTools(store, "u1", "a1", true)
-	if len(tools) != 2 {
-		t.Fatalf("expected 2 tools, got %d", len(tools))
+	if len(tools) != 4 {
+		t.Fatalf("expected 4 tools, got %d", len(tools))
 	}
 	if tools[0].Name() != "search_memory" {
 		t.Errorf("first tool should be search_memory, got %s", tools[0].Name())
 	}
 	if tools[1].Name() != "add_memory" {
 		t.Errorf("second tool should be add_memory, got %s", tools[1].Name())
+	}
+	if tools[2].Name() != "delete_memory" {
+		t.Errorf("third tool should be delete_memory, got %s", tools[2].Name())
+	}
+	if tools[3].Name() != "edit_memory" {
+		t.Errorf("fourth tool should be edit_memory, got %s", tools[3].Name())
 	}
 }
 
@@ -309,15 +315,15 @@ func TestNew_StaticControl_NoTools(t *testing.T) {
 
 func TestNew_AgentControl_HasTools(t *testing.T) {
 	mw, _ := New(&Config{UserID: "u1", Store: NewInMemoryStore(), Mode: ModeAgentControl})
-	if len(mw.Tools()) != 2 {
-		t.Errorf("agent_control should expose 2 tools, got %d", len(mw.Tools()))
+	if len(mw.Tools()) != 4 {
+		t.Errorf("agent_control should expose 4 tools, got %d", len(mw.Tools()))
 	}
 }
 
 func TestNew_Both_HasTools(t *testing.T) {
 	mw, _ := New(&Config{UserID: "u1", Store: NewInMemoryStore(), Mode: ModeBoth})
-	if len(mw.Tools()) != 2 {
-		t.Errorf("both mode should expose 2 tools, got %d", len(mw.Tools()))
+	if len(mw.Tools()) != 4 {
+		t.Errorf("both mode should expose 4 tools, got %d", len(mw.Tools()))
 	}
 }
 
