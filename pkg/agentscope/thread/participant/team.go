@@ -61,10 +61,10 @@ type TeamConfig struct {
 }
 
 // TeamParticipant is a master agent with sub-agents run through
-// pipeline.TeamPipeline, one run per activation. Sync, Compact and the
-// Forker methods work on the last master instance between activations;
-// before the first activation updates are queued and applied to the first
-// master right after it is built.
+// pipeline.TeamPipeline, one run per activation. Sync, Compact, Snapshot and
+// OfferOwnSummary work on the last master instance between activations; Fork
+// runs on the instance that took the snapshot. Before the first activation
+// updates are queued and applied to the first master right after it is built.
 type TeamParticipant struct {
 	c        *core
 	cfg      TeamConfig
@@ -502,17 +502,19 @@ func (tp *TeamParticipant) Snapshot() (thread.Snapshot, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: no master has run yet", thread.ErrNoSnapshot)
 	}
-	return snapshotOf(m)
+	return snapshotOf(m, tp.c)
 }
 
-// Fork asks the master's model for a summary of snap. Its usage is returned,
-// not recorded.
+// Fork asks the master's model for a summary of snap. It runs on the master
+// instance that took snap, also once a later activation built a new one: a
+// fork changes no agent state, and the current master checks the result when
+// it is offered (OfferOwnSummary). Its usage is returned, not recorded.
 func (tp *TeamParticipant) Fork(ctx context.Context, snap thread.Snapshot, spec thread.ForkSpec) (thread.ForkOutput, error) {
-	m := tp.currentMaster()
-	if m == nil {
-		return thread.ForkOutput{}, fmt.Errorf("%w: no master has run yet", thread.ErrNoSnapshot)
+	s, ok := snap.(*forkSnapshot)
+	if !ok || s == nil || s.owner != tp.c {
+		return thread.ForkOutput{}, fmt.Errorf("%w: the snapshot was not taken by this participant", thread.ErrNoSnapshot)
 	}
-	return forkOn(ctx, m, snap, &spec, tp.cfg.KeepForkToolChoice, tp.cfg.ForkGuard)
+	return forkOn(ctx, s.agent, s, &spec, tp.cfg.KeepForkToolChoice, tp.cfg.ForkGuard)
 }
 
 // stateTokens estimates the input a master restored from st would send.

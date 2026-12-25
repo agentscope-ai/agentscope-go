@@ -546,3 +546,117 @@ func TestPeerBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestCoordinatorOwnNotesDefaultScalesWithCompactAt(t *testing.T) {
+	env, _, cloud := forkEnv(t, nil, func(cfg *Config) {
+		cfg.Summaries.PeerEvery = 1 << 30
+		cfg.Summaries.PeerRatio = -1
+		// Leave OwnInit and OwnEvery at zero so they scale with CompactAt.
+	})
+	cloud.setState(func(s *ParticipantState) { s.CompactAt = 800_000 })
+	// CompactAt/2 = 400_000, CompactAt/16 = 50_000.
+	cloud.push(
+		grow(100_000, "below half"),
+		grow(399_999, "still below half"),
+		grow(400_000, "first own"),
+		grow(440_000, "growth 40k below 50k"),
+		grow(450_000, "growth 50k triggers update"),
+		grow(760_000, "near compaction: 760k + 50k >= 800k"),
+	)
+	ownCount := func() int {
+		n := 0
+		for _, sp := range cloud.forkSpecs() {
+			if sp.Prompt == DefaultOwnPrompt || sp.Prompt == DefaultOwnUpdatePrompt {
+				n++
+			}
+		}
+		return n
+	}
+	step := func(q string, wantOwn, wantPeer int) {
+		t.Helper()
+		env.say(q)
+		env.idle()
+		if got := ownCount(); got != wantOwn {
+			t.Fatalf("after %q: own forks = %d, want %d", q, got, wantOwn)
+		}
+		if got := len(findEntries(env.log(), KindSummary, "")); got != wantPeer {
+			t.Fatalf("after %q: peer summaries = %d, want %d", q, got, wantPeer)
+		}
+	}
+	step("a", 0, 0)
+	step("b", 0, 0)
+	step("c", 1, 0)
+	step("d", 1, 0)
+	cloud.fmu.Lock()
+	cloud.ownOut = ForkOutput{Text: "NO CHANGES", Calls: 1}
+	cloud.fmu.Unlock()
+	step("e", 2, 0)
+	// Near CompactAt (760k + resolved ownEvery 50k >= 800k), a covering peer summary runs first.
+	step("f", 3, 1)
+	if got := len(cloud.offeredOwn()); got != 1 {
+		t.Fatalf("offered own notes = %d, want 1 after covering peer summary", got)
+	}
+}
+
+func TestCoordinatorOwnNotesNegativeOwnInitDisables(t *testing.T) {
+	env, _, cloud := forkEnv(t, nil, func(cfg *Config) {
+		cfg.Summaries.PeerEvery = 1 << 30
+		cfg.Summaries.PeerRatio = -1
+		cfg.Summaries.OwnInit = -1
+	})
+	cloud.setState(func(s *ParticipantState) { s.CompactAt = 1000 })
+	cloud.push(grow(500, "a"), grow(2000, "b"))
+	env.say("a")
+	env.idle()
+	env.say("b")
+	env.idle()
+	if specs := cloud.forkSpecs(); len(specs) != 0 {
+		t.Fatalf("negative OwnInit should disable own forks, got %+v", specs)
+	}
+}
+
+func TestCoordinatorForkJobRunsPeerBeforeOwnSequentially(t *testing.T) {
+	env, _, cloud := forkEnv(t, nil, func(cfg *Config) {
+		cfg.Summaries.PeerEvery = 100
+		cfg.Summaries.OwnInit = 100
+	})
+	peerGate := make(chan struct{})
+	closedOwnGate := make(chan struct{})
+	close(closedOwnGate)
+	cloud.fmu.Lock()
+	cloud.gate = peerGate
+	cloud.ownGate = closedOwnGate
+	cloud.forked = make(chan ForkSpec, 4)
+	cloud.fmu.Unlock()
+
+	cloud.push(grow(500, "plan ready"))
+	env.say("plan")
+
+	var first ForkSpec
+	select {
+	case first = <-cloud.forked:
+	case <-time.After(testTimeout):
+		t.Fatal("peer fork did not start")
+	}
+	if first.Prompt == DefaultOwnPrompt {
+		t.Fatalf("expected peer fork first, got own fork")
+	}
+	select {
+	case sp := <-cloud.forked:
+		t.Fatalf("own fork started concurrently before peer fork finished: %+v", sp)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(peerGate)
+	select {
+	case second := <-cloud.forked:
+		if second.Prompt != DefaultOwnPrompt {
+			t.Fatalf("expected own fork second, got %q", second.Prompt)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("own fork did not start after peer fork finished")
+	}
+	env.idle()
+	if len(findEntries(env.log(), KindSummary, "")) != 1 || len(cloud.offeredOwn()) != 1 {
+		t.Fatalf("expected 1 peer summary and 1 offered own note")
+	}
+}

@@ -204,8 +204,9 @@ returns the exact state for logs. The Coordinator records each classifier
 call in the ledger under the participant name `router`, kind `classifier`.
 
 The three windows involved are therefore bounded separately: the cloud's own
-window (own notes from 10,000 tokens), the edge's 8K window (peer summary and
-budgeted imports) and the classifier's prompt (fixed state budget).
+window (own notes, by default from half its compaction line and at least 10,000
+tokens), the edge's 8K window (peer summary and budgeted imports) and the
+classifier's prompt (fixed state budget).
 
 ## Handing the foreground over
 
@@ -353,16 +354,24 @@ it writes.
   the edge, or when the cloud's own notes need a covering summary. The summary
   is appended as a `summary` entry with its coverage: through the cloud's last
   sealed entry, excluding entries written by others after the cloud's cursor.
+  A participant runs one fork job at a time: a handover while the cloud still
+  writes its own notes starts no new summary and uses the newest one plus the
+  entries after it.
 * **Own notes (for the cloud).** The forker also writes notes for the
   cloud's own window once its input reaches `SummaryPolicy.OwnInit` (default
-  10,000 tokens), updated whenever the input grew `OwnEvery` (default 5,000).
-  The Coordinator offers them to the cloud (`Forker.OfferOwnSummary`), which
-  installs them at its own compaction line. Notes are offered only once a
+  `max(10,000, CompactAt/2)` when the participant reports a compaction line,
+  else 10,000; negative turns own notes off), updated whenever the input grew
+  `OwnEvery` (default `max(5,000, CompactAt/16)` when `CompactAt` is known,
+  else 5,000). When a job runs both a peer summary and own notes, the peer
+  summary finishes and unblocks any waiting handover first, and the own notes
+  follow. The Coordinator offers them to the cloud (`Forker.OfferOwnSummary`),
+  which installs them at its own compaction line. Notes are offered only once a
   peer summary covers their snapshot: once they replace the history, its tool
   work could no longer reach the edge. A `UnifiedAgent` saves the offer with
   its state (`UnifiedAgent.OfferSummary`), so a team master rebuilt for the
-  next activation still holds it, and notes that finish after the next
-  activation built its master are offered to that master, which matches them
+  next activation still holds it. The next activation does not wait for the
+  notes: they are written on the master that took their snapshot, even when
+  a new master already runs, and offered to the new one, which matches them
   by message ID.
 * **Clear rule (edge handover).** Whenever the edge is about to run after
   another participant held the foreground since the edge last acted, and a

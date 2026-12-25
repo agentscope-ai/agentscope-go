@@ -1303,6 +1303,103 @@ func TestE2EOwnSummary(t *testing.T) {
 	}
 }
 
+// heldPeerFork wraps the cloud participant: once armed, a peer fork returns
+// only after release is closed.
+type heldPeerFork struct {
+	*participant.TeamParticipant
+	armed, release chan struct{}
+	peerDone       chan struct{} // receives when a held peer fork has its text
+	ownDone        chan error    // receives an own fork's error
+}
+
+func (h *heldPeerFork) Fork(ctx context.Context, snap thread.Snapshot, spec thread.ForkSpec) (thread.ForkOutput, error) {
+	out, err := h.TeamParticipant.Fork(ctx, snap, spec)
+	select {
+	case <-h.armed:
+	default:
+		return out, err
+	}
+	if strings.Contains(spec.Prompt, "for edge") {
+		select {
+		case h.peerDone <- struct{}{}:
+		default:
+		}
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+		}
+		return out, err
+	}
+	select {
+	case h.ownDone <- err:
+	default:
+	}
+	return out, err
+}
+
+// TestE2EOwnNotesWhenTheNextTurnStartsFirst: a job's own notes start after
+// its peer summary, so the next cloud turn may have built a new team master
+// by then. The notes are still written, reach that master and are installed
+// at its compaction line without a compaction call.
+func TestE2EOwnNotesWhenTheNextTurnStartsFirst(t *testing.T) {
+	held := &heldPeerFork{armed: make(chan struct{}), release: make(chan struct{}), peerDone: make(chan struct{}, 1), ownDone: make(chan error, 1)}
+	s := newSession(t, &sessionOptions{cloudWindow: 4000, ownInit: 2000, ownEvery: 1000,
+		wrapCloud: func(tp *participant.TeamParticipant) thread.Participant {
+			held.TeamParticipant = tp
+			return held
+		}})
+	const notes = "OWN-NOTES: the user is planning Lisbon in spring."
+	s.master.forkText = func(_ int, c *wireCall) string {
+		if strings.Contains(c.lastUser(), "Write notes on this conversation") {
+			return notes
+		}
+		return "PEER-SUMMARY: Lisbon in spring."
+	}
+	s.master.script(say("A1: mild and sunny."))
+	s.submit(&thread.Query{Text: "What is Lisbon like in spring?"})
+	s.settle()
+
+	close(held.armed)
+	s.master.script(say("A2: too packed."))
+	s.submit(&thread.Query{Text: "Here is my draft itinerary: " + strings.Repeat("a day trip to Sintra, lunch in Cascais, dinner in Alfama; ", 80)})
+	select {
+	case <-held.peerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the peer fork did not run")
+	}
+
+	// The third turn's master is running when the peer fork returns, and
+	// ends only after the own fork ran.
+	s.master.script(func(ctx context.Context, c *wireCall) (*model.ChatResponse, error) {
+		close(held.release)
+		select {
+		case err := <-held.ownDone:
+			if err != nil {
+				t.Errorf("the own fork failed: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("the own fork did not run")
+		}
+		return say("A3: drop Cascais.")(ctx, c)
+	})
+	s.submit(&thread.Query{Text: "What should I drop?"})
+	s.settle()
+
+	s.master.script(inspect(func(c *wireCall) {
+		if len(c.msgs) < 2 || c.msgs[1].text != "[Previous context summary]: "+notes {
+			t.Errorf("the request must start with the own notes:\n%s", c.text())
+		}
+		if text := c.text(); !strings.Contains(text, "A3: drop Cascais.") || strings.Contains(text, "Here is my draft itinerary") {
+			t.Errorf("the notes must replace only the context they cover:\n%s", text)
+		}
+	}, say("A4: pack light.")))
+	s.submit(&thread.Query{Text: "Here is my packing list: " + strings.Repeat("a rain jacket, walking shoes, a phrasebook, sunscreen; ", 80)})
+	s.settle()
+	if n := s.master.count("compact"); n != 0 {
+		t.Fatalf("the notes were not installed: %d compaction calls", n)
+	}
+}
+
 // checkFork asserts that fork is last plus the reply's own answer and one
 // appended user message, with the same tools, tool choice none and a token
 // cap.

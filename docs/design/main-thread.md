@@ -245,7 +245,7 @@ documented defaults.
 | **What fills it** | Its own full context, with its own notes in place of older history | Peer summary, own summary, imports and the current turn | A fixed-size state |
 | **Summary written for it** | Own notes, capped at `OwnMaxTokens` (8,192) | Peer summary within `Descriptor.SummaryBudget`, or 5/6 of the summary total (2,560) | None; with `IncludeHistory` it reads the peer summary |
 | **Who writes it** | The cloud's own-notes fork | Peer summary: the cloud's peer fork. Own summary: the edge's synchronous compression | — |
-| **When** | First at 10,000 input tokens (`OwnInit`), then every 5,000 (`OwnEvery`); installed at the compaction line | When a handover's load reaches 80% of the edge window (`PeerRatio`), and on a transfer to the edge | Each query the earlier routing steps leave open |
+| **When** | First at `OwnInit` input tokens (default half the compaction line, at least 10,000), then every `OwnEvery` (default 1/16 of the line, at least 5,000); installed at the compaction line | When a handover's load reaches 80% of the edge window (`PeerRatio`), and on a transfer to the edge | Each query the earlier routing steps leave open |
 | **Summary total** | — | `ThreadSummaryTokens`: 3/8 of the window (3,072), shared by the own and the peer summary | Query 1,500; recent 1,500; participants 300; total 6,000 |
 | **Imports** | In full | Up to half the window, less what the edge already holds (`EdgeShare` 0.5); chunked, up to 8 rounds (`MaxRounds`), when that does not fit | — |
 | **Reads** | Every entry | Every entry | The query and descriptors; with `IncludeHistory`, also the peer summary, recent entries and lag |
@@ -282,7 +282,9 @@ marked `Lossy`. Notes over `OwnMaxTokens` are cut the same way.
 At the end of a cloud reply, the Coordinator measures what a handover would
 bring the edge: its newest peer summary, the entries after it, and what the
 reply added. When that reaches `PeerRatio` (0.8) of the edge's window, the
-peer fork writes a new summary. A transfer to the edge also forces one. The
+peer fork writes a new summary. A transfer to the edge also forces one, unless
+the cloud is still writing its own notes: a participant runs one fork job at a
+time, and that handover uses the newest summary and the entries after it. The
 rule aims to let the edge take over within its window, failover included,
 without waiting for a fork. It predicts the next reply's growth from the last
 one, so it is an estimate, not a bound: a reply that grows faster, a failed
@@ -298,10 +300,15 @@ writes when a takeover would no longer fit, not on a timer.
 
 The cloud's own history is handled the same way as the peer summary, from the
 same last request. The first notes are written once the cloud's input reaches
-10,000 tokens, in fixed sections: task, current state, files and identifiers,
-decisions, errors and fixes, next steps. Each 5,000 tokens of growth, an
+`SummaryPolicy.OwnInit` (default `max(10,000, CompactAt/2)` when the
+participant reports a compaction line, else 10,000; negative turns own notes
+off), in fixed sections: task, current state, files and identifiers,
+decisions, errors and fixes, next steps. Each `OwnEvery` tokens of growth
+(default `max(5,000, CompactAt/16)` when `CompactAt` is known, else 5,000), an
 update fork receives the current notes and answers only with FIND/REPLACE
 edits or `NO CHANGES`. An answer that is neither never replaces the notes.
+When a fork job runs both a peer summary and own notes, the peer summary
+finishes and unblocks any waiting handover before own notes run sequentially.
 
 The notes are not applied when written. The Coordinator offers them to the
 agent (`OfferSummary`), which saves the offer with its state and installs it
@@ -505,7 +512,7 @@ reports the right cursor before its first activation.
 | Crossing the boundary | Members cannot transfer or assign across the boundary. A need for device work goes back to the master, which assigns it |
 | Publishing | A member's result is a tool result in the master's context; the master decides what to publish. Member tool calls appear in the digest as `member/tool` |
 | Ledger | Member usage is recorded under the cloud participant, by path |
-| Summaries | Forks start only from the master; members' work reaches a summary through the master's context. Notes that finish after the next activation has built its master are offered to that master, which matches them by message ID |
+| Summaries | Forks start only from the master; members' work reaches a summary through the master's context. The next activation does not wait for notes still to be written: the master that took their snapshot writes them, and they are offered to the new master, which matches them by message ID |
 | Handed-off ends | `TeamRun` treats the leader's `ReplyHandedOff` as a normal end |
 | Recovery | The master is rebuilt from its checkpoint; after a crash it gets the `restarted` input and checks the actual state (section 12) |
 

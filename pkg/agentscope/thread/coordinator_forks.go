@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -171,11 +170,13 @@ func (c *Coordinator) planForks(a *activation) *forkJob {
 	pol := &c.cfg.Summaries
 	st := ps.p.State()
 
+	ownInit, ownEvery, ownEnabled := ownSchedule(pol, &st)
+
 	c.mu.Lock()
 	ps.growth += max(0, st.InputTokens-ps.lastInput)
 	ps.lastInput = st.InputTokens
 	growth, through, handedTo, busy := ps.growth, ps.lastSealed, a.handedTo, ps.forking
-	needOwn := !busy && c.ownDueLocked(ps, st.InputTokens)
+	needOwn := !busy && ownEnabled && c.ownDueLocked(ps, st.InputTokens, ownInit, ownEvery)
 	base := ps.ownNotes
 	c.mu.Unlock()
 	if busy {
@@ -197,7 +198,7 @@ func (c *Coordinator) planForks(a *activation) *forkJob {
 	// peer summary: notes are offered only once a peer summary covers their
 	// snapshot. Near the line, a stale peer summary is written from the
 	// notes' snapshot so the notes the line installs are the newest.
-	if needOwn && !needPeer && target != nil && target != ps && through > 0 && nearCompaction(&st, pol.OwnEvery) {
+	if needOwn && !needPeer && target != nil && target != ps && through > 0 && nearCompaction(&st, ownEvery) {
 		prev := c.newestSummary(c.ctx, target.name)
 		needPeer = prev == nil || prev.Coverage.Through < through
 	}
@@ -236,22 +237,43 @@ func (c *Coordinator) planForks(a *activation) *forkJob {
 	return job
 }
 
-// ownDueLocked applies Claude Code's session-memory schedule at the end of a
-// reply: the first notes once the input reaches OwnInit, then an update
-// whenever it grew OwnEvery since the last own fork started. Claude Code
-// also waits for three tool calls when a turn's last response called tools;
-// a reply ends on a response that called none, so that never applies here.
-// A compaction since the last fork lowers the baseline to the new input.
-func (c *Coordinator) ownDueLocked(ps *partState, input int) bool {
-	pol := &c.cfg.Summaries
+// ownSchedule resolves the effective OwnInit and OwnEvery thresholds for ps.
+// A negative OwnInit turns own notes off. Zero OwnInit or OwnEvery scales with
+// st.CompactAt when known so large-window cloud participants do not fork own
+// notes long before approaching compaction.
+func ownSchedule(pol *SummaryPolicy, st *ParticipantState) (initTok, everyTok int, enabled bool) {
+	if pol.OwnInit < 0 {
+		return 0, 0, false
+	}
+	initTok = pol.OwnInit
+	if initTok == 0 {
+		initTok = defaultOwnInit
+		if st.CompactAt > 0 {
+			initTok = max(initTok, st.CompactAt/2)
+		}
+	}
+	everyTok = pol.OwnEvery
+	if everyTok <= 0 {
+		everyTok = defaultOwnEvery
+		if st.CompactAt > 0 {
+			everyTok = max(everyTok, st.CompactAt/16)
+		}
+	}
+	return initTok, everyTok, true
+}
+
+// ownDueLocked checks whether the participant's input has reached initTok (first
+// notes) or grown everyTok since the last own fork started. A compaction since
+// the last fork lowers the baseline to the new input.
+func (c *Coordinator) ownDueLocked(ps *partState, input, initTok, everyTok int) bool {
 	if input < ps.ownAt {
 		ps.ownAt = input
 		return false
 	}
-	if input < pol.OwnInit {
+	if input < initTok {
 		return false
 	}
-	return ps.ownAt == 0 || input-ps.ownAt >= pol.OwnEvery
+	return ps.ownAt == 0 || input-ps.ownAt >= everyTok
 }
 
 // nearCompaction reports whether the participant may reach its compaction
@@ -391,32 +413,24 @@ func peerValidator(budget int) func(string) (string, bool) {
 	}
 }
 
-// runForkJob runs the job's forks concurrently, appends the peer summary,
-// then offers the own notes once the peer fork settled.
+// runForkJob runs the job's peer fork first (so edge handovers unblock without
+// waiting for own notes and shared-endpoint caches do not see two simultaneous
+// identical-prefix writes), then runs the own fork if scheduled.
 func (c *Coordinator) runForkJob(job *forkJob) {
 	defer c.wg.Done()
 	ps := job.ps
-	var ownOut ForkOutput
-	var ownErr error
-	var wg sync.WaitGroup
 	if job.peer {
-		wg.Go(func() {
-			out, err := ps.forker.Fork(c.ctx, job.snap, job.peerSpec)
-			c.finishPeer(job, &out, err)
-			// The summary is in the log (or failed): a handover waiting for
-			// it goes on while the own notes are still being written.
-			c.mu.Lock()
-			ps.peerForking = false
-			ps.resolvePeerPendingIfSettledLocked()
-			c.mu.Unlock()
-		})
+		out, err := ps.forker.Fork(c.ctx, job.snap, job.peerSpec)
+		c.finishPeer(job, &out, err)
+		// The summary is in the log (or failed): a handover waiting for
+		// it goes on while the own notes are still being written.
+		c.mu.Lock()
+		ps.peerForking = false
+		ps.resolvePeerPendingIfSettledLocked()
+		c.mu.Unlock()
 	}
-	if job.own {
-		wg.Go(func() { ownOut, ownErr = ps.forker.Fork(c.ctx, job.snap, job.ownSpec) })
-	}
-	// The own notes are offered after the peer summary settled.
-	wg.Wait()
-	if job.own {
+	if job.own && c.ctx.Err() == nil {
+		ownOut, ownErr := ps.forker.Fork(c.ctx, job.snap, job.ownSpec)
 		c.finishOwn(job, &ownOut, ownErr)
 	}
 	c.mu.Lock()
