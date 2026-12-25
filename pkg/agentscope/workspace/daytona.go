@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	pathpkg "path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,16 +28,22 @@ type DaytonaConfig struct {
 	SecretAPIKey   model.SecretStr // Preferred over APIKey. Use model.NewSecretStr(key).
 	WorkspaceID    string          // Sandbox ID or name; resolved to the sandbox ID on construction.
 	CommandTimeout time.Duration   // Default: 30s; sent as the process timeout and used as the HTTP timeout.
+	Lease          time.Duration   // Zero or -1 leaves provider lifetime unmanaged; positive manages auto-stop and TTL.
+	RenewInterval  time.Duration   // Zero defaults to Lease/2.
 }
 
 // DaytonaWorkspace implements Workspace using the Daytona lifecycle and
 // toolbox APIs. The adapter attaches to an existing sandbox; it does not create
-// or delete one.
+// or delete one. When Lease is positive it raises a shorter finite auto-stop
+// interval and renews an existing TTL before workspace operations.
 type DaytonaWorkspace struct {
 	baseURL        string
 	apiKey         string
+	sandboxID      string
 	toolboxURL     string
 	commandTimeout time.Duration
+	lease          *workspaceLease
+	ttlDeadline    time.Time
 	httpClient     *http.Client
 }
 
@@ -46,7 +53,7 @@ var _ Workspace = (*DaytonaWorkspace)(nil)
 // NewDaytonaWorkspace creates a Daytona workspace client and verifies that the
 // sandbox exists by calling GET /sandbox/{idOrName}. The sandbox ID and its
 // toolbox proxy URL come from the lifecycle response.
-func NewDaytonaWorkspace(cfg DaytonaConfig) (*DaytonaWorkspace, error) {
+func NewDaytonaWorkspace(cfg DaytonaConfig) (*DaytonaWorkspace, error) { //nolint:gocritic // configuration is passed by value for compatibility
 	if cfg.BaseURL == "" {
 		return nil, fmt.Errorf("daytona: base URL is required")
 	}
@@ -68,6 +75,13 @@ func NewDaytonaWorkspace(cfg DaytonaConfig) (*DaytonaWorkspace, error) {
 	if timeout < time.Millisecond {
 		return nil, fmt.Errorf("daytona: command timeout must be at least one millisecond")
 	}
+	if cfg.Lease == 0 {
+		cfg.Lease = -1
+	}
+	lease, interval, err := leaseConfigWithUnit("daytona", cfg.Lease, cfg.RenewInterval, time.Minute, "minute")
+	if err != nil {
+		return nil, err
+	}
 
 	w := &DaytonaWorkspace{
 		baseURL:        strings.TrimRight(cfg.BaseURL, "/"),
@@ -85,8 +99,11 @@ func NewDaytonaWorkspace(cfg DaytonaConfig) (*DaytonaWorkspace, error) {
 	defer cancel()
 
 	var sandbox struct {
-		ID              string `json:"id"`
-		ToolboxProxyURL string `json:"toolboxProxyUrl"`
+		ID                string  `json:"id"`
+		ToolboxProxyURL   string  `json:"toolboxProxyUrl"`
+		AutoStopInterval  float64 `json:"autoStopInterval"`
+		AutoPauseInterval float64 `json:"autoPauseInterval"`
+		AutoDestroyAt     *string `json:"autoDestroyAt"`
 	}
 	if err := w.apiJSON(ctx, http.MethodGet, "/sandbox/"+url.PathEscape(cfg.WorkspaceID), nil, &sandbox); err != nil {
 		var status *httpx.StatusError
@@ -115,7 +132,25 @@ func NewDaytonaWorkspace(cfg DaytonaConfig) (*DaytonaWorkspace, error) {
 	if err := validateDaytonaURL(toolboxProxyURL); err != nil {
 		return nil, fmt.Errorf("daytona: invalid toolbox proxy URL: %w", err)
 	}
+	w.sandboxID = sandbox.ID
 	w.toolboxURL = strings.TrimRight(toolboxProxyURL, "/") + "/" + url.PathEscape(sandbox.ID)
+
+	if lease > 0 {
+		if sandbox.AutoDestroyAt != nil && *sandbox.AutoDestroyAt != "" {
+			ttlDeadline, err := time.Parse(time.RFC3339, *sandbox.AutoDestroyAt)
+			if err != nil {
+				return nil, fmt.Errorf("daytona: invalid autoDestroyAt %q: %w", *sandbox.AutoDestroyAt, err)
+			}
+			w.ttlDeadline = ttlDeadline
+		}
+		leaseMinutes := int64(lease / time.Minute)
+		if sandbox.AutoPauseInterval == 0 && sandbox.AutoStopInterval > 0 && sandbox.AutoStopInterval < float64(leaseMinutes) {
+			if err := w.setAutoStopInterval(ctx, leaseMinutes); err != nil {
+				return nil, fmt.Errorf("daytona: raise auto-stop interval: %w", err)
+			}
+		}
+		w.lease = newWorkspaceLease(lease, interval)
+	}
 
 	return w, nil
 }
@@ -129,6 +164,36 @@ func validateDaytonaURL(raw string) error {
 	return nil
 }
 
+func (w *DaytonaWorkspace) setAutoStopInterval(ctx context.Context, minutes int64) error {
+	return w.apiJSON(ctx, http.MethodPost,
+		"/sandbox/"+url.PathEscape(w.sandboxID)+"/autostop/"+strconv.FormatInt(minutes, 10), nil, nil)
+}
+
+func (w *DaytonaWorkspace) setTTL(ctx context.Context, minutes int64) error {
+	return w.apiJSON(ctx, http.MethodPost,
+		"/sandbox/"+url.PathEscape(w.sandboxID)+"/ttl/"+strconv.FormatInt(minutes, 10), nil, nil)
+}
+
+func (w *DaytonaWorkspace) prepareLease(ctx context.Context) error {
+	return w.lease.prepare(ctx, w.renewLease)
+}
+
+func (w *DaytonaWorkspace) renewLease(ctx context.Context) error {
+	if w.lease == nil || w.ttlDeadline.IsZero() {
+		return nil
+	}
+	now := w.lease.now()
+	deadline := now.Add(w.lease.duration)
+	if !deadline.After(w.ttlDeadline) {
+		return nil
+	}
+	if err := w.setTTL(ctx, int64(w.lease.duration/time.Minute)); err != nil {
+		return err
+	}
+	w.ttlDeadline = deadline
+	return nil
+}
+
 // BasePath returns the default working directory in a Daytona sandbox.
 func (w *DaytonaWorkspace) BasePath() string { return "/home/daytona" }
 
@@ -136,6 +201,9 @@ func (w *DaytonaWorkspace) BasePath() string { return "/home/daytona" }
 // toolbox exposes a single Result string, so ExecResult.Stdout holds it and
 // ExecResult.Stderr is empty.
 func (w *DaytonaWorkspace) Execute(ctx context.Context, command string) (*ExecResult, error) {
+	if err := w.prepareLease(ctx); err != nil {
+		return nil, err
+	}
 	timeoutSeconds := int64((w.commandTimeout + time.Second - 1) / time.Second)
 	payload, err := json.Marshal(daytonaExecRequest{Command: command, Timeout: timeoutSeconds})
 	if err != nil {
@@ -161,6 +229,9 @@ func (w *DaytonaWorkspace) Execute(ctx context.Context, command string) (*ExecRe
 
 // WriteFile uploads file content to the Daytona sandbox.
 func (w *DaytonaWorkspace) WriteFile(ctx context.Context, path string, data []byte) error {
+	if err := w.prepareLease(ctx); err != nil {
+		return err
+	}
 	fullPath := w.resolvePath(path)
 
 	var body bytes.Buffer
@@ -186,6 +257,9 @@ func (w *DaytonaWorkspace) WriteFile(ctx context.Context, path string, data []by
 
 // ReadFile downloads file content from the Daytona sandbox.
 func (w *DaytonaWorkspace) ReadFile(ctx context.Context, path string) ([]byte, error) {
+	if err := w.prepareLease(ctx); err != nil {
+		return nil, err
+	}
 	fullPath := w.resolvePath(path)
 	data, err := w.toolboxRequest(ctx, http.MethodGet, "/files/download",
 		url.Values{"path": {fullPath}}, nil, "")
@@ -197,6 +271,9 @@ func (w *DaytonaWorkspace) ReadFile(ctx context.Context, path string) ([]byte, e
 
 // ListFiles lists one level of a directory in the Daytona sandbox.
 func (w *DaytonaWorkspace) ListFiles(ctx context.Context, dir string) ([]FileInfo, error) {
+	if err := w.prepareLease(ctx); err != nil {
+		return nil, err
+	}
 	fullDir := w.resolvePath(dir)
 	data, err := w.toolboxRequest(ctx, http.MethodGet, "/files",
 		url.Values{"path": {fullDir}}, nil, "")
@@ -229,6 +306,9 @@ func (w *DaytonaWorkspace) ListFiles(ctx context.Context, dir string) ([]FileInf
 
 // RemoveFile deletes a file from the Daytona sandbox.
 func (w *DaytonaWorkspace) RemoveFile(ctx context.Context, path string) error {
+	if err := w.prepareLease(ctx); err != nil {
+		return err
+	}
 	fullPath := w.resolvePath(path)
 	_, err := w.toolboxRequest(ctx, http.MethodDelete, "/files",
 		url.Values{"path": {fullPath}}, nil, "")

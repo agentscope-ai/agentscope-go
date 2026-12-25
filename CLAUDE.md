@@ -563,8 +563,8 @@ E2B uses the v2 lifecycle create endpoint and sandbox-scoped envd file/process
 transport; see the [protocol guide](docs/e2b.md).
 OpenSandbox uses separate lifecycle and discovered execd endpoints; see the
 [protocol and migration guide](docs/opensandbox.md).
-Daytona attaches through the lifecycle API and the sandbox's toolbox proxy; see
-the [protocol guide](docs/daytona.md).
+Daytona attaches through the lifecycle API and the sandbox's toolbox proxy with
+opt-in lease renewal; see the [protocol guide](docs/daytona.md).
 When that backend is present, inspect its path and operation semantics instead
 of assuming local OS behavior. Use `path` for workspace-relative paths with
 forward slashes and `filepath` for actual host filesystem paths.
