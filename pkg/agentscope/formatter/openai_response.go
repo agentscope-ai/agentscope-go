@@ -1,6 +1,7 @@
 package formatter
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
@@ -149,11 +150,24 @@ func (f *OpenAIResponseFormatter) formatMsg(msg *message.Msg, callIDs map[string
 	return items
 }
 
-// responsesInputImage preserves image sources without fetching or decoding them.
-// Other media keep the adapter's existing omission policy.
+// A typed nil source is not a nil interface, but has no media type to read.
+func nilResponseSource(src any) bool {
+	return src == (*message.URLSource)(nil) || src == (*message.Base64Source)(nil)
+}
+
+// formatResponseDataBlock preserves image sources without fetching or decoding them.
 func (f *OpenAIResponseFormatter) formatResponseDataBlock(block message.DataBlock) map[string]any {
-	if !SupportsMediaType(f.SupportedInputMediaTypes, block.GetMediaType()) {
+	if nilResponseSource(block.Source) || !SupportsMediaType(f.SupportedInputMediaTypes, block.GetMediaType()) {
 		return nil
+	}
+	// A custom media allowlist must not turn a pointer to non-image data into an image.
+	if strings.HasPrefix(message.NormalizeMediaType(block.GetMediaType()), "image/") {
+		switch src := block.Source.(type) {
+		case *message.URLSource:
+			block.Source = *src
+		case *message.Base64Source:
+			block.Source = *src
+		}
 	}
 	var url string
 	switch src := block.Source.(type) {
@@ -185,15 +199,29 @@ func (f *OpenAIResponseFormatter) formatToolResultOutput(blk *message.ToolResult
 	if !ok {
 		return ConvertToolResultToString(blk.Output)
 	}
-	hasImage := false
-	for _, sub := range list {
-		if db, ok := sub.(message.DataBlock); ok && strings.HasPrefix(message.NormalizeMediaType(db.GetMediaType()), "image/") && SupportsMediaType(f.SupportedInputMediaTypes, db.GetMediaType()) {
+	hasImage, copied := false, false
+	for i, sub := range list {
+		db, ok := sub.(message.DataBlock)
+		if !ok {
+			continue
+		}
+		// The text fallback also reads media types. Sanitize only missing
+		// sources, including any that follow the first supported image.
+		if nilResponseSource(db.Source) {
+			if !copied {
+				list = slices.Clone(list)
+				copied = true
+			}
+			db.Source = nil
+			list[i] = db
+			continue
+		}
+		if !hasImage && strings.HasPrefix(message.NormalizeMediaType(db.GetMediaType()), "image/") && SupportsMediaType(f.SupportedInputMediaTypes, db.GetMediaType()) {
 			hasImage = true
-			break
 		}
 	}
 	if !hasImage {
-		return ConvertToolResultToString(blk.Output)
+		return ConvertToolResultToString(list)
 	}
 	parts := make([]map[string]any, 0, len(list))
 	for _, sub := range list {
@@ -201,25 +229,17 @@ func (f *OpenAIResponseFormatter) formatToolResultOutput(blk *message.ToolResult
 		case message.TextBlock:
 			parts = append(parts, map[string]any{"type": "input_text", "text": b.Text})
 		case message.DataBlock:
-			if !strings.HasPrefix(message.NormalizeMediaType(b.GetMediaType()), "image/") || !SupportsMediaType(f.SupportedInputMediaTypes, b.GetMediaType()) {
-				parts = append(parts, map[string]any{"type": "input_text", "text": ConvertToolResultToString([]message.ContentBlock{b})})
-				continue
+			if strings.HasPrefix(message.NormalizeMediaType(b.GetMediaType()), "image/") {
+				if part := f.formatResponseDataBlock(b); part != nil {
+					parts = append(parts, part)
+					continue
+				}
 			}
-			switch src := b.Source.(type) {
-			case message.URLSource:
-				parts = append(parts, map[string]any{"type": "input_image", "image_url": src.URL})
-			case message.Base64Source:
-				parts = append(parts, map[string]any{
-					"type":      "input_image",
-					"image_url": "data:" + src.MediaType + ";base64," + src.Data,
-				})
-			default:
-				parts = append(parts, map[string]any{"type": "input_text", "text": ConvertToolResultToString([]message.ContentBlock{b})})
-			}
+			parts = append(parts, map[string]any{"type": "input_text", "text": ConvertToolResultToString([]message.ContentBlock{b})})
 		}
 	}
 	if len(parts) == 0 {
-		return ConvertToolResultToString(blk.Output)
+		return ConvertToolResultToString(list)
 	}
 	return parts
 }
