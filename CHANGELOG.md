@@ -11,6 +11,22 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Plan mode, goal lifecycle, classifier-assisted permission, and working memory
+
+- `permission` mode switching (`Engine.Mode`/`SetMode`/`CompareAndSwapMode`) and a
+  `PlanMode` controller with `enter_plan_mode`/`exit_plan_mode` tools: plan mode
+  enforces read-only and exits only through an approval ask (RFC #315, B9).
+- `pipeline` goal lifecycle: token-budget bounding, pause/resume via a
+  JSON-serializable `GoalCheckpoint`, and a completion audit on every terminal
+  path (RFC #315, B4).
+- `permission/auto` classifier-assisted decisions resolve only default fallback
+  asks (allow/ask/deny bands) with input redaction, fail-closed to a human on any
+  classifier error; deny/ask rules and safety asks are never auto-resolved
+  (RFC #315, A11).
+- `agent.WithWorkingMemory` extracts salient facts at compaction discard points
+  and re-injects them after the summary (bounded, deduped, checkpointed)
+  (RFC #315, B7).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,

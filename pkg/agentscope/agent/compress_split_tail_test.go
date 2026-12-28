@@ -668,7 +668,7 @@ func TestRunPrecompressSkipsSplitKeepingNothing(t *testing.T) {
 			snapshot := splitTailHistory(0)
 			a.state.Context = append([]*message.Msg(nil), snapshot...)
 			norm := cfg.withDefaults()
-			a.runPrecompress(context.Background(), &norm, 1000, snapshot, contextDigest(snapshot), "", "helpful", nil, nil)
+			a.runPrecompress(context.Background(), &norm, 1000, snapshot, contextDigest(snapshot), "", "helpful", nil, nil, nil)
 
 			a.mu.Lock()
 			p := a.pendingPrecompress
