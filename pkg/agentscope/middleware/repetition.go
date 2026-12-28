@@ -53,6 +53,22 @@ type RepetitionBreakerMiddleware struct {
 	// exact matching.
 	normalizer func(name, input string) string
 
+	// Model-aware thresholds (RFC #315 A17): per-model overrides of the
+	// success/error thresholds. The model name comes from the context
+	// (WithRepetitionModelName) or, when the host populates it, from
+	// ModelCallInput.ModelName observed in OnModelCall. Empty maps keep the
+	// global thresholds for every model.
+	modelThresholds    map[string]int
+	modelErrThresholds map[string]int
+	modelNames         map[string]string // per agent name + reply ID
+
+	// Cross-reply pattern streak (RFC #315 A17): keyed by agent name only,
+	// it survives reply boundaries and catches the same call repeating
+	// across replies. crossThreshold <= 0 disables the dimension.
+	crossThreshold int
+	crossHint      string
+	crossStreak    map[string]repetitionStreak
+
 	mu     sync.Mutex
 	streak map[string]repetitionStreak // per agent name + reply ID
 }
@@ -130,14 +146,19 @@ func WithRepetitionNormalizer(fn func(name, input string) string) RepetitionBrea
 // NewRepetitionBreaker creates the middleware with defaults (threshold 3).
 func NewRepetitionBreaker(opts ...RepetitionBreakerOption) *RepetitionBreakerMiddleware {
 	m := &RepetitionBreakerMiddleware{
-		BaseMiddleware: BaseMiddleware{MiddlewareKey: "repetition-breaker"},
-		threshold:      3,
-		hint:           defaultRepetitionHint,
-		errThreshold:   3,
-		errHint:        defaultRepetitionErrorHint,
-		allowlist:      map[string]bool{},
-		streak:         map[string]repetitionStreak{},
-		errStreak:      map[string]repetitionStreak{},
+		BaseMiddleware:     BaseMiddleware{MiddlewareKey: "repetition-breaker"},
+		threshold:          3,
+		hint:               defaultRepetitionHint,
+		errThreshold:       3,
+		errHint:            defaultRepetitionErrorHint,
+		allowlist:          map[string]bool{},
+		streak:             map[string]repetitionStreak{},
+		errStreak:          map[string]repetitionStreak{},
+		modelThresholds:    map[string]int{},
+		modelErrThresholds: map[string]int{},
+		modelNames:         map[string]string{},
+		crossHint:          defaultRepetitionCrossReplyHint,
+		crossStreak:        map[string]repetitionStreak{},
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -162,9 +183,12 @@ func (m *RepetitionBreakerMiddleware) OnReply(ctx context.Context, input ReplyIn
 	if len(m.streak) >= streakMapLimit {
 		m.streak = map[string]repetitionStreak{}
 		m.errStreak = map[string]repetitionStreak{}
+		m.crossStreak = map[string]repetitionStreak{}
+		m.modelNames = map[string]string{}
 	}
 	m.streak[key] = repetitionStreak{}
 	m.errStreak[key] = repetitionStreak{}
+	delete(m.modelNames, key)
 	m.mu.Unlock()
 	return next(ctx, input)
 }
@@ -180,6 +204,7 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	streakKey := repetitionStreakKey(ctx, input.AgentName)
+	successThreshold, errThreshold := m.effectiveThresholds(ctx, streakKey)
 	callInput := input.ToolCall.Input
 	if m.normalizer != nil {
 		callInput = m.normalizer(input.ToolCall.Name, callInput)
@@ -193,6 +218,9 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 	failed := err != nil || (resp != nil && resp.State == message.ToolResultError)
 	if failed {
 		m.streak[streakKey] = repetitionStreak{}
+		if m.crossThreshold > 0 {
+			m.crossStreak[input.AgentName] = repetitionStreak{}
+		}
 		es := m.errStreak[streakKey]
 		if es.lastKey == key {
 			es.count++
@@ -200,7 +228,7 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 			es = repetitionStreak{lastKey: key, count: 1}
 		}
 		m.errStreak[streakKey] = es
-		if es.count > m.errThreshold {
+		if es.count > errThreshold {
 			return nil, agenterrors.ErrToolRepetition
 		}
 		return resp, err
@@ -215,7 +243,21 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 	}
 	m.streak[streakKey] = st
 
-	if st.count > m.threshold {
+	var cross repetitionStreak
+	if m.crossThreshold > 0 {
+		cross = m.crossStreak[input.AgentName]
+		if cross.lastKey == key {
+			cross.count++
+		} else {
+			cross = repetitionStreak{lastKey: key, count: 1}
+		}
+		m.crossStreak[input.AgentName] = cross
+	}
+
+	if st.count > successThreshold {
+		return nil, agenterrors.ErrToolRepetition
+	}
+	if m.crossThreshold > 0 && cross.count > m.crossThreshold {
 		return nil, agenterrors.ErrToolRepetition
 	}
 	return resp, nil
@@ -227,12 +269,18 @@ func (m *RepetitionBreakerMiddleware) OnSystemPrompt(ctx context.Context, agentN
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := repetitionStreakKey(ctx, agentName)
-	if st, ok := m.streak[key]; ok && st.count >= m.threshold {
+	successThreshold, errThreshold := m.effectiveThresholds(ctx, key)
+	if st, ok := m.streak[key]; ok && st.count >= successThreshold {
 		return currentPrompt + "\n\n" + m.hint
 	}
 	// Upstream #1816: the error-streak hint is an independent dimension.
-	if es, ok := m.errStreak[key]; ok && es.count >= m.errThreshold {
+	if es, ok := m.errStreak[key]; ok && es.count >= errThreshold {
 		return currentPrompt + "\n\n" + m.errHint
+	}
+	if m.crossThreshold > 0 {
+		if cross, ok := m.crossStreak[agentName]; ok && cross.count >= m.crossThreshold {
+			return currentPrompt + "\n\n" + m.crossHint
+		}
 	}
 	return currentPrompt
 }
