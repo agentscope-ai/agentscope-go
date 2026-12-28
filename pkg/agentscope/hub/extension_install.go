@@ -445,11 +445,7 @@ func normalizeExtensionSource(source string) (string, error) {
 		return source, nil
 	}
 	if strings.HasPrefix(source, "file://") {
-		parsed, err := url.Parse(source)
-		if err != nil || parsed.Path == "" || (parsed.Host != "" && parsed.Host != "localhost") {
-			return "", fmt.Errorf("hub: invalid file extension source %q", source)
-		}
-		return source, nil
+		return normalizeFileExtensionSource(source)
 	}
 	if strings.Contains(source, "://") {
 		return "", fmt.Errorf("hub: unsupported extension source scheme: %q", source)
@@ -467,6 +463,43 @@ func normalizeExtensionSource(source string) (string, error) {
 		fileURL.Path = "/" + fileURL.Path
 	}
 	return fileURL.String(), nil
+}
+
+// normalizeFileExtensionSource canonicalizes a file:// source URL. url.Parse
+// places a bare Windows drive authority (file://C:/...) in Host, so it is
+// folded into the path as file:///C:/... before git sees it. Remote hosts
+// other than localhost stay rejected, ".." segments are refused on either
+// slash, and the path is percent-encoded so spaces survive the transport.
+func normalizeFileExtensionSource(source string) (string, error) {
+	parsed, err := url.Parse(source)
+	if err != nil || parsed.Path == "" {
+		return "", fmt.Errorf("hub: invalid file extension source %q", source)
+	}
+	drive := parsed.User == nil && windowsDriveAuthority(parsed.Host)
+	if parsed.Host != "" && parsed.Host != "localhost" && !drive {
+		return "", fmt.Errorf("hub: invalid file extension source %q", source)
+	}
+	if drive {
+		parsed.Path = "/" + parsed.Host + parsed.Path
+		parsed.Host = ""
+		parsed.RawPath = ""
+	}
+	for _, segment := range strings.Split(strings.ReplaceAll(parsed.Path, "\\", "/"), "/") {
+		if segment == ".." {
+			return "", fmt.Errorf("hub: invalid file extension source %q", source)
+		}
+	}
+	return parsed.String(), nil
+}
+
+// windowsDriveAuthority reports whether a file:// URL authority is a bare
+// drive letter such as "C:" (no port or userinfo).
+func windowsDriveAuthority(host string) bool {
+	if len(host) != 2 || host[1] != ':' {
+		return false
+	}
+	letter := host[0]
+	return letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z'
 }
 
 func validateExtensionRef(ref string) error {

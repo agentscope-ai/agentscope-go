@@ -169,3 +169,47 @@ func TestNormalizeExtensionSource_LocalDirToFileURL(t *testing.T) {
 		t.Fatalf("spaces should be percent-escaped: %q", url)
 	}
 }
+
+func TestNormalizeExtensionSource_FileURLCanonicalization(t *testing.T) {
+	cases := []struct {
+		source string
+		want   string
+	}{
+		{"file://C:/Users/RUNNER~1/AppData/Local/Temp/my repo", "file:///C:/Users/RUNNER~1/AppData/Local/Temp/my%20repo"},
+		{"file://c:/ProgramData/my repo", "file:///c:/ProgramData/my%20repo"},
+		{"file://C:/Users/RUNNER~1/my%20repo", "file:///C:/Users/RUNNER~1/my%20repo"},
+		{"file:///C:/Users/RUNNER~1/my repo", "file:///C:/Users/RUNNER~1/my%20repo"},
+		{"file:///tmp/my repo", "file:///tmp/my%20repo"},
+		{"file:///tmp/my%20repo", "file:///tmp/my%20repo"},
+		{"file:////server/share/my repo", "file:////server/share/my%20repo"},
+		{"file://localhost/tmp/my repo", "file://localhost/tmp/my%20repo"},
+	}
+	for _, testCase := range cases {
+		got, err := normalizeExtensionSource(testCase.source)
+		if err != nil {
+			t.Fatalf("source %q should normalize: %v", testCase.source, err)
+		}
+		if got != testCase.want {
+			t.Fatalf("source %q: got %q, want %q", testCase.source, got, testCase.want)
+		}
+	}
+}
+
+func TestNormalizeExtensionSource_RejectsFileURLTraversal(t *testing.T) {
+	hostile := []string{
+		"file:///tmp/../etc/repo",
+		"file:///tmp/%2e%2e/etc/repo",
+		"file:///tmp/..%2fetc/repo",
+		"file:///tmp/..\\etc/repo",
+		"file://C:/Users/../Windows/repo",
+		"file://C:80/path",
+		"file://C:",
+		"file://user@C:/path",
+		"file://127.0.0.1/path",
+	}
+	for _, source := range hostile {
+		if _, err := normalizeExtensionSource(source); err == nil {
+			t.Fatalf("source %q should be rejected", source)
+		}
+	}
+}
