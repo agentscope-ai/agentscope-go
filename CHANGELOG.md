@@ -11,6 +11,24 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Model prompt strategy, search/voice/media backends, and OAuth credentials
+
+- `prompt.ComposeFor` varies composition by model family and role
+  (main/subagent/workflow) and injects a tool-error recovery section
+  (RFC #315, A14).
+- A built-in DashScope web-search backend behind the `SearchFunc` interface
+  (RFC #315, A15); batch ASR clients (`asr`, DashScope/OpenAI) and a realtime
+  speech-to-speech session client (`realtime`) over an injectable dialer
+  (RFC #315, A13).
+- `credential` OAuth device flow (RFC 8628) + token refresh (RFC 6749) with a
+  bounded `SecureStore` (file fallback + OS keychain) (RFC #315, A12); and
+  `imagegen`/`videogen` DashScope clients with host-injected `image_gen`/
+  `video_gen` tools (RFC #315, B8).
+- All provider boundaries are mock-tested (httptest / fake conn); live-provider
+  verification is not performed and is documented per file. `gorilla/websocket`
+  (BSD-2-Clause, already in the graph) is promoted to a direct dependency for the
+  realtime dialer.
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,

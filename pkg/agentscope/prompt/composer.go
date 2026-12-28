@@ -5,6 +5,7 @@ package prompt
 import (
 	"sort"
 	"strings"
+	"sync"
 )
 
 // PromptSection represents a named section of the system prompt.
@@ -16,7 +17,9 @@ type PromptSection struct {
 
 // PromptComposer assembles system prompts from multiple sections. Sections are
 // keyed by name; adding a section with an existing name replaces it.
+// All methods are safe for concurrent use.
 type PromptComposer struct {
+	mu       sync.RWMutex
 	sections map[string]PromptSection
 }
 
@@ -27,12 +30,16 @@ func NewPromptComposer() *PromptComposer {
 
 // Add inserts or replaces a section, keyed by its Name.
 func (c *PromptComposer) Add(section PromptSection) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.sections[section.Name] = section
 }
 
 // SetSection replaces the content of an existing section or adds a new one. The
 // priority of an existing section is preserved; a new section gets priority 0.
 func (c *PromptComposer) SetSection(name, content string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if s, ok := c.sections[name]; ok {
 		s.Content = content
 		c.sections[name] = s
@@ -43,6 +50,8 @@ func (c *PromptComposer) SetSection(name, content string) {
 
 // RemoveSection deletes a section by name. No-op if it does not exist.
 func (c *PromptComposer) RemoveSection(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	delete(c.sections, name)
 }
 
@@ -62,6 +71,8 @@ func (c *PromptComposer) Compose() string {
 
 // Sections returns a copy of all sections sorted by priority, then name.
 func (c *PromptComposer) Sections() []PromptSection {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	out := make([]PromptSection, 0, len(c.sections))
 	for _, s := range c.sections {
 		out = append(out, s)
