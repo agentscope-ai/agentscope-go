@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,7 +25,7 @@ func TestEditMemoryTool(t *testing.T) {
 	}
 	id := mems[0].ID
 
-	tl := newEditMemoryTool(store)
+	tl := newEditMemoryTool(store, "u")
 	resp, err := tl.Execute(ctx, map[string]any{"id": id, "content": "user likes Go"})
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +40,7 @@ func TestEditMemoryTool(t *testing.T) {
 }
 
 func TestEditMemoryToolNotFound(t *testing.T) {
-	tl := newEditMemoryTool(NewInMemoryStore())
+	tl := newEditMemoryTool(NewInMemoryStore(), "u")
 	resp, err := tl.Execute(context.Background(), map[string]any{"id": "missing", "content": "x"})
 	if err != nil {
 		t.Fatal(err)
@@ -49,8 +50,22 @@ func TestEditMemoryToolNotFound(t *testing.T) {
 	}
 }
 
+// The capability check precedes ownership: a backend without MemoryUpdater
+// reports "does not support editing" even for an ID the user does not own,
+// without consulting List.
+func TestEditMemoryToolCapabilityCheckedBeforeOwnership(t *testing.T) {
+	tl := newEditMemoryTool(&fakeMemoryStore{}, "u")
+	resp, err := tl.Execute(context.Background(), map[string]any{"id": "missing", "content": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != message.ToolResultError || !strings.Contains(respText(t, resp), "does not support editing") {
+		t.Fatalf("capability error must win over ownership, got %+v", resp)
+	}
+}
+
 func TestEditMemoryToolRequiresFields(t *testing.T) {
-	tl := newEditMemoryTool(NewInMemoryStore())
+	tl := newEditMemoryTool(NewInMemoryStore(), "u")
 	for _, input := range []map[string]any{
 		{"content": "x"},
 		{"id": "mem_1"},
@@ -68,7 +83,7 @@ func TestEditMemoryToolRequiresFields(t *testing.T) {
 
 func TestEditMemoryToolUnsupportedBackend(t *testing.T) {
 	// fakeMemoryStore implements MemoryStore but not MemoryUpdater.
-	tl := newEditMemoryTool(&fakeMemoryStore{mems: map[string]Memory{"a": {ID: "a", Text: "alpha"}}})
+	tl := newEditMemoryTool(&fakeMemoryStore{mems: map[string]Memory{"a": {ID: "a", Text: "alpha", UserID: "u"}}}, "u")
 	resp, err := tl.Execute(context.Background(), map[string]any{"id": "a", "content": "beta"})
 	if err != nil {
 		t.Fatal(err)
@@ -147,14 +162,14 @@ func TestMem0StoreUpdate(t *testing.T) {
 }
 
 func TestEditMemoryToolCheckPermissions(t *testing.T) {
-	d := newEditMemoryTool(NewInMemoryStore()).CheckPermissions(nil, nil)
+	d := newEditMemoryTool(NewInMemoryStore(), "u").CheckPermissions(nil, nil)
 	if d.Behavior != permission.BehaviorAllow {
 		t.Fatalf("edit_memory must be auto-allowed, got %v", d.Behavior)
 	}
 }
 
 func TestDeleteMemoryToolCheckPermissions(t *testing.T) {
-	d := newDeleteMemoryTool(NewInMemoryStore()).CheckPermissions(nil, nil)
+	d := newDeleteMemoryTool(NewInMemoryStore(), "u").CheckPermissions(nil, nil)
 	if d.Behavior != permission.BehaviorAllow {
 		t.Fatalf("delete_memory must be auto-allowed, got %v", d.Behavior)
 	}
@@ -170,7 +185,7 @@ func (s *unsupportedUpdaterStore) Update(context.Context, string, string) error 
 }
 
 func TestEditMemoryToolUpdaterUnsupported(t *testing.T) {
-	tl := newEditMemoryTool(&unsupportedUpdaterStore{})
+	tl := newEditMemoryTool(&unsupportedUpdaterStore{fakeMemoryStore{mems: map[string]Memory{"a": {ID: "a", Text: "alpha", UserID: "u"}}}}, "u")
 	resp, err := tl.Execute(context.Background(), map[string]any{"id": "a", "content": "beta"})
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +198,28 @@ func TestEditMemoryToolUpdaterUnsupported(t *testing.T) {
 func TestInMemoryStoreUpdateNotFound(t *testing.T) {
 	if err := NewInMemoryStore().Update(context.Background(), "missing", "x"); err == nil {
 		t.Fatal("updating a missing ID must error")
+	}
+}
+
+// updaterErrorStore implements MemoryUpdater but fails with a transport error,
+// exercising the generic edit-failure branch after ownership passes.
+type updaterErrorStore struct{ fakeMemoryStore }
+
+func (s *updaterErrorStore) Update(context.Context, string, string) error {
+	return errors.New("write failed")
+}
+
+func TestEditMemoryToolUpdateError(t *testing.T) {
+	s := &updaterErrorStore{fakeMemoryStore{mems: map[string]Memory{"a": {ID: "a", Text: "alpha", UserID: "u"}}}}
+	resp, err := newEditMemoryTool(s, "u").Execute(context.Background(), map[string]any{"id": "a", "content": "beta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != message.ToolResultError || !strings.Contains(respText(t, resp), "failed to edit memory") {
+		t.Fatalf("update failure must surface, got %+v", resp)
+	}
+	if s.mems["a"].Text != "alpha" {
+		t.Fatalf("memory must be unchanged after a failed update: %+v", s.mems["a"])
 	}
 }
 

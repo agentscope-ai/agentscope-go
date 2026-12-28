@@ -51,10 +51,10 @@ func (s *fakeMemoryStore) Delete(_ context.Context, id string) error {
 func TestDeleteMemoryTool(t *testing.T) {
 	ctx := context.Background()
 	s := &fakeMemoryStore{mems: map[string]Memory{
-		"a": {ID: "a", Text: "alpha"},
-		"b": {ID: "b", Text: "beta"},
+		"a": {ID: "a", Text: "alpha", UserID: "u"},
+		"b": {ID: "b", Text: "beta", UserID: "u"},
 	}}
-	tl := newDeleteMemoryTool(s)
+	tl := newDeleteMemoryTool(s, "u")
 	resp, err := tl.Execute(ctx, map[string]any{"ids": []any{"a"}})
 	if err != nil {
 		t.Fatal(err)
@@ -69,11 +69,14 @@ func TestDeleteMemoryTool(t *testing.T) {
 
 func TestDeleteMemoryToolMissingIDs(t *testing.T) {
 	ctx := context.Background()
-	tl := newDeleteMemoryTool(&fakeMemoryStore{})
+	tl := newDeleteMemoryTool(&fakeMemoryStore{}, "u")
 	for _, input := range []map[string]any{
 		{},
 		{"ids": []any{}},
 		{"ids": "not-an-array"},
+		{"ids": []any{""}},
+		{"ids": []any{"a", ""}},
+		{"ids": []any{42}},
 	} {
 		resp, err := tl.Execute(ctx, input)
 		if err != nil {
@@ -87,7 +90,10 @@ func TestDeleteMemoryToolMissingIDs(t *testing.T) {
 
 func TestDeleteMemoryToolUnsupported(t *testing.T) {
 	ctx := context.Background()
-	tl := newDeleteMemoryTool(&fakeMemoryStore{unsupported: true})
+	tl := newDeleteMemoryTool(&fakeMemoryStore{
+		mems:        map[string]Memory{"a": {ID: "a", Text: "alpha", UserID: "u"}},
+		unsupported: true,
+	}, "u")
 	resp, err := tl.Execute(ctx, map[string]any{"ids": []any{"a"}})
 	if err != nil {
 		t.Fatal(err)

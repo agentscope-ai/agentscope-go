@@ -50,7 +50,8 @@ type RepetitionBreakerMiddleware struct {
 
 	// normalizer, when set, rewrites the call input before hashing so a spin
 	// that varies only in timestamps/random values still matches. nil keeps
-	// exact matching.
+	// exact matching. Immutable after construction; invoked outside m.mu —
+	// see WithRepetitionNormalizer for the concurrency contract.
 	normalizer func(name, input string) string
 
 	// Model-aware thresholds (RFC #315 A17): per-model overrides of the
@@ -139,6 +140,13 @@ func WithRepetitionErrorHint(hint string) RepetitionBreakerOption {
 // timestamps, UUIDs, or random numbers are detected. The function receives the
 // tool name and raw input and returns the normalized input. nil restores exact
 // matching. NormalizeCommonVariables is a ready-made normalizer.
+//
+// Concurrency contract: fn runs outside the streak lock and may run
+// concurrently for parallel tool calls and for different agents sharing the
+// middleware, so it must be safe for concurrent use. Treat it as a pure
+// function of (name, input): it must not call back into this middleware
+// synchronously (re-entering OnActing would recurse), and a slow fn delays
+// its own agent's acting hook.
 func WithRepetitionNormalizer(fn func(name, input string) string) RepetitionBreakerOption {
 	return func(m *RepetitionBreakerMiddleware) { m.normalizer = fn }
 }
@@ -201,15 +209,16 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 		return resp, err
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	streakKey := repetitionStreakKey(ctx, input.AgentName)
-	successThreshold, errThreshold := m.effectiveThresholds(ctx, streakKey)
 	callInput := input.ToolCall.Input
 	if m.normalizer != nil {
 		callInput = m.normalizer(input.ToolCall.Name, callInput)
 	}
 	key := repetitionKey(input.ToolCall.Name, callInput)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	streakKey := repetitionStreakKey(ctx, input.AgentName)
+	successThreshold, errThreshold := m.effectiveThresholds(ctx, streakKey)
 
 	// Upstream #1816: a failed result (handler error OR error-state tool
 	// response) feeds the error streak and resets the success streak — the

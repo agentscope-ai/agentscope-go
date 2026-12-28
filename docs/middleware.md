@@ -220,7 +220,7 @@ Cross-session memory with 3 modes:
 | Mode | Behavior |
 |------|----------|
 | `static_control` | Automatic search before reply + write-back after |
-| `agent_control` | Provides `search_memory` / `add_memory` tools only |
+| `agent_control` | Provides the `search_memory` / `add_memory` / `delete_memory` / `edit_memory` / `list_memory` tools only |
 | `both` | Both automatic injection and tools |
 
 ```go
@@ -241,6 +241,31 @@ a := agent.NewUnifiedAgent("bot", "...", cm,
 ```
 
 Backends: `InMemoryStore` (substring search), `VectorMemoryStore` (cosine similarity with embedding model), `Mem0Store` (mem0 REST API with LLM-based extraction), `ReMeStore` (ReMe HTTP service).
+
+In `agent_control` and `both` modes the middleware exposes five tools:
+`search_memory`, `add_memory`, `delete_memory`, `edit_memory`, `list_memory`.
+All of them are bound to `Config.UserID`. `delete_memory` and `edit_memory`
+verify the target ID against the user's own memory list (`List`) before
+mutating, so an ID belonging to another user is rejected just like a missing
+one; a backend whose `List` fails makes both tools fail closed.
+
+Backend limitations of the curation tools:
+
+- `edit_memory` needs the optional `MemoryUpdater` capability — implemented by
+  `InMemoryStore`, `FileStore` and `Mem0Store`; other backends report
+  `memory.ErrStoreUnsupported`.
+- `delete_memory` needs `Delete` plus a user-scoped `List`; `ReMeStore`
+  supports neither and reports `memory.ErrStoreUnsupported`.
+- `delete_memory` validates the whole `ids` array before deleting anything.
+  If a batch fails mid-way, the error reports which IDs were already deleted
+  and which were not attempted, so the remainder can be retried.
+- Ownership verification is check-then-act (`MemoryStore.Delete`/`Update` take
+  only an ID): each call re-checks the ID against the user's current memory
+  list. IDs are unique within a store instance's lifetime; `FileStore` may
+  reuse a deleted highest ID after a restart, and the check then reflects the
+  new owner. A backend whose `List` is incomplete (asynchronous indexing,
+  pagination/truncation) fails closed: a memory not yet listed cannot be
+  edited or deleted.
 
 #### ReMeStore
 

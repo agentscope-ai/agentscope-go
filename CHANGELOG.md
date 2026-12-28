@@ -15,12 +15,17 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 - The memory middleware exposes `delete_memory`, `edit_memory`, and `list_memory`
   tools so an agent can curate its own memory, and `search_memory` shows each
-  memory's ID. Editing uses the optional `MemoryUpdater` backend capability
-  (InMemory, File, Mem0); backends without it report `ErrStoreUnsupported`
-  (RFC #315, A16).
+  memory's ID. All five tools are bound to the configured user: delete/edit
+  verify ownership against the user's memory list before mutating and reject
+  other users' IDs; delete batches validate IDs up front and report already
+  deleted / not-attempted targets when a batch fails mid-way. Editing uses the
+  optional `MemoryUpdater` backend capability (InMemory, File, Mem0); backends
+  without it report `ErrStoreUnsupported` (RFC #315, A16).
 - `WithRepetitionNormalizer` rewrites a tool-call input before hashing so the
   repetition breaker catches spins that vary only in timestamps / UUIDs / random
-  numbers; `NormalizeCommonVariables` is a ready-made normalizer (RFC #315, A17).
+  numbers; `NormalizeCommonVariables` is a ready-made normalizer. The callback
+  runs outside the streak lock and must be safe for concurrent use (RFC #315,
+  A17).
 - Memory `Consolidate` ("dream") prunes stale entries and merges duplicates via
   an injectable summarizer (add-then-delete, bounded, dry-run), and opt-in async
   relevance retrieval ranks memory files through an injectable selector and

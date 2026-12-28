@@ -242,25 +242,75 @@ func (t *AddMemoryTool) CheckPermissions(_ map[string]any, _ *permission.Context
 	}
 }
 
-// NewMemoryTools creates the search_memory and add_memory tools for the given configuration.
+// NewMemoryTools creates the search_memory, add_memory, delete_memory,
+// edit_memory and list_memory tools for the given configuration. All five
+// tools are bound to userID: search/list only expose that user's memories,
+// and delete/edit verify the target ID against the user's memory list before
+// mutating, so IDs belonging to other users are rejected. edit_memory also
+// requires the backend to implement the optional MemoryUpdater interface.
 func NewMemoryTools(store MemoryStore, userID, agentID string, scopeSearchByAgent bool) []tool.Tool {
 	return []tool.Tool{
 		newSearchMemoryTool(store, userID, agentID, scopeSearchByAgent),
 		newAddMemoryTool(store, userID, agentID),
-		newDeleteMemoryTool(store),
-		newEditMemoryTool(store),
+		newDeleteMemoryTool(store, userID),
+		newEditMemoryTool(store, userID),
 		newListMemoryTool(store, userID),
 	}
 }
 
-// DeleteMemoryTool removes memories by ID so the agent can curate its own
-// memory (RFC #315 A16). Backends that cannot delete return ErrStoreUnsupported.
-type DeleteMemoryTool struct {
-	tool.BaseTool
-	store MemoryStore
+// errMemoryNotFound is the uniform rejection for an ID that is missing or
+// belongs to another user: the tools must not reveal which of the two it was.
+var errMemoryNotFound = errors.New("memory not found")
+
+// ownedMemoryIDs returns the ID set of the configured user's memories.
+// MemoryStore.Delete/Update take only an ID, so the curation tools verify
+// ownership against this user-scoped list before mutating. Any list error
+// fails closed: without a verified owner the mutation must not proceed.
+// The check reflects ownership at check time: store IDs are unique within an
+// instance's lifetime, but FileStore may reuse a deleted highest ID after a
+// restart, so every call re-verifies the ID against its current owner instead
+// of trusting an earlier observation.
+func ownedMemoryIDs(ctx context.Context, store MemoryStore, userID string) (map[string]bool, error) {
+	mems, err := store.List(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	owned := make(map[string]bool, len(mems))
+	for _, m := range mems {
+		owned[m.ID] = true
+	}
+	return owned, nil
 }
 
-func newDeleteMemoryTool(store MemoryStore) *DeleteMemoryTool {
+// deleteProgress renders the partial outcome of a failed delete batch so the
+// caller knows what already changed and what still needs a retry.
+func deleteProgress(deleted, notAttempted []string) string {
+	var parts []string
+	if len(deleted) > 0 {
+		parts = append(parts, "already deleted: "+strings.Join(deleted, ", "))
+	}
+	if len(notAttempted) > 0 {
+		parts = append(parts, "not attempted: "+strings.Join(notAttempted, ", "))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
+}
+
+// DeleteMemoryTool removes memories by ID so the agent can curate its own
+// memory (RFC #315 A16). It is bound to the configured user: an ID is deleted
+// only when it appears in that user's memory list. Duplicate IDs in a batch
+// are collapsed, preserving first-occurrence order. Backends that cannot
+// delete — or cannot list, which ownership verification needs — report
+// ErrStoreUnsupported.
+type DeleteMemoryTool struct {
+	tool.BaseTool
+	store  MemoryStore
+	userID string
+}
+
+func newDeleteMemoryTool(store MemoryStore, userID string) *DeleteMemoryTool {
 	return &DeleteMemoryTool{
 		BaseTool: tool.BaseTool{
 			ToolName:        "delete_memory",
@@ -269,7 +319,8 @@ func newDeleteMemoryTool(store MemoryStore) *DeleteMemoryTool {
 			ConcurrencySafe: false,
 			ReadOnly:        false,
 		},
-		store: store,
+		store:  store,
+		userID: userID,
 	}
 }
 
@@ -282,21 +333,46 @@ func (t *DeleteMemoryTool) Execute(ctx context.Context, input map[string]any) (*
 	if !ok || len(idsList) == 0 {
 		return tool.NewErrorResponse(fmt.Errorf("ids must be a non-empty array")), nil
 	}
-	var deleted int
+	ids := make([]string, 0, len(idsList))
+	seen := make(map[string]bool, len(idsList))
 	for _, item := range idsList {
 		id, ok := item.(string)
 		if !ok || id == "" {
+			return tool.NewErrorResponse(fmt.Errorf("ids must contain only non-empty strings; no memories were deleted")), nil
+		}
+		if seen[id] {
 			continue
 		}
-		if err := t.store.Delete(ctx, id); err != nil {
-			if errors.Is(err, ErrStoreUnsupported) {
-				return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support deletion: %w", err)), nil
-			}
-			return tool.NewErrorResponse(fmt.Errorf("failed to delete memory %q: %w", id, err)), nil
-		}
-		deleted++
+		seen[id] = true
+		ids = append(ids, id)
 	}
-	return tool.NewTextResponse(fmt.Sprintf("Deleted %d memory item(s).", deleted)), nil
+
+	owned, err := ownedMemoryIDs(ctx, t.store, t.userID)
+	if err != nil {
+		if errors.Is(err, ErrStoreUnsupported) {
+			return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support deletion: %w", err)), nil
+		}
+		return tool.NewErrorResponse(fmt.Errorf("failed to verify memory ownership: %w", err)), nil
+	}
+
+	var deleted []string
+	for i, id := range ids {
+		var err error
+		if !owned[id] {
+			err = errMemoryNotFound
+		} else {
+			err = t.store.Delete(ctx, id)
+		}
+		if err != nil {
+			progress := deleteProgress(deleted, ids[i+1:])
+			if errors.Is(err, ErrStoreUnsupported) {
+				return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support deletion: %w%s", err, progress)), nil
+			}
+			return tool.NewErrorResponse(fmt.Errorf("failed to delete memory %q: %w%s", id, err, progress)), nil
+		}
+		deleted = append(deleted, id)
+	}
+	return tool.NewTextResponse(fmt.Sprintf("Deleted %d memory item(s).", len(deleted))), nil
 }
 
 func (t *DeleteMemoryTool) CheckPermissions(_ map[string]any, _ *permission.Context) permission.Decision {
@@ -309,13 +385,17 @@ func (t *DeleteMemoryTool) CheckPermissions(_ map[string]any, _ *permission.Cont
 // EditMemoryTool updates a memory by ID so the agent can correct outdated or
 // wrong information in place (RFC #315 A16). It requires the backend to
 // implement the optional MemoryUpdater interface; backends that cannot edit
-// return ErrStoreUnsupported.
+// report ErrStoreUnsupported. It is bound to the configured user: only IDs
+// in that user's memory list can be edited, which also requires a working
+// user-scoped List. Checks run in a fixed order: backend capability, then
+// ownership, then the update — capability errors do not depend on the ID.
 type EditMemoryTool struct {
 	tool.BaseTool
-	store MemoryStore
+	store  MemoryStore
+	userID string
 }
 
-func newEditMemoryTool(store MemoryStore) *EditMemoryTool {
+func newEditMemoryTool(store MemoryStore, userID string) *EditMemoryTool {
 	return &EditMemoryTool{
 		BaseTool: tool.BaseTool{
 			ToolName:        "edit_memory",
@@ -324,7 +404,8 @@ func newEditMemoryTool(store MemoryStore) *EditMemoryTool {
 			ConcurrencySafe: false,
 			ReadOnly:        false,
 		},
-		store: store,
+		store:  store,
+		userID: userID,
 	}
 }
 
@@ -340,6 +421,16 @@ func (t *EditMemoryTool) Execute(ctx context.Context, input map[string]any) (*to
 	updater, ok := t.store.(MemoryUpdater)
 	if !ok {
 		return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support editing: %w", ErrStoreUnsupported)), nil
+	}
+	owned, err := ownedMemoryIDs(ctx, t.store, t.userID)
+	if err != nil {
+		if errors.Is(err, ErrStoreUnsupported) {
+			return tool.NewErrorResponse(fmt.Errorf("this memory backend does not support editing: %w", err)), nil
+		}
+		return tool.NewErrorResponse(fmt.Errorf("failed to verify memory ownership: %w", err)), nil
+	}
+	if !owned[id] {
+		return tool.NewErrorResponse(fmt.Errorf("failed to edit memory %q: %w", id, errMemoryNotFound)), nil
 	}
 	if err := updater.Update(ctx, id, content); err != nil {
 		if errors.Is(err, ErrStoreUnsupported) {
