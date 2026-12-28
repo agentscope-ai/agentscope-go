@@ -16,7 +16,8 @@ import (
 // The middleware provides cross-session memory using a MemoryStore backend.
 // Three modes are available:
 //   - static_control: automatic memory search/inject (no tools)
-//   - agent_control: tools only (search_memory, add_memory)
+//   - agent_control: tools only (search_memory, add_memory, delete_memory,
+//     edit_memory, list_memory)
 //   - both: automatic injection plus tool access
 //
 // Here we use "both" mode with an InMemoryStore for demonstration.

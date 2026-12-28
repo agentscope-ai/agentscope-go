@@ -368,6 +368,81 @@ func TestMem0Store_Delete(t *testing.T) {
 	}
 }
 
+func TestMem0Store_Delete_EscapesOpaqueID(t *testing.T) {
+	const id = "a/b?c#d e"
+	const wantPath = "/memories/a%2Fb%3Fc%23d%20e"
+	var mu sync.Mutex
+	var gotRequestURI, gotPath string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodDelete {
+			t.Errorf("expected DELETE, got %s", r.Method)
+		}
+		gotRequestURI = r.RequestURI
+		gotPath = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"message": "Memory deleted successfully!"}`))
+	}))
+	defer server.Close()
+
+	store := newTestMem0Store(t, server.URL)
+	if err := store.Delete(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotRequestURI != wantPath {
+		t.Errorf("request path = %q, want single encoded segment %q", gotRequestURI, wantPath)
+	}
+	if got := strings.TrimPrefix(gotPath, "/memories/"); got != id {
+		t.Errorf("decoded ID = %q, want %q", got, id)
+	}
+}
+
+func TestMem0Store_Update_EscapesOpaqueID(t *testing.T) {
+	const id = "a/b?c#d e"
+	const wantPath = "/memories/a%2Fb%3Fc%23d%20e"
+	var mu sync.Mutex
+	var gotRequestURI, gotPath string
+	var gotBody mem0UpdateRequest
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodPut {
+			t.Errorf("expected PUT, got %s", r.Method)
+		}
+		gotRequestURI = r.RequestURI
+		gotPath = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"message": "Memory updated successfully!"}`))
+	}))
+	defer server.Close()
+
+	store := newTestMem0Store(t, server.URL)
+	if err := store.Update(context.Background(), id, "updated text"); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotRequestURI != wantPath {
+		t.Errorf("request path = %q, want single encoded segment %q", gotRequestURI, wantPath)
+	}
+	if got := strings.TrimPrefix(gotPath, "/memories/"); got != id {
+		t.Errorf("decoded ID = %q, want %q", got, id)
+	}
+	if gotBody.Text != "updated text" {
+		t.Errorf("request text = %q, want %q", gotBody.Text, "updated text")
+	}
+}
+
 func TestMem0Store_Add_APIError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
