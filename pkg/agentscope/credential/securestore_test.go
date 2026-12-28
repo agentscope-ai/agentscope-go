@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -35,23 +36,25 @@ func TestFileStoreRoundTripAndPermissions(t *testing.T) {
 		t.Fatalf("Get = %q, %v", got, err)
 	}
 
-	dirInfo, err := os.Stat(dir)
-	if err != nil {
-		t.Fatalf("stat dir: %v", err)
-	}
-	if dirInfo.Mode().Perm() != 0o700 {
-		t.Errorf("dir perms = %o, want 700", dirInfo.Mode().Perm())
-	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("read dir: %v (%d entries)", err, len(entries))
 	}
-	fileInfo, err := entries[0].Info()
-	if err != nil {
-		t.Fatalf("file info: %v", err)
-	}
-	if fileInfo.Mode().Perm() != 0o600 {
-		t.Errorf("file perms = %o, want 600", fileInfo.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat dir: %v", err)
+		}
+		if dirInfo.Mode().Perm() != 0o700 {
+			t.Errorf("dir perms = %o, want 700", dirInfo.Mode().Perm())
+		}
+		fileInfo, err := entries[0].Info()
+		if err != nil {
+			t.Fatalf("file info: %v", err)
+		}
+		if fileInfo.Mode().Perm() != 0o600 {
+			t.Errorf("file perms = %o, want 600", fileInfo.Mode().Perm())
+		}
 	}
 
 	if err := store.Set(ctx, "svc", "acct", []byte("rotated")); err != nil {
