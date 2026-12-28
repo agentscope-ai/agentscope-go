@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — streaming tool results
+
+- `tool.CollectStream` now merges pointer and value fragments with the same
+  nonempty ID within each block type. Merged text and base64 data blocks are
+  returned as values without modifying the input chunks.
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
