@@ -11,6 +11,21 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Session registry, file rewind, worktree service, and background-agent durability
+
+- `session.NewRegistry` layers rename/archive/tags/label/search/export/import
+  metadata and an index over the existing session KV store (bounded, opt-in)
+  (RFC #315, A10).
+- `workspace.NewFileHistory` keeps bounded pre-edit shadow snapshots;
+  `durability.NewRewindCoordinator` binds a checkpoint to conversation + file
+  state and `tool.RewindTool` restores both (RFC #315, B3).
+- `workspace.NewWorktreeService` manages linked git worktrees
+  (enter/exit/pin/exclude/merge-back), bounded and conflict-safe (RFC #315, B10).
+- `runtime.NewPersistentAgentManager` persists managed agents and recovers them
+  on startup; steerable background agents expose `Steer`/`Interrupt`, and
+  `tool.BackgroundAgentTool` spawns/steers them from the tool layer
+  (RFC #315, B12).
+
 ### Added — Memory management tools and repetition-input normalizer
 
 - The memory middleware exposes `delete_memory`, `edit_memory`, and `list_memory`
