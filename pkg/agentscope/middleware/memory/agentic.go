@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/middleware"
@@ -19,6 +21,10 @@ const (
 
 	defaultAgenticMemoryMaxTokens = 4000
 	defaultAgenticMiddlewareKey   = "agentic_memory"
+
+	defaultRetrievalMaxFiles         = 200
+	defaultRetrievalMaxSelected      = 5
+	defaultRetrievalMaxTokensPerFile = 2000
 )
 
 // AgenticMemoryConfig configures the AgenticMemoryMiddleware.
@@ -28,6 +34,31 @@ type AgenticMemoryConfig struct {
 	MaxTokens     int    // default 4000 — cap for the MEMORY.md snapshot in the prompt
 	Instructions  string // default DefaultAgenticMemoryInstructions ({memory_dir} placeholder)
 	MiddlewareKey string // default "agentic_memory"
+
+	// Relevance enables asynchronous relevance retrieval (RFC #315 A16):
+	// OnReply starts a background selection of relevant topic files for
+	// the user input, and OnSystemPrompt injects the ranked result once
+	// ready. nil (default) disables retrieval and keeps the current
+	// behavior. Hosts typically back it with an LLM call using
+	// DefaultAgenticRetrievalInstructions and FormatMemoryManifest; tests
+	// can inject a deterministic function.
+	Relevance RelevanceFunc
+
+	// RetrievalMaxFiles caps how many topic-file headers are scanned and
+	// offered to the relevance function (default 200, newest first).
+	RetrievalMaxFiles int
+
+	// RetrievalMaxSelected caps how many selected files are read and
+	// injected (default 5).
+	RetrievalMaxSelected int
+
+	// RetrievalMaxTokensPerFile caps each injected file's content
+	// (default 2000 estimated tokens).
+	RetrievalMaxTokensPerFile int
+
+	// RetrievalTimeout bounds the background retrieval; 0 (default) lets
+	// it run until the reply ends, which always cancels it.
+	RetrievalTimeout time.Duration
 }
 
 func (c *AgenticMemoryConfig) applyDefaults() {
@@ -43,6 +74,15 @@ func (c *AgenticMemoryConfig) applyDefaults() {
 	if c.MiddlewareKey == "" {
 		c.MiddlewareKey = defaultAgenticMiddlewareKey
 	}
+	if c.RetrievalMaxFiles <= 0 {
+		c.RetrievalMaxFiles = defaultRetrievalMaxFiles
+	}
+	if c.RetrievalMaxSelected <= 0 {
+		c.RetrievalMaxSelected = defaultRetrievalMaxSelected
+	}
+	if c.RetrievalMaxTokensPerFile <= 0 {
+		c.RetrievalMaxTokensPerFile = defaultRetrievalMaxTokensPerFile
+	}
 }
 
 // AgenticMemoryMiddleware is the file-backed long-term memory where the LLM
@@ -52,21 +92,29 @@ func (c *AgenticMemoryConfig) applyDefaults() {
 // the system prompt, and the agent maintains the store with its regular
 // file tools (Write/Read).
 //
-// Deliberate delta from Python: the asynchronous LLM-driven relevance
-// retrieval (on_reply/on_reasoning hint blocks) is not ported yet — the
-// selection text is kept as DefaultAgenticRetrievalInstructions for the
-// future port. Until then the agent locates topic files itself via the
-// memory instructions.
+// Asynchronous relevance retrieval (port of Python's on_reply retrieval
+// task) is opt-in via AgenticMemoryConfig.Relevance: OnReply starts a
+// background selection over the topic-file headers, and OnSystemPrompt
+// injects the ranked files once the selection completes. Deliberate delta
+// from Python: the relevance step is an injected RelevanceFunc instead of
+// a structured-output LLM call (testable without a live model), and the
+// hint lands in the system prompt of the next reasoning iteration rather
+// than a context HintBlock, because OnReasoning is not wired into the
+// UnifiedAgent loop yet. Without Relevance the agent locates topic files
+// itself via the memory instructions.
 type AgenticMemoryMiddleware struct {
 	middleware.BaseMiddleware
 	cfg AgenticMemoryConfig
+
+	retrievalMu sync.Mutex
+	retrievals  map[string]*agenticRetrieval // per agent name
 }
 
 // Compile-time interface check.
 var _ middleware.Middleware = (*AgenticMemoryMiddleware)(nil)
 
 // NewAgenticMemory creates the middleware. Workdir must be set.
-func NewAgenticMemory(cfg AgenticMemoryConfig) (*AgenticMemoryMiddleware, error) {
+func NewAgenticMemory(cfg AgenticMemoryConfig) (*AgenticMemoryMiddleware, error) { //nolint:gocritic // preserve the existing value-config API
 	if cfg.Workdir == "" {
 		return nil, fmt.Errorf("memory: agentic memory requires a workdir")
 	}
@@ -74,6 +122,7 @@ func NewAgenticMemory(cfg AgenticMemoryConfig) (*AgenticMemoryMiddleware, error)
 	return &AgenticMemoryMiddleware{
 		BaseMiddleware: middleware.BaseMiddleware{MiddlewareKey: cfg.MiddlewareKey},
 		cfg:            cfg,
+		retrievals:     map[string]*agenticRetrieval{},
 	}, nil
 }
 
@@ -104,16 +153,16 @@ func (m *AgenticMemoryMiddleware) ensureLayout() error {
 }
 
 // OnSystemPrompt appends the memory instructions and a bounded MEMORY.md
-// snapshot to the system prompt.
-func (m *AgenticMemoryMiddleware) OnSystemPrompt(_ context.Context, _ string, currentPrompt string) string {
+// snapshot to the system prompt, plus the async retrieval hint once ready.
+func (m *AgenticMemoryMiddleware) OnSystemPrompt(_ context.Context, agentName string, currentPrompt string) string {
 	if err := m.ensureLayout(); err != nil {
 		// A broken layout must not break the reply; the prompt simply
 		// misses the snapshot this round.
-		return currentPrompt
+		return m.appendRetrievalHint(agentName, currentPrompt)
 	}
 	content, err := os.ReadFile(m.MemoryMDPath())
 	if err != nil {
-		return currentPrompt
+		return m.appendRetrievalHint(agentName, currentPrompt)
 	}
 	snapshot := truncateToTokens(string(content), m.cfg.MaxTokens)
 
@@ -132,7 +181,7 @@ func (m *AgenticMemoryMiddleware) OnSystemPrompt(_ context.Context, _ string, cu
 	}
 
 	instructions := strings.ReplaceAll(m.cfg.Instructions, "{memory_dir}", m.MemoryDirPath())
-	return currentPrompt + "\n\n" + instructions + "\n## MEMORY.md\n" + snapshot
+	return m.appendRetrievalHint(agentName, currentPrompt+"\n\n"+instructions+"\n## MEMORY.md\n"+snapshot)
 }
 
 // estimateTokens mirrors Python's _estimate_tokens (UTF-8 bytes / 4).
