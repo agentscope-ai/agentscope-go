@@ -52,6 +52,25 @@ func newWorktreeService(t *testing.T, base string, opts ...WorktreeOption) *Work
 	return s
 }
 
+func worktreeListedAt(t *testing.T, base, path string) bool {
+	t.Helper()
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat worktree %s: %v", path, err)
+	}
+	for _, line := range strings.Split(gitIn(t, base, "worktree", "list", "--porcelain"), "\n") {
+		listed, ok := strings.CutPrefix(line, "worktree ")
+		if !ok {
+			continue
+		}
+		info, err := os.Stat(filepath.FromSlash(strings.TrimSpace(listed)))
+		if err == nil && os.SameFile(info, want) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestWorktreeEnterExit(t *testing.T) {
 	base := newGitRepo(t)
 	s := newWorktreeService(t, base)
@@ -67,7 +86,7 @@ func TestWorktreeEnterExit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(wt.Path(), "base.txt")); err != nil {
 		t.Fatalf("worktree checkout missing base.txt: %v", err)
 	}
-	if !strings.Contains(gitIn(t, base, "worktree", "list"), wt.Path()) {
+	if !worktreeListedAt(t, base, wt.Path()) {
 		t.Fatal("git worktree list does not contain the new worktree")
 	}
 	if err := s.Exit(ctx, "feat"); err != nil {
