@@ -29,6 +29,15 @@ var spawnSchema = json.RawMessage(`{
 		"agent": {
 			"type": "string",
 			"description": "Optional name of a predefined agent definition to spawn; its prompt and iteration budget are used as defaults"
+		},
+		"model": {
+			"type": "string",
+			"description": "Optional name of the model to run the subagent with, resolved by the host spawner; the parent model is inherited when omitted"
+		},
+		"tools": {
+			"type": "array",
+			"items": {"type": "string"},
+			"description": "Optional names of tools to give the subagent, resolved by the host spawner; replaces the default toolkit when set"
 		}
 	},
 	"required": ["prompt"]
@@ -40,8 +49,10 @@ type Spawner interface {
 	Spawn(ctx context.Context, cfg *SpawnConfig, task string) (*SpawnResult, error)
 }
 
-// SpawnConfig mirrors agent.SpawnConfig for the tool layer. Model and Tools are
-// runtime instances resolved by the Spawner, not JSON parameters; MaxIters is
+// SpawnConfig mirrors agent.SpawnConfig for the tool layer. Model and Tools
+// are names, not runtime instances: the Spawner resolves them (see
+// agent.AgentSpawner.ModelResolver and agent.AgentSpawner.Tools). Empty values
+// inherit the parent agent's model and default toolkit. MaxIters is
 // serializable and forwarded by the built-in adapter.
 type SpawnConfig struct {
 	Name         string
@@ -49,6 +60,8 @@ type SpawnConfig struct {
 	Timeout      time.Duration
 	MaxIters     int
 	Agent        string
+	Model        string
+	Tools        []string
 }
 
 // SpawnResult mirrors agent.SpawnResult for the tool layer.
@@ -88,11 +101,23 @@ func (t *spawnTool) Execute(ctx context.Context, args map[string]any) (*ToolResp
 		maxIters = 0
 	}
 	agentName, _ := args["agent"].(string)
+	modelName, _ := args["model"].(string)
+
+	var toolNames []string
+	if rawTools, ok := args["tools"]; ok && rawTools != nil {
+		names, err := toStringSliceStrict(rawTools)
+		if err != nil {
+			return NewErrorResponse(fmt.Errorf("tools: %w", err)), nil
+		}
+		toolNames = names
+	}
 
 	cfg := &SpawnConfig{
 		SystemPrompt: systemPrompt,
 		MaxIters:     maxIters,
 		Agent:        agentName,
+		Model:        modelName,
+		Tools:        toolNames,
 	}
 
 	result, err := t.spawner.Spawn(ctx, cfg, prompt)

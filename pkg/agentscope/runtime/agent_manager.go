@@ -8,6 +8,7 @@ import (
 
 	agentscope "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
+	agenterrors "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/errors"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
@@ -21,9 +22,13 @@ const (
 	AgentStatusDone
 	AgentStatusFailed
 	AgentStatusStopped
+	// AgentStatusQueued marks a background agent waiting for a concurrency
+	// slot in a priority-enabled AgentManager. It holds no budget slot and
+	// has not started executing.
+	AgentStatusQueued
 )
 
-var agentStatusNames = [...]string{"running", "done", "failed", "stopped"}
+var agentStatusNames = [...]string{"running", "done", "failed", "stopped", "queued"}
 
 func (s AgentStatus) String() string {
 	if int(s) < len(agentStatusNames) {
@@ -41,6 +46,13 @@ type AgentConfig struct {
 	MaxIters     int
 	Timeout      time.Duration
 	Background   bool
+	// Priority orders background spawns waiting for a concurrency slot in a
+	// priority-enabled AgentManager (NewPriorityAgentManager): higher values
+	// are admitted first, ties in spawn order. Ignored by managers without a
+	// priority queue and by synchronous spawns. The zero value is the lowest
+	// priority used in practice; negative values are allowed and order below
+	// zero.
+	Priority int
 }
 
 // ManagedAgent tracks the full lifecycle of a spawned subagent.
@@ -95,6 +107,10 @@ func (ma *ManagedAgent) Info() ManagedAgentInfo {
 	}
 }
 
+// defaultMaxQueuedAgents bounds the priority wait queue when the constructor
+// is given a non-positive limit.
+const defaultMaxQueuedAgents = 128
+
 // AgentManager manages the lifecycle of spawned subagents, integrating with
 // BudgetTracker for concurrency limits and SessionHookManager for lifecycle
 // notifications.
@@ -103,10 +119,32 @@ type AgentManager struct {
 	agents map[string]*ManagedAgent
 	budget *BudgetTracker
 	hooks  *SessionHookManager
+
+	// Priority wait queue (opt-in via NewPriorityAgentManager). All fields
+	// are guarded by mu. queued is bounded by maxQueued; queueSeq breaks
+	// priority ties in spawn order.
+	queueEnabled bool
+	maxQueued    int
+	queued       []*queuedAgent
+	queueSeq     uint64
+}
+
+// queuedAgent is a background spawn waiting for a concurrency slot. cfg is a
+// private copy so caller mutation after Spawn cannot race the executor.
+type queuedAgent struct {
+	ma       *ManagedAgent
+	model    model.ChatModel
+	cfg      *AgentConfig
+	task     string
+	ctx      context.Context
+	priority int
+	seq      uint64
 }
 
 // NewAgentManager creates a new AgentManager. Both budget and hooks may be nil
-// if those features are not needed.
+// if those features are not needed. Spawns fail fast with ErrBudgetExceeded
+// when the concurrency budget is saturated; use NewPriorityAgentManager to
+// queue background spawns by priority instead.
 func NewAgentManager(budget *BudgetTracker, hooks *SessionHookManager) *AgentManager {
 	return &AgentManager{
 		agents: make(map[string]*ManagedAgent),
@@ -115,12 +153,39 @@ func NewAgentManager(budget *BudgetTracker, hooks *SessionHookManager) *AgentMan
 	}
 }
 
+// NewPriorityAgentManager creates an AgentManager whose background spawns wait
+// in a bounded priority queue when the concurrency budget is saturated,
+// instead of failing with ErrBudgetExceeded. Higher AgentConfig.Priority is
+// admitted first; equal priorities are admitted in spawn order. A queued
+// agent holds no budget slot, reports AgentStatusQueued, and starts (Status
+// Running, StartedAt, timeout clock) only when admitted; its parent context
+// canceling while queued is observed at admission or via Stop. The queue holds
+// at most maxQueued waiters; a spawn that would exceed the bound fails with
+// ErrBudgetExceeded. maxQueued <= 0 selects defaultMaxQueuedAgents (128).
+//
+// Synchronous spawns keep the fail-fast budget behavior and do not queue.
+// HookSubagentStart/End fire only for agents that actually start executing;
+// a queued agent stopped before admission fires neither.
+func NewPriorityAgentManager(budget *BudgetTracker, hooks *SessionHookManager, maxQueued int) *AgentManager {
+	am := NewAgentManager(budget, hooks)
+	am.queueEnabled = true
+	if maxQueued <= 0 {
+		maxQueued = defaultMaxQueuedAgents
+	}
+	am.maxQueued = maxQueued
+	return am
+}
+
 // Spawn creates and runs a subagent. If cfg.Background is true, the agent runs
 // asynchronously and Spawn returns immediately. Otherwise, Spawn blocks until
 // the agent completes.
 //
 // parentModel is used as the model when cfg.Model is nil.
 func (am *AgentManager) Spawn(ctx context.Context, parentModel model.ChatModel, cfg *AgentConfig, task string) (*ManagedAgent, error) {
+	if am.queueEnabled && cfg.Background {
+		return am.spawnQueued(ctx, parentModel, cfg, task)
+	}
+
 	if am.budget != nil {
 		if err := am.budget.AcquireAgent(); err != nil {
 			return nil, fmt.Errorf("agent budget exceeded: %w", err)
@@ -177,6 +242,128 @@ func (am *AgentManager) Spawn(ctx context.Context, parentModel model.ChatModel, 
 	return ma, nil
 }
 
+// spawnQueued registers a background spawn in the priority wait queue and
+// admits as many waiters as concurrency slots allow, in priority order. When a
+// slot is free the new agent is admitted before Spawn returns, matching the
+// plain manager's immediate-start behavior.
+func (am *AgentManager) spawnQueued(ctx context.Context, parentModel model.ChatModel, cfg *AgentConfig, task string) (*ManagedAgent, error) {
+	m := cfg.Model
+	if m == nil {
+		m = parentModel
+	}
+
+	id := agentscope.GenerateID()
+	name := cfg.Name
+	if name == "" {
+		name = "agent-" + id[:8]
+	}
+
+	ma := &ManagedAgent{
+		ID:     id,
+		Name:   name,
+		Config: *cfg,
+		Status: AgentStatusQueued,
+		done:   make(chan struct{}),
+	}
+
+	cfgCopy := *cfg
+	waiter := &queuedAgent{
+		ma:       ma,
+		model:    m,
+		cfg:      &cfgCopy,
+		task:     task,
+		ctx:      ctx,
+		priority: cfg.Priority,
+	}
+
+	am.mu.Lock()
+	am.admitQueuedLocked()
+	if len(am.queued) >= am.maxQueued {
+		am.mu.Unlock()
+		return nil, fmt.Errorf("agent queue full (%d waiting): %w", am.maxQueued, agenterrors.ErrBudgetExceeded)
+	}
+	am.agents[id] = ma
+	am.queueSeq++
+	waiter.seq = am.queueSeq
+	am.queued = append(am.queued, waiter)
+	am.admitQueuedLocked()
+	am.mu.Unlock()
+	return ma, nil
+}
+
+// admitQueued admits queued agents after a concurrency slot was released.
+func (am *AgentManager) admitQueued() {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	am.admitQueuedLocked()
+}
+
+// admitQueuedLocked starts queued agents in priority order (highest priority
+// first, ties in spawn order) while concurrency slots are available. am.mu
+// must be held. A waiter whose parent context is already canceled is reaped as
+// Stopped without consuming a slot.
+func (am *AgentManager) admitQueuedLocked() {
+	for len(am.queued) > 0 {
+		best := 0
+		for idx, waiter := range am.queued {
+			current := am.queued[best]
+			if waiter.priority > current.priority ||
+				(waiter.priority == current.priority && waiter.seq < current.seq) {
+				best = idx
+			}
+		}
+		waiter := am.queued[best]
+		if am.budget != nil {
+			if err := am.budget.AcquireAgent(); err != nil {
+				return
+			}
+		}
+		am.queued = append(am.queued[:best], am.queued[best+1:]...)
+		if waiter.ctx.Err() != nil {
+			if am.budget != nil {
+				am.budget.ReleaseAgent()
+			}
+			waiter.ma.mu.Lock()
+			waiter.ma.Status = AgentStatusStopped
+			waiter.ma.FinishedAt = time.Now()
+			waiter.ma.mu.Unlock()
+			close(waiter.ma.done)
+			continue
+		}
+		am.startQueuedLocked(waiter)
+	}
+}
+
+// startQueuedLocked transitions a waiter to Running and launches its executor.
+// The timeout clock starts here, at admission, not at enqueue. am.mu must be
+// held.
+func (am *AgentManager) startQueuedLocked(waiter *queuedAgent) {
+	timeout := waiter.cfg.Timeout
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	subCtx, cancel := context.WithTimeout(waiter.ctx, timeout)
+	waiter.ma.mu.Lock()
+	waiter.ma.Status = AgentStatusRunning
+	waiter.ma.StartedAt = time.Now()
+	waiter.ma.cancel = cancel
+	waiter.ma.mu.Unlock()
+	go am.runQueued(waiter, subCtx, cancel)
+}
+
+// runQueued fires the start hook and executes an admitted waiter. Running in
+// its own goroutine keeps Start ahead of End without firing hooks under am.mu.
+func (am *AgentManager) runQueued(waiter *queuedAgent, subCtx context.Context, cancel context.CancelFunc) {
+	if am.hooks != nil {
+		_ = am.hooks.Fire(HookSubagentStart, map[string]any{
+			"agent_id":   waiter.ma.ID,
+			"agent_name": waiter.ma.Name,
+			"task":       waiter.task,
+		})
+	}
+	am.executeAgent(subCtx, cancel, waiter.ma, waiter.model, waiter.cfg, waiter.task)
+}
+
 func (am *AgentManager) executeAgent(subCtx context.Context, cancel context.CancelFunc, ma *ManagedAgent, m model.ChatModel, cfg *AgentConfig, task string) {
 	defer cancel()
 	defer func() {
@@ -202,6 +389,9 @@ func (am *AgentManager) executeAgent(subCtx context.Context, cancel context.Canc
 			})
 		}
 		close(ma.done)
+		if am.queueEnabled {
+			am.admitQueued()
+		}
 	}()
 
 	maxIters := cfg.MaxIters
@@ -268,6 +458,8 @@ func (am *AgentManager) executeAgent(subCtx context.Context, cancel context.Canc
 }
 
 // Stop cancels a running agent and waits up to 5 seconds for it to finish.
+// A queued agent is removed from the wait queue and marked Stopped without
+// ever executing.
 func (am *AgentManager) Stop(id string) error {
 	am.mu.RLock()
 	ma, ok := am.agents[id]
@@ -275,6 +467,22 @@ func (am *AgentManager) Stop(id string) error {
 	if !ok {
 		return fmt.Errorf("agent %s not found", id)
 	}
+
+	am.mu.Lock()
+	for idx, waiter := range am.queued {
+		if waiter.ma.ID != id {
+			continue
+		}
+		am.queued = append(am.queued[:idx], am.queued[idx+1:]...)
+		ma.mu.Lock()
+		ma.Status = AgentStatusStopped
+		ma.FinishedAt = time.Now()
+		ma.mu.Unlock()
+		am.mu.Unlock()
+		close(ma.done)
+		return nil
+	}
+	am.mu.Unlock()
 
 	ma.mu.Lock()
 	if ma.Status != AgentStatusRunning {
@@ -316,7 +524,8 @@ func (am *AgentManager) List() []*ManagedAgentInfo {
 	return infos
 }
 
-// ActiveCount returns the number of agents currently running.
+// ActiveCount returns the number of agents currently running. Queued agents
+// hold no concurrency slot and are not counted.
 func (am *AgentManager) ActiveCount() int {
 	am.mu.RLock()
 	defer am.mu.RUnlock()
@@ -329,6 +538,14 @@ func (am *AgentManager) ActiveCount() int {
 		ma.mu.Unlock()
 	}
 	return count
+}
+
+// QueuedCount returns the number of background agents waiting for a
+// concurrency slot. It is always zero for managers without a priority queue.
+func (am *AgentManager) QueuedCount() int {
+	am.mu.RLock()
+	defer am.mu.RUnlock()
+	return len(am.queued)
 }
 
 // WaitAll blocks until all managed agents have finished or ctx is canceled.
@@ -349,15 +566,15 @@ func (am *AgentManager) WaitAll(ctx context.Context) {
 	}
 }
 
-// StopAll cancels all running agents.
+// StopAll cancels all running agents and removes all queued agents.
 func (am *AgentManager) StopAll() {
 	am.mu.RLock()
 	ids := make([]string, 0, len(am.agents))
 	for id, ma := range am.agents {
 		ma.mu.Lock()
-		running := ma.Status == AgentStatusRunning
+		stoppable := ma.Status == AgentStatusRunning || ma.Status == AgentStatusQueued
 		ma.mu.Unlock()
-		if running {
+		if stoppable {
 			ids = append(ids, id)
 		}
 	}

@@ -24,6 +24,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   (persona prompt + iteration budget); the spawn tool's `agent` argument spawns a
   predefined definition by name, with explicit arguments overriding its defaults
   (RFC #315, A2).
+- The spawn tool accepts `model` and `tools` name overrides resolved by
+  `agent.AgentSpawner` (`ModelResolver` / `Tools` registry); unknown names error,
+  and a named tool set replaces the toolkit (RFC #315, A2).
+- `runtime.NewPriorityAgentManager` adds opt-in bounded priority scheduling for
+  background spawns (higher priority first, FIFO on ties) when the concurrency
+  cap is saturated; `NewAgentManager` behavior is unchanged (RFC #315, A2).
 
 ### Added — Behavior genome substrate
 
