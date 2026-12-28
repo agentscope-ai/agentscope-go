@@ -15,7 +15,10 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 - `ModelConfig.Thinking` forwards extended thinking / budget / reasoning effort /
   level to the model on every reply-loop call (previously only injectable via a
-  host `ChatModel` decorator wrapping `Chat()`).
+  host `ChatModel` decorator wrapping `Chat()`). `ThinkingConfig.Enable` is a
+  `*bool`: nil preserves the provider default (an effort-only or level-only
+  config sends no thinking toggle), true enables and false explicitly disables
+  extended thinking; `Budget` applies only when `Enable` is explicitly true.
 - The `Agent` spawn tool accepts an optional `max_iters` bound forwarded to the
   subagent's reasoning-acting loop, and `agent.AgentSpawner` adapts a
   `*UnifiedAgent` to `tool.Spawner` so the tool can launch subagents of a parent
@@ -30,6 +33,28 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - `runtime.NewPriorityAgentManager` adds opt-in bounded priority scheduling for
   background spawns (higher priority first, FIFO on ties) when the concurrency
   cap is saturated; `NewAgentManager` behavior is unchanged (RFC #315, A2).
+
+### Fixed — Sub-agent spawn reliability and security (PR #321 review)
+
+- `UnifiedAgent.Spawn` and the `AgentSpawner` tool adapter fail when the child
+  reply ends in error, is interrupted, or its context is canceled or times out,
+  instead of reporting an empty success. The partial result (output so far,
+  token usage, events, finished reason) is returned alongside the error. An
+  exhausted iteration budget is not an error: the forced max-iteration summary
+  is kept and reported via the new `SpawnResult.FinishedReason` (agent and tool
+  layers), surfaced as `finished_reason` in the spawn tool output.
+- Spawned subagents inherit a snapshot of the parent's permission context
+  (rules, mode, working directories), so a tool denied in the parent cannot run
+  in a child that receives it via the spawn `tools` override. Children run
+  unattended: an Ask/Passthrough decision is denied immediately instead of
+  blocking until the spawn timeout or auto-running. A parent without a
+  permission context spawns unchecked children, matching the parent's posture.
+- Spawned subagents inherit the parent's `ModelConfig.Thinking` (deep copy).
+- `ForkSummary` replays the captured thinking settings so a fork sends the same
+  thinking options as the main request (prompt-cache parity). Pre-4.7 Claude
+  still requires thinking budget < per-call `max_tokens`: a fork with
+  `ForkRequest.MaxTokens` at or below the budget fails with the adapter's
+  error; raise `MaxTokens` or leave it zero.
 
 ### Added — Behavior genome substrate
 

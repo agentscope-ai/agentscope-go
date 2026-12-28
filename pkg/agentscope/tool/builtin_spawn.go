@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
 )
 
 var spawnSchema = json.RawMessage(`{
@@ -70,6 +72,11 @@ type SpawnResult struct {
 	TokensIn  int
 	TokensOut int
 	Duration  time.Duration
+	// FinishedReason is the subagent reply's terminal reason. An exhausted
+	// iteration budget (types.ReplyExceedMaxIters) is a successful spawn whose
+	// Output is the forced max-iteration summary; failures are returned as
+	// errors from Spawner.Spawn instead.
+	FinishedReason types.ReplyFinishedReason
 }
 
 type spawnTool struct {
@@ -130,6 +137,9 @@ func (t *spawnTool) Execute(ctx context.Context, args map[string]any) (*ToolResp
 		"tokens_in":   result.TokensIn,
 		"tokens_out":  result.TokensOut,
 		"duration_ms": result.Duration.Milliseconds(),
+	}
+	if result.FinishedReason != "" {
+		out["finished_reason"] = string(result.FinishedReason)
 	}
 	b, _ := json.Marshal(out)
 	return NewTextResponse(string(b)), nil

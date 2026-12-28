@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
 )
 
 type captureSpawner struct {
@@ -127,5 +128,50 @@ func TestSpawnToolParsesAgent(t *testing.T) {
 	}
 	if sp.got.Agent != "reviewer" {
 		t.Fatalf("agent name not forwarded: %+v", sp.got)
+	}
+}
+
+// reasonSpawner returns a fixed finished reason so the tool output contract
+// can be checked independently of the agent adapter.
+type reasonSpawner struct {
+	reason types.ReplyFinishedReason
+}
+
+func (s *reasonSpawner) Spawn(context.Context, *SpawnConfig, string) (*SpawnResult, error) {
+	return &SpawnResult{Output: "summary so far", FinishedReason: s.reason}, nil
+}
+
+func TestSpawnToolFinishedReason(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason types.ReplyFinishedReason
+		want   string
+	}{
+		{"exceed_max_iters", types.ReplyExceedMaxIters, "exceed_max_iters"},
+		{"completed", types.ReplyCompleted, "completed"},
+		{"unset", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := SpawnTool(WithSpawner(&reasonSpawner{reason: tc.reason})).
+				Execute(context.Background(), map[string]any{"prompt": "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, ok := resp.Content[0].(message.TextBlock)
+			if !ok {
+				t.Fatalf("content = %+v, want a text block", resp.Content[0])
+			}
+			var out map[string]any
+			if err := json.Unmarshal([]byte(text.Text), &out); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := out["finished_reason"].(string)
+			if got != tc.want {
+				t.Fatalf("finished_reason = %q, want %q", got, tc.want)
+			}
+			if out["output"] != "summary so far" {
+				t.Fatalf("output = %v, want the summary preserved", out["output"])
+			}
+		})
 	}
 }

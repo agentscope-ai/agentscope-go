@@ -42,6 +42,7 @@ type forkCapture struct {
 	tools          []model.ToolSchema
 	toolChoice     *model.ToolChoice
 	responseFormat *model.ResponseFormat
+	thinking       *ThinkingConfig // deep copy at capture; nil when unset
 
 	boundary       *message.Msg // last Context message at capture (nil when empty)
 	boundaryID     string
@@ -60,6 +61,7 @@ func (a *UnifiedAgent) captureForkRequest(input *middleware.ModelCallInput) {
 		messages:       cloneMsgs(input.Messages),
 		tools:          append([]model.ToolSchema(nil), input.Tools...),
 		responseFormat: a.responseFormat,
+		thinking:       a.modelCfg.Thinking.clone(),
 		at:             time.Now(),
 	}
 	if input.ToolChoice != nil {
@@ -97,7 +99,8 @@ type ForkSnapshot struct {
 
 	toolChoice     *model.ToolChoice
 	responseFormat *model.ResponseFormat
-	summary        string // agent summary at capture (and at snapshot)
+	thinking       *ThinkingConfig // captured thinking settings, replayed by ForkSummary
+	summary        string          // agent summary at capture (and at snapshot)
 	// Snapshot-time context boundary: the summary built from Messages covers
 	// Context[:contextLen].
 	boundary   *message.Msg
@@ -185,6 +188,7 @@ func (a *UnifiedAgent) ForkSnapshot() (*ForkSnapshot, error) {
 		Tools:          append([]model.ToolSchema(nil), c.tools...),
 		toolChoice:     c.toolChoice,
 		responseFormat: c.responseFormat,
+		thinking:       c.thinking,
 		summary:        c.summary,
 		contextLen:     len(live),
 		digest:         contextDigest(live),
@@ -295,7 +299,12 @@ const defaultForkRewriteFeedback = "The summary did not pass validation. Rewrite
 // model's buffered Chat directly: not streaming, not through middleware and
 // never the fallback model (a different model breaks the cache and may have a
 // smaller window). Transient errors are retried with the reply loop's bounded
-// backoff.
+// backoff. The captured thinking settings are replayed so the fork sends the
+// same thinking options as the main request. Note: pre-4.7 Claude rejects a
+// thinking budget >= the per-call max_tokens, so a fork with thinking enabled
+// and req.MaxTokens at or below the budget fails with the adapter's error;
+// raise MaxTokens or leave it zero (the adapter then grows its configured
+// limit to fit the budget).
 //
 // The fork fails when a response holds tool calls (with KeepToolChoice, once
 // the rewrites run out), carries an error (a partial or incomplete response,
@@ -336,6 +345,7 @@ func (a *UnifiedAgent) ForkSummary(ctx context.Context, snap *ForkSnapshot, req 
 		opts = append(opts, model.WithToolChoice(&tc))
 	}
 	opts = ApplyResponseFormat(opts, snap.responseFormat)
+	opts = appendThinkingOptions(opts, snap.thinking)
 	if req.MaxTokens > 0 {
 		opts = append(opts, model.WithMaxTokens(req.MaxTokens))
 	}

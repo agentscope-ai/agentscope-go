@@ -76,7 +76,11 @@ type UnifiedAgent struct {
 	threadSummarySet    bool
 	readCache           *tool.ReadCache
 	engine              *permission.Engine
-	skills              []skill.Skill
+	// unattended marks an agent nobody can answer confirmations for (a
+	// spawned subagent): Ask/Passthrough decisions are denied instead of
+	// waiting for a confirmation that would never arrive.
+	unattended bool
+	skills     []skill.Skill
 
 	contentBlockCompaction bool
 	compactionVersion      uint64
@@ -190,15 +194,52 @@ type ModelConfig struct {
 }
 
 // ThinkingConfig carries the agent-level thinking/reasoning settings forwarded
-// to the model on every reply-loop call. Enable toggles extended thinking;
-// Budget sets the thinking token budget when positive; ReasoningEffort and
-// Level are passed through as model.WithReasoningEffort / model.WithThinkingLevel
-// when non-empty.
+// to the model on every reply-loop call. Enable toggles extended thinking:
+// nil leaves the provider default, true enables it and false disables it
+// explicitly. Budget sets the thinking token budget when positive and Enable
+// is explicitly true; it is ignored otherwise (the model layer only applies a
+// budget alongside an enabled toggle). ReasoningEffort and Level are passed
+// through as model.WithReasoningEffort / model.WithThinkingLevel when
+// non-empty, independently of Enable.
 type ThinkingConfig struct {
-	Enable          bool
+	Enable          *bool
 	Budget          int
 	ReasoningEffort string
 	Level           string
+}
+
+// clone returns a deep copy so a captured or inherited config cannot be
+// mutated through the original's Enable pointer.
+func (t *ThinkingConfig) clone() *ThinkingConfig {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	if t.Enable != nil {
+		enable := *t.Enable
+		cp.Enable = &enable
+	}
+	return &cp
+}
+
+// appendThinkingOptions forwards thinking settings as model call options. The
+// reply loop and ForkSummary share it so a fork sends the same options as the
+// main request. An unset Enable adds no thinking toggle, preserving the
+// provider default for effort-only or level-only configs.
+func appendThinkingOptions(opts []model.CallOption, t *ThinkingConfig) []model.CallOption {
+	if t == nil {
+		return opts
+	}
+	if t.Enable != nil {
+		opts = append(opts, model.WithThinking(*t.Enable, t.Budget))
+	}
+	if t.ReasoningEffort != "" {
+		opts = append(opts, model.WithReasoningEffort(t.ReasoningEffort))
+	}
+	if t.Level != "" {
+		opts = append(opts, model.WithThinkingLevel(t.Level))
+	}
+	return opts
 }
 
 // StateSchemaVersion is the newest ordinary schema LoadCheckpoint accepts.
@@ -358,6 +399,13 @@ func WithPermissionContext(ctx *permission.Context) AgentOption {
 		a.confirmCh = make(chan event.UserConfirmResultEvent, 1)
 		a.externalCh = make(chan event.ExternalExecutionResultEvent, 1)
 	}
+}
+
+// withUnattended marks the agent as running without a user who could answer
+// confirmation requests. Spawn sets it on every subagent: an Ask/Passthrough
+// decision is denied immediately instead of blocking until the spawn timeout.
+func withUnattended() AgentOption {
+	return func(a *UnifiedAgent) { a.unattended = true }
 }
 
 // WithSkills sets the available skills for system prompt injection.
@@ -1526,15 +1574,7 @@ func (a *UnifiedAgent) buildModelCallHandler(ch chan<- event.Event, replyID stri
 			opts = append(opts, model.WithToolChoice(input.ToolChoice))
 		}
 		opts = ApplyResponseFormat(opts, a.responseFormat)
-		if t := a.modelCfg.Thinking; t != nil {
-			opts = append(opts, model.WithThinking(t.Enable, t.Budget))
-			if t.ReasoningEffort != "" {
-				opts = append(opts, model.WithReasoningEffort(t.ReasoningEffort))
-			}
-			if t.Level != "" {
-				opts = append(opts, model.WithThinkingLevel(t.Level))
-			}
-		}
+		opts = appendThinkingOptions(opts, a.modelCfg.Thinking)
 		if a.forkCaptureOn && (skipForkCapture == nil || !*skipForkCapture) {
 			a.captureForkRequest(input) // WithForkCapture: record the request about to be sent
 		}
@@ -1602,6 +1642,10 @@ func (a *UnifiedAgent) executeToolCallWithPermission(
 				decision.Message)
 
 		case permission.BehaviorAsk, permission.BehaviorPassthrough:
+			if a.unattended {
+				return a.emitToolResult(ctx, ch, replyID, tc, message.ToolResultDenied,
+					fmt.Sprintf("tool %q requires confirmation; spawned subagents run unattended and cannot ask", tc.Name))
+			}
 			a.updateToolCallState(tc.ID, message.ToolCallAsking)
 			tc.SuggestedRules = rulesToAny(decision.SuggestedRules)
 			emit(ctx, ch, event.NewRequireUserConfirmEvent(replyID, []message.ToolCallBlock{*tc}))
@@ -2379,7 +2423,8 @@ func (a *UnifiedAgent) wouldRequireHITL(tc *message.ToolCallBlock) bool {
 		return true
 	}
 	// Ask/Passthrough both block waiting for a user confirmation.
-	return decision.Behavior == permission.BehaviorAsk || decision.Behavior == permission.BehaviorPassthrough
+	// An unattended agent denies them immediately, so they do not block.
+	return (decision.Behavior == permission.BehaviorAsk || decision.Behavior == permission.BehaviorPassthrough) && !a.unattended
 }
 
 // batchToolCalls groups consecutive concurrency-safe tool calls into concurrent

@@ -333,3 +333,28 @@ func TestAgentSpawnerEmptyToolsNoRegistry(t *testing.T) {
 		t.Fatalf("output = %q, want ok", res.Output)
 	}
 }
+
+// TestSpawnInheritsParentThinking checks the child receives the parent's
+// thinking settings on its model calls, not the provider default.
+func TestSpawnInheritsParentThinking(t *testing.T) {
+	childModel := &thinkingCaptureModel{}
+	parent := NewUnifiedAgent("parent", "helpful", &mockChatModel{}, WithModelConfig(ModelConfig{
+		Thinking: &ThinkingConfig{Enable: thinkingBool(true), Budget: 2048, ReasoningEffort: "high"},
+	}))
+	res, err := parent.Spawn(context.Background(), &SpawnConfig{Model: childModel}, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "ok" {
+		t.Fatalf("output = %q", res.Output)
+	}
+	if childModel.got.ThinkingEnable == nil || !*childModel.got.ThinkingEnable {
+		t.Fatalf("child ThinkingEnable = %v, want the parent's true", childModel.got.ThinkingEnable)
+	}
+	if childModel.got.ThinkingBudget == nil || *childModel.got.ThinkingBudget != 2048 {
+		t.Fatalf("child ThinkingBudget = %v, want 2048", childModel.got.ThinkingBudget)
+	}
+	if childModel.got.ReasoningEffort == nil || *childModel.got.ReasoningEffort != "high" {
+		t.Fatalf("child ReasoningEffort = %v, want high", childModel.got.ReasoningEffort)
+	}
+}
