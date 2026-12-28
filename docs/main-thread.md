@@ -23,7 +23,9 @@ modes, host rules and an optional classifier
 ([Routing modes and the classifier layer](#routing-modes-and-the-classifier-layer)).
 
 `thread`, `thread/participant` and `thread/route` are **Stable** (see
-[STABILITY.md](../STABILITY.md)). The repository tests are offline, with
+[STABILITY.md](../STABILITY.md)). The schemas, the prompts and the default
+installation of the `transfer`, `assign_task` and `report` tools are still
+**Experimental**; their Go API is Stable. The repository tests are offline, with
 scripted participants and scripted models. Live evaluations on long multi-turn
 coding sessions are recorded in
 [Main Thread design](design/main-thread.md#17-evidence). With only the host
@@ -65,7 +67,10 @@ tool groups and a description. `participant.SystemPromptSection` renders the
 peers' descriptors for an agent's system prompt, with a line inviting a
 handover through `transfer`. For a participant whose `PrepareOptions.Tools`
 leave `transfer` out, render it with the same options' `SystemPromptSection`
-method, which drops that line.
+method, which drops that line. That line is Experimental, like
+the schemas of `transfer`, `assign_task` and `report` and their place in the
+default tools: a host that must not depend on the default names its tools in
+`PrepareOptions.Tools`.
 
 **One owner at a time.** Exactly one participant owns the foreground. Only the
 owner's foreground activation reaches the user. Every owner change increments

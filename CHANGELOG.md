@@ -143,9 +143,10 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   to `.github/scripts/api-compat.sh`, and recorded the live evaluations of the
   library in `docs/design/main-thread.md` and `docs/main-thread.md`: four with
   the host switching sides, the latest on new tasks, and two with the transfer,
-  assign and report tools on, which showed no lead. `STABILITY.md` lists what
-  the evaluations do not show. Types from packages that are not Stable keep
-  their own tier (#326).
+  assign and report tools on, which showed no lead. The schemas, prompts and
+  default installation of those three tools stay Experimental; their Go API is
+  Stable. `STABILITY.md` lists what the evaluations do not show. Types from
+  packages that are not Stable keep their own tier (#326).
 
 ## [v2.0.13] - 2026-12-21
 

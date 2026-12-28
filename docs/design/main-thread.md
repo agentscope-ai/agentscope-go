@@ -1,7 +1,8 @@
 # Main Thread design
 
 Status: design of the Stable `thread` packages as merged (#134, #140, #166;
-see [STABILITY.md](../../STABILITY.md)). The [Main Thread guide](../main-thread.md)
+see [STABILITY.md](../../STABILITY.md), also for the part of the thread tools
+that is still Experimental). The [Main Thread guide](../main-thread.md)
 explains how to use them; this note explains why they are shaped the way they
 are, what they replace, how they behave across failures, and what is left open.
 The repository tests are offline, with scripted models; the evidence section
@@ -440,6 +441,10 @@ warning about it; `route.BuildState` returns the exact state for logs.
 | Routing switch (no model involved) | The router's target | Already idle | Handles the current query |
 | `thread_read`, `event_read` | Read-only | — | — |
 
+The schemas and prompts of `transfer`, `assign_task` and `report`, and their
+place among the default tools, are Experimental. The `Host` methods they call
+and the tool names are Stable.
+
 A transfer and a routing switch both write an `owner_change` entry. A
 transfer is the caller's write: it carries a brief and seals the caller's
 reply with it. A routing switch is the Coordinator's and has no brief; the
@@ -819,7 +824,10 @@ switches sides, so every scheme has the same owner for every turn.
   tasks that no earlier run had read. The maintainer asked for it on #326: new
   tasks, the tools off and Amendment 28's protocol. The conditions and the
   tasks were fixed before any model ran them, and there was one full run, with
-  no reruns. Main Thread was ahead of `A4` on 11 of the 12 tasks.
+  no reruns. Main Thread was ahead of `A4` on 11 of the 12 tasks. The maintainer
+  accepted it on #326 for the three packages. The schemas, prompts and default
+  installation of the transfer, assign and report tools stay Experimental. That
+  can be looked at again after a run with them on.
 - **How large its lead is, is less certain.** All three schemes scored lower
   than in Amendment 28: 66.4 for Main Thread, 37.2 for `A4` and 18.5 for
   `A3-8K-own`, against 86.1, 73.3 and 41.4. More sessions still did not build
