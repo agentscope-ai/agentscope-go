@@ -29,7 +29,9 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   (RFC #315, A2).
 - The spawn tool accepts `model` and `tools` name overrides resolved by
   `agent.AgentSpawner` (`ModelResolver` / `Tools` registry); unknown names error,
-  and a named tool set replaces the toolkit (RFC #315, A2).
+  and a named tool set replaces the toolkit (RFC #315, A2). **Breaking:**
+  `tool.SpawnConfig` gains `Tools []string` and is no longer comparable with
+  `==`; compare fields instead if you relied on struct equality.
 - `runtime.NewPriorityAgentManager` adds opt-in bounded priority scheduling for
   background spawns (higher priority first, FIFO on ties) when the concurrency
   cap is saturated; `NewAgentManager` behavior is unchanged (RFC #315, A2).
