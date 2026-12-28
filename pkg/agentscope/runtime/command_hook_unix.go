@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+// maxHookEnvEntryBytes caps one "KEY=value" environment entry. Linux limits a
+// single argument/env string to MAX_ARG_STRLEN (32 pages = 131072 bytes,
+// including the terminating NUL); macOS/BSD have no per-entry limit but a
+// 1 MiB total ARG_MAX, which a 128 KiB entry fits comfortably.
+const maxHookEnvEntryBytes = 128*1024 - 1
+
 func hookShellCommand(ctx context.Context, command string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	// Run the hook in its own process group so a timeout can kill the shell and

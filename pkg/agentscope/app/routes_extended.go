@@ -286,6 +286,9 @@ func (a *App) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if req.UserID == "" {
+		req.UserID = r.Header.Get("X-User-ID")
+	}
 	record, err := a.schedulerMgr.Create(r.Context(), req)
 	if err != nil {
 		// Upstream #2442: a rejected schedule is a client error, not a
@@ -369,7 +372,16 @@ func (a *App) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	_ = a.schedulerMgr.Cancel(r.Context(), r.PathValue("id"))
+	if err := a.schedulerMgr.Cancel(r.Context(), r.PathValue("id")); err != nil {
+		// A failed store delete leaves an active row a restart would re-arm:
+		// the cancellation is not durable, so it must not be reported as 204.
+		var derr *ScheduleDeleteError
+		if errors.As(err, &derr) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// Unknown ids keep the idempotent 204.
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

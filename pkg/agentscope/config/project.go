@@ -41,6 +41,22 @@ type ProjectConfig struct {
 type HookConfig struct {
 	Command string `json:"command"`
 	Timeout int    `json:"timeout,omitempty"` // seconds, default 30
+
+	// Async runs the command fire-and-forget: the event chain does not wait
+	// for it and its failure cannot block the event. Opt-in per command;
+	// marking a pre_turn/pre_tool_use command async forfeits its ability to
+	// block the turn/tool.
+	Async bool `json:"async,omitempty"`
+
+	// FailureThreshold is the number of consecutive command failures that
+	// open a circuit breaker, skipping the command fail-open for Cooldown
+	// seconds before a half-open retry. 0 uses the default (3); a negative
+	// value disables the breaker so every failure keeps surfacing.
+	FailureThreshold int `json:"failure_threshold,omitempty"`
+
+	// Cooldown is how long the circuit stays open before a half-open retry,
+	// in seconds. <= 0 uses the default (30).
+	Cooldown int `json:"cooldown,omitempty"`
 }
 
 // instructionFiles are the candidate filenames for project instructions,

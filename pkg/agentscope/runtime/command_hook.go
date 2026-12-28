@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/config"
@@ -15,6 +16,19 @@ import (
 // defaultHookTimeout is the per-command timeout when HookConfig.Timeout is unset
 // (config documents a 30s default).
 const defaultHookTimeout = 30 * time.Second
+
+// defaultHookFailureThreshold is the consecutive-failure count that opens a
+// command's circuit breaker when HookConfig.FailureThreshold is unset.
+const defaultHookFailureThreshold = 3
+
+// defaultHookCooldown is how long an open circuit skips its command before a
+// half-open retry, when HookConfig.Cooldown is unset.
+const defaultHookCooldown = 30 * time.Second
+
+// maxAsyncHookRuns bounds in-flight fire-and-forget runs per command. Beyond
+// the cap new async runs are dropped (fail-open) so a slow command cannot pile
+// up unbounded processes under a hot event.
+const maxAsyncHookRuns = 8
 
 // maxHookOutputBytes bounds the output captured from a hook command for error
 // reporting, so a runaway command cannot balloon memory before its timeout fires.
@@ -33,20 +47,42 @@ const maxHookOutputBytes = 8 << 10
 //
 //	{"event": "<event_name>", "payload": <payload>}
 //
-// The event name and the same JSON envelope are also exposed through the
-// AGENTSCOPE_HOOK_EVENT and AGENTSCOPE_HOOK_PAYLOAD environment variables, which
-// the shell interpolates in the command (e.g. `echo "$AGENTSCOPE_HOOK_EVENT"`).
+// stdin is the complete, authoritative transport. The event name is also
+// exposed through AGENTSCOPE_HOOK_EVENT, and the JSON envelope through
+// AGENTSCOPE_HOOK_PAYLOAD for shell interpolation (e.g.
+// `echo "$AGENTSCOPE_HOOK_EVENT"`). Environment entries have a platform size
+// limit (128 KiB per entry on Linux, 32767 on Windows), so when the envelope
+// exceeds maxHookEnvEntryBytes the payload variable holds a short marker
+// pointing at stdin instead of the JSON — a large payload must never prevent
+// the command from starting ("argument list too long").
 //
 // Each command runs under a per-command timeout (default 30s). A non-zero exit status
 // returns an error, which stops the SessionHookManager.Fire chain — so a
-// pre_turn or pre_tool_use command can block the turn/tool by exiting non-zero.
-// Commands for one event run in configuration order.
+// pre_turn command can block the turn, and a pre_tool_use command can block a
+// tool call executed through a SessionEngine (which fires the tool events
+// around its loop's ToolExecutor). Commands for one event run in configuration
+// order.
+//
+// Failure circuit breaker: after FailureThreshold consecutive failures
+// (default 3) a command's circuit opens and the command is skipped fail-open
+// for Cooldown seconds (default 30): On returns nil for it and the chain
+// continues, so a repeatedly failing blocking pre_tool_use hook STOPS
+// blocking. After the cooldown one half-open trial run is allowed; its success
+// closes the circuit, its failure re-opens it for another cooldown. Any success
+// resets the consecutive-failure count. A negative FailureThreshold disables
+// the breaker. State transitions follow completion order under concurrency.
+//
+// Async commands (HookConfig.Async) run fire-and-forget: On launches them and
+// returns without waiting, so their failures never surface to Fire and an
+// async pre_turn/pre_tool_use command cannot block. Async runs still feed the
+// circuit breaker, are bounded by the same per-command timeout, and are capped
+// at maxAsyncHookRuns in flight per command (excess runs are dropped fail-open).
+// An async command does not order itself against later commands in the chain.
 //
 // The SessionHook.On interface carries no context, so a running command is not
-// canceled by the caller; it is bounded only by its own timeout. Environment
-// variable interpolation, a failure circuit breaker, async hooks, file-change
-// events, and auto-registration into a live SessionEngine are follow-ups; a host
-// wires settings to the executor with RegisterCommandHooks.
+// canceled by the caller; it is bounded only by its own timeout. A host wires
+// settings to the executor with RegisterCommandHooks, or opts into
+// auto-registration through SessionEngineConfig.Hooks.
 //
 // On Unix a timeout kills the hook's whole process group (the shell and any
 // children it spawned); on Windows only the direct process is killed, so
@@ -54,18 +90,38 @@ const maxHookOutputBytes = 8 << 10
 // cancellation so a timed-out hook cannot hang the caller.
 type CommandHook struct {
 	event    SessionHookEvent
-	commands []commandSpec
+	commands []*commandSpec
+	// now is a test seam for the circuit-breaker clock; NewCommandHook sets
+	// it to time.Now.
+	now func() time.Time
 }
 
 type commandSpec struct {
-	command string
-	timeout time.Duration
+	command          string
+	timeout          time.Duration
+	async            bool
+	failureThreshold int // <= 0 disables the breaker
+	cooldown         time.Duration
+
+	// mu guards the mutable circuit-breaker and async bookkeeping below.
+	mu            sync.Mutex
+	failures      int
+	openedAt      time.Time
+	probing       bool
+	asyncInFlight int
 }
 
 // NewCommandHook builds a hook for one event from config commands. It errors on
-// an empty command. A Timeout <= 0 uses the 30s default.
+// an empty command, and on HookBudgetWarning: nothing fires that event
+// automatically yet, so a command hook registered for it would never run.
+// A Timeout <= 0 uses the 30s default, a FailureThreshold of 0 uses the default
+// of 3 consecutive failures (negative disables the breaker), and a Cooldown <= 0
+// uses the 30s default.
 func NewCommandHook(event SessionHookEvent, cmds []config.HookConfig) (*CommandHook, error) {
-	h := &CommandHook{event: event}
+	if event == HookBudgetWarning {
+		return nil, fmt.Errorf("runtime: %s has no automatic firing point yet; a command hook for it would never run", event)
+	}
+	h := &CommandHook{event: event, now: time.Now}
 	for _, c := range cmds {
 		if strings.TrimSpace(c.Command) == "" {
 			return nil, fmt.Errorf("runtime: %s hook has an empty command", event)
@@ -74,7 +130,24 @@ func NewCommandHook(event SessionHookEvent, cmds []config.HookConfig) (*CommandH
 		if timeout <= 0 {
 			timeout = defaultHookTimeout
 		}
-		h.commands = append(h.commands, commandSpec{command: c.Command, timeout: timeout})
+		threshold := c.FailureThreshold
+		if threshold == 0 {
+			threshold = defaultHookFailureThreshold
+		}
+		if threshold < 0 {
+			threshold = 0
+		}
+		cooldown := time.Duration(c.Cooldown) * time.Second
+		if cooldown <= 0 {
+			cooldown = defaultHookCooldown
+		}
+		h.commands = append(h.commands, &commandSpec{
+			command:          c.Command,
+			timeout:          timeout,
+			async:            c.Async,
+			failureThreshold: threshold,
+			cooldown:         cooldown,
+		})
 	}
 	return h, nil
 }
@@ -83,28 +156,106 @@ func NewCommandHook(event SessionHookEvent, cmds []config.HookConfig) (*CommandH
 func (h *CommandHook) Events() []SessionHookEvent { return []SessionHookEvent{h.event} }
 
 // On implements SessionHook: it runs each configured command with the event
-// payload on stdin, stopping at the first failure.
+// payload on stdin, stopping at the first failure. Commands whose circuit is
+// open are skipped fail-open; async commands are launched without waiting.
 func (h *CommandHook) On(event SessionHookEvent, payload any) error {
 	body, err := json.Marshal(map[string]any{"event": event.String(), "payload": payload})
 	if err != nil {
 		return fmt.Errorf("runtime: %s hook payload: %w", event, err)
 	}
 	for _, spec := range h.commands {
-		if err := runHookCommand(event, spec, body); err != nil {
-			return err
+		run, probe := spec.start(h.now())
+		if !run {
+			continue
+		}
+		if spec.async {
+			go func() {
+				runErr := runHookCommand(event, spec, body)
+				spec.done(runErr == nil, probe, h.now())
+			}()
+			continue
+		}
+		runErr := runHookCommand(event, spec, body)
+		spec.done(runErr == nil, probe, h.now())
+		if runErr != nil {
+			return runErr
 		}
 	}
 	return nil
 }
 
-func runHookCommand(event SessionHookEvent, spec commandSpec, body []byte) error {
+// start admits a run unless the circuit is open (fail-open skip) or the async
+// cap is reached. It reports whether the admitted run is the half-open probe.
+func (spec *commandSpec) start(now time.Time) (run bool, probe bool) {
+	spec.mu.Lock()
+	defer spec.mu.Unlock()
+	if spec.failureThreshold > 0 && spec.failures >= spec.failureThreshold {
+		if now.Sub(spec.openedAt) < spec.cooldown || spec.probing {
+			return false, false
+		}
+		probe = true
+	}
+	if spec.async {
+		if spec.asyncInFlight >= maxAsyncHookRuns {
+			return false, false
+		}
+		spec.asyncInFlight++
+	}
+	if probe {
+		spec.probing = true
+	}
+	return true, probe
+}
+
+// done records a run's outcome, closing the circuit on success and (re-)opening
+// it once the consecutive-failure threshold is reached.
+func (spec *commandSpec) done(ok bool, probe bool, now time.Time) {
+	spec.mu.Lock()
+	defer spec.mu.Unlock()
+	if spec.async {
+		spec.asyncInFlight--
+	}
+	if probe {
+		spec.probing = false
+	}
+	if spec.failureThreshold <= 0 {
+		return
+	}
+	if ok {
+		spec.failures = 0
+		return
+	}
+	if spec.failures < spec.failureThreshold {
+		spec.failures++
+	}
+	if spec.failures >= spec.failureThreshold {
+		spec.openedAt = now
+	}
+}
+
+// hookPayloadEnvKey is the environment variable carrying the JSON envelope.
+const hookPayloadEnvKey = "AGENTSCOPE_HOOK_PAYLOAD"
+
+// hookPayloadEnvValue returns the envelope for AGENTSCOPE_HOOK_PAYLOAD when the
+// whole "KEY=value" entry fits the platform environment-entry limit, and a
+// short marker pointing at stdin otherwise. stdin always carries the complete
+// envelope regardless.
+func hookPayloadEnvValue(body []byte) string {
+	if len(hookPayloadEnvKey)+1+len(body) <= maxHookEnvEntryBytes {
+		return string(body)
+	}
+	return fmt.Sprintf("[agentscope: payload of %d bytes exceeds the %d-byte environment entry limit; read the complete JSON envelope from stdin]",
+		len(body), maxHookEnvEntryBytes)
+}
+
+func runHookCommand(event SessionHookEvent, spec *commandSpec, body []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), spec.timeout)
 	defer cancel()
 	cmd := hookShellCommand(ctx, spec.command)
 	cmd.Stdin = bytes.NewReader(body)
 	cmd.Env = append(os.Environ(),
 		"AGENTSCOPE_HOOK_EVENT="+event.String(),
-		"AGENTSCOPE_HOOK_PAYLOAD="+string(body),
+		hookPayloadEnvKey+"="+hookPayloadEnvValue(body),
 	)
 	out := &cappedBuffer{limit: maxHookOutputBytes}
 	cmd.Stdout = out
@@ -149,8 +300,9 @@ var hookEventByName = func() map[string]SessionHookEvent {
 }()
 
 // NewCommandHooks converts settings hooks (event name -> commands) into
-// SessionHooks. Unknown event names and empty commands are errors; events with
-// no commands are skipped.
+// SessionHooks. Unknown event names, empty commands, and events with no
+// automatic firing point (budget_warning) are errors; events with no commands
+// are skipped.
 func NewCommandHooks(hooks map[string][]config.HookConfig) ([]SessionHook, error) {
 	var out []SessionHook
 	for name, cmds := range hooks {

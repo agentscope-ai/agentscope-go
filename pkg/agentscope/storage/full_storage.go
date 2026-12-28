@@ -44,6 +44,9 @@ type ScheduleRecord struct {
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// LastFireAt is when the schedule last fired (zero if never). Restore
+	// uses it to detect triggers missed while the process was down.
+	LastFireAt time.Time `json:"last_fire_at,omitempty"`
 }
 
 // MessageRecord stores a chat message.
