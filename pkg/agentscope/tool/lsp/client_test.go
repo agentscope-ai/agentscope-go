@@ -21,6 +21,14 @@ type mockRequest struct {
 
 func startMockServer(t *testing.T, handlers map[string]func(id int, params json.RawMessage) any) *Server {
 	t.Helper()
+	return startMockServerNotify(t, handlers, nil)
+}
+
+// startMockServerNotify is startMockServer with an optional notification sink:
+// notify, when non-nil, is called on the mock's read goroutine for every
+// client notification (didOpen/didChange/...), in wire order.
+func startMockServerNotify(t *testing.T, handlers map[string]func(id int, params json.RawMessage) any, notify func(method string, params json.RawMessage)) *Server {
+	t.Helper()
 
 	clientToServerR, clientToServerW := io.Pipe()
 	serverToClientR, serverToClientW := io.Pipe()
@@ -38,6 +46,9 @@ func startMockServer(t *testing.T, handlers map[string]func(id int, params json.
 				continue
 			}
 			if req.ID == 0 {
+				if notify != nil {
+					notify(req.Method, req.Params)
+				}
 				continue
 			}
 			handler, ok := handlers[req.Method]
@@ -69,7 +80,7 @@ func startMockServer(t *testing.T, handlers map[string]func(id int, params json.
 		cfg:     ServerConfig{RootDir: t.TempDir()},
 		conn:    conn,
 		started: true,
-		opened:  make(map[string]int),
+		opened:  make(map[string]*openDocument),
 	}
 
 	t.Cleanup(func() {

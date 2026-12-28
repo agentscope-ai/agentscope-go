@@ -37,6 +37,12 @@ type StdioClient struct {
 	closed bool
 
 	mu sync.Mutex // wire serialization; held across the blocking read loop
+
+	// toolsChanged is a buffered (size 1) signal set when the server sends
+	// notifications/tools/list_changed. Non-nil only when
+	// cfg.WatchToolsListChanged; immutable after construction, so the read loop
+	// reads it without a lock.
+	toolsChanged chan struct{}
 }
 
 // NewStdioClient starts the MCP server subprocess and initializes the
@@ -48,6 +54,9 @@ func NewStdioClient(ctx context.Context, cfg *StdioConfig) (*StdioClient, error)
 		return nil, fmt.Errorf("mcp stdio: ExecutionTimeout must be non-negative")
 	}
 	c := &StdioClient{cfg: cfg, nextID: 1}
+	if cfg.WatchToolsListChanged {
+		c.toolsChanged = make(chan struct{}, 1)
+	}
 	if err := c.start(ctx); err != nil {
 		return nil, err
 	}
@@ -151,6 +160,11 @@ func (c *StdioClient) initialize(ctx context.Context) error {
 		// may send elicitation/create while a call is in flight.
 		capabilities["elicitation"] = map[string]any{}
 	}
+	if len(c.cfg.Roots) > 0 || c.cfg.RootsHandler != nil {
+		// Roots is capability-gated. listChanged is false: the client answers
+		// roots/list but does not emit notifications/roots/list_changed.
+		capabilities["roots"] = map[string]any{"listChanged": false}
+	}
 	_, err := c.call(ctx, "initialize", initializeParams{
 		ProtocolVersion: "2024-11-05",
 		Capabilities:    capabilities,
@@ -216,11 +230,14 @@ func (c *StdioClient) call(ctx context.Context, method string, params any) (json
 			continue
 		}
 		if env.Method != "" {
-			// Server-initiated traffic: notifications (no id) carry no reply
-			// and are ignored; requests are answered inline so the server's
-			// in-flight tool call can proceed.
+			// Server-initiated traffic: requests (with id) are answered inline
+			// so the server's in-flight tool call can proceed. Notifications
+			// carry no reply; tools/list_changed is surfaced as a refresh signal
+			// when watching, all others are ignored.
 			if len(env.ID) > 0 {
 				c.answerServerRequest(ctx, stdin, &env)
+			} else if env.Method == "notifications/tools/list_changed" {
+				c.signalToolsListChanged()
 			}
 			continue
 		}
@@ -252,6 +269,10 @@ func (c *StdioClient) answerServerRequest(ctx context.Context, stdin io.Writer, 
 	switch env.Method {
 	case "elicitation/create":
 		result, rpcErr := c.resolveElicitation(ctx, env.Params)
+		resp.Result = result
+		resp.Error = rpcErr
+	case "roots/list":
+		result, rpcErr := c.resolveRoots(ctx)
 		resp.Result = result
 		resp.Error = rpcErr
 	default:
@@ -301,19 +322,62 @@ func (c *StdioClient) resolveElicitation(ctx context.Context, params json.RawMes
 	return result, nil
 }
 
-// ListTools queries the MCP server for available tools.
+// resolveRoots answers a server-initiated roots/list request from the
+// configured RootsHandler (preferred) or static Roots. It runs on the wire
+// read loop, so the handler must not call back into this client.
+func (c *StdioClient) resolveRoots(ctx context.Context) (any, *jsonrpcError) {
+	if c.cfg.RootsHandler != nil {
+		roots, err := c.cfg.RootsHandler(ctx)
+		if err != nil {
+			return nil, &jsonrpcError{Code: -32603, Message: "roots handler: " + err.Error()}
+		}
+		if roots == nil {
+			roots = []Root{}
+		}
+		return map[string]any{"roots": roots}, nil
+	}
+	if len(c.cfg.Roots) > 0 {
+		return map[string]any{"roots": c.cfg.Roots}, nil
+	}
+	return nil, &jsonrpcError{Code: -32601, Message: "client does not support roots"}
+}
+
+// ToolsListChanged returns a channel that receives a non-blocking signal each
+// time the server sends notifications/tools/list_changed while a call is in
+// flight. It is nil unless the client was constructed with
+// StdioConfig.WatchToolsListChanged. The channel is buffered (size 1) so
+// bursts coalesce; it is never closed. ToolkitRefresher consumes it.
+func (c *StdioClient) ToolsListChanged() <-chan struct{} {
+	return c.toolsChanged
+}
+
+// signalToolsListChanged records a tools/list_changed notification without
+// blocking the wire read loop. A full buffer means a signal is already
+// pending, so the drop is intentional (the pending refresh covers it).
+func (c *StdioClient) signalToolsListChanged() {
+	if c.toolsChanged == nil {
+		return
+	}
+	select {
+	case c.toolsChanged <- struct{}{}:
+	default:
+	}
+}
+
+// ListTools queries the MCP server for available tools, following pagination
+// cursors to exhaustion.
 func (c *StdioClient) ListTools(ctx context.Context) ([]model.ToolSchema, error) {
-	result, err := c.call(ctx, "tools/list", nil)
+	tools, err := listAllPages(ctx, c.call, "tools/list", func(raw json.RawMessage) ([]mcpTool, string, error) {
+		var page toolListResult
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, "", fmt.Errorf("mcp stdio: parse tools: %w", err)
+		}
+		return page.Tools, page.NextCursor, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	var toolList toolListResult
-	if err := json.Unmarshal(result, &toolList); err != nil {
-		return nil, fmt.Errorf("mcp stdio: parse tools: %w", err)
-	}
-
-	return convertToolSchemas(toolList.Tools), nil
+	return convertToolSchemas(tools), nil
 }
 
 // CallTool invokes a tool on the MCP server.
@@ -369,20 +433,28 @@ func (c *StdioClient) Close() error {
 // Shared conversion helpers
 
 func convertToolSchemas(tools []mcpTool) []model.ToolSchema {
-	schemas := make([]model.ToolSchema, len(tools))
-	for i, t := range tools {
+	// Pages can overlap when the server's tool set mutates mid-pagination;
+	// keep the first occurrence of each name so downstream toolkits never see
+	// duplicates (NewToolkit panics on them).
+	seen := make(map[string]bool, len(tools))
+	schemas := make([]model.ToolSchema, 0, len(tools))
+	for _, t := range tools {
+		if seen[t.Name] {
+			continue
+		}
+		seen[t.Name] = true
 		params := t.InputSchema
 		if params == nil {
 			params = json.RawMessage(`{"type":"object","properties":{}}`)
 		}
-		schemas[i] = model.ToolSchema{
+		schemas = append(schemas, model.ToolSchema{
 			Type: "function",
 			Function: model.ToolFunction{
 				Name:        t.Name,
 				Description: t.Description,
 				Parameters:  params,
 			},
-		}
+		})
 	}
 	slices.SortStableFunc(schemas, func(a, b model.ToolSchema) int {
 		return cmp.Compare(a.Function.Name, b.Function.Name)

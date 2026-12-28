@@ -133,15 +133,33 @@ func adaptElicitationHandler(h mcp.ElicitationHandler) func(context.Context, *sd
 	}
 }
 
-// ListTools queries the MCP server for available tools.
+// ListTools queries the MCP server for available tools, following pagination
+// cursors to exhaustion.
 func (c *Client) ListTools(ctx context.Context) ([]model.ToolSchema, error) {
-	result, err := c.session.ListTools(ctx, nil)
+	tools, err := listPages(ctx, func(ctx context.Context, cursor string) ([]*sdkmcp.Tool, string, error) {
+		result, err := c.session.ListTools(ctx, &sdkmcp.ListToolsParams{Cursor: cursor})
+		if err != nil {
+			return nil, "", fmt.Errorf("streamablehttp: list tools: %w", err)
+		}
+		return result.Tools, result.NextCursor, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("streamablehttp: list tools: %w", err)
+		return nil, err
 	}
+	return convertTools(tools)
+}
 
-	schemas := make([]model.ToolSchema, 0, len(result.Tools))
-	for _, t := range result.Tools {
+func convertTools(tools []*sdkmcp.Tool) ([]model.ToolSchema, error) {
+	// Pages can overlap when the server's tool set mutates mid-pagination;
+	// keep the first occurrence of each name so downstream toolkits never see
+	// duplicates (NewToolkit panics on them).
+	seen := make(map[string]bool, len(tools))
+	schemas := make([]model.ToolSchema, 0, len(tools))
+	for _, t := range tools {
+		if seen[t.Name] {
+			continue
+		}
+		seen[t.Name] = true
 		// Client-side InputSchema holds the default JSON unmarshaling of the
 		// server's schema (a map[string]any); re-marshal to carry it as-is.
 		params, err := json.Marshal(t.InputSchema)

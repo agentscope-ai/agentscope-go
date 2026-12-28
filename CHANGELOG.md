@@ -11,6 +11,26 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — LSP diagnostics/code-actions/rename and MCP resources/prompts
+
+- The `LSP` tool gains `diagnostics` (pull diagnostics), `codeActions`
+  (quick-fixes / refactorings), and `rename` (returns the proposed WorkspaceEdit
+  without applying it) operations; the `lsp` client adds `Diagnostics`,
+  `CodeActions`, `Rename` and formatters (RFC #315, A7).
+- MCP `StdioClient` and `HttpClient` gain `ListResources`, `ReadResource`,
+  `ListPrompts`, and `GetPrompt` (resources/prompts primitives). The `Client`
+  interface is unchanged, so existing implementations are not broken
+  (RFC #315, A5).
+
+### Fixed — LSP multi-workspace routing on Windows
+
+- `LSP` workspace containment (`WithLSPWorkspaces` / `workspaceFor`) now falls
+  back to `os.SameFile` identity when the lexical path check fails, so a file
+  addressed through a Windows 8.3 short name, different case, or a
+  symlink/junction alias still routes to the registered workspace instead of
+  falling back to `rootDir`. Lexical (POSIX) routing is unchanged; the fallback
+  only adds matches for genuinely identical directories (#325).
+
 ### Added — Session registry, file rewind, worktree service, and background-agent durability
 
 - `session.NewRegistry` layers rename/archive/tags/label/search/export/import
