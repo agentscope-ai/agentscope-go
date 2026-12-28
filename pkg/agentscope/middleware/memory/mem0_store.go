@@ -221,10 +221,11 @@ func (s *Mem0Store) List(ctx context.Context, userID string) ([]Memory, error) {
 	return memories, nil
 }
 
-// Delete removes a memory by ID from mem0.
+// Delete removes a memory by ID from mem0. The ID is percent-encoded as a
+// single path segment.
 func (s *Mem0Store) Delete(ctx context.Context, id string) error {
-	url := fmt.Sprintf("%s/memories/%s", s.baseURL, id)
-	if err := httpx.DoJSONRequest(ctx, s.client, http.MethodDelete, url, nil, nil, s.headers()); err != nil {
+	reqURL := fmt.Sprintf("%s/memories/%s", s.baseURL, url.PathEscape(id))
+	if err := httpx.DoJSONRequest(ctx, s.client, http.MethodDelete, reqURL, nil, nil, s.headers()); err != nil {
 		return fmt.Errorf("mem0: delete memory %q: %w", id, err)
 	}
 	return nil
@@ -236,14 +237,14 @@ type mem0UpdateRequest struct {
 }
 
 // Update replaces the text of an existing memory via the mem0 API
-// (PUT /memories/{id}).
+// (PUT /memories/{id}). The ID is percent-encoded as a single path segment.
 func (s *Mem0Store) Update(ctx context.Context, id string, text string) error {
 	if text == "" {
 		return fmt.Errorf("mem0: empty text")
 	}
-	url := fmt.Sprintf("%s/memories/%s", s.baseURL, id)
+	reqURL := fmt.Sprintf("%s/memories/%s", s.baseURL, url.PathEscape(id))
 	req := mem0UpdateRequest{Text: text}
-	if err := httpx.DoJSONRequest(ctx, s.client, http.MethodPut, url, req, nil, s.headers()); err != nil {
+	if err := httpx.DoJSONRequest(ctx, s.client, http.MethodPut, reqURL, req, nil, s.headers()); err != nil {
 		return fmt.Errorf("mem0: update memory %q: %w", id, err)
 	}
 	return nil

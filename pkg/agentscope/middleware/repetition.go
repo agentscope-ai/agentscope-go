@@ -321,9 +321,18 @@ var (
 // only in those values hashes identically. It is a ready-made normalizer for
 // WithRepetitionNormalizer; hosts with other variable shapes can supply their
 // own. The tool name is returned unchanged in the signature (only the input is
-// normalized). Long-digit masking is a heuristic and may over-mask meaningful
-// large numbers (significant IDs, constants); hosts needing finer control should
-// supply a custom normalizer.
+// normalized).
+//
+// Masking is a heuristic and can over-mask meaningful values, not just noise:
+// long digit runs may be significant IDs or constants, and a timestamp or UUID
+// may be the very target of the call (the record to read, update, or delete).
+// Prefer opting in per tool — the normalizer receives the tool name — only
+// where those values are genuinely noise, especially for state-changing tools;
+// hosts needing finer control should supply a custom normalizer.
+//
+// Detecting or breaking a repetition does not roll back already-executed
+// effects: the tool call runs before the streak is checked, so a repetition
+// result is not evidence of rollback.
 func NormalizeCommonVariables(_, input string) string {
 	s := isoTimestampRe.ReplaceAllString(input, "<ts>")
 	s = uuidRe.ReplaceAllString(s, "<uuid>")
