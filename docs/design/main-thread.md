@@ -784,7 +784,7 @@ On 12 long tasks (27 to 32 turns), as scored:
   planted private codes to the cloud. The merged packages have no privacy classes, so
   that result does not apply to it ([design note](main-thread-privacy.md)).
 
-### Library evaluation (Amendments 23–28)
+### Library evaluation (Amendments 23–29)
 
 The library itself then ran against two baselines: `A4`, separate contexts with
 a summary handoff at each switch, and `A3-8K-own`, one shared history that the
@@ -800,7 +800,7 @@ The conditions were written down before each run: a lead over `A4` with its CI
 above 0 and a mean of at least 5 points, a score not clearly below
 `A3-8K-own`'s, and a cost not clearly above `A4`'s. The plan, the task hashes
 and the full results are in
-[`prereg.md`](https://github.com/thomeal/agentscope-go/blob/51e0ebc35c9b5f84a08431e7b0d8e93dc883a3d3/experiments/stage0/prereg.md).
+[`prereg.md`](https://github.com/thomeal/agentscope-go/blob/3af09720d710d7ed018b6675a7ab33043b445412/experiments/stage0/prereg.md).
 
 #### With the host switching sides
 
@@ -813,15 +813,31 @@ switches sides, so every scheme has the same owner for every turn.
 | Amendment 25 | `382be06` plus the first version of #226 | `s2long2` | `gpt-6-luna` | +25.6 [+11.1, +41.5] | +26.7 [+15.3, +39.2] | 0.92 [0.88, 0.96] | 1.22 [1.10, 1.34] | Passed |
 | Amendment 27 | `main` at `c9c1679` | `s2long3` | `DeepSeek-V4.1-Flash-1017` | +20.7 [+12.9, +28.9] | +33.2 [+23.2, +44.8] | 1.67 [1.29, 2.06] | 1.54 [1.06, 2.27] | **Failed**: cost against `A4` |
 | Amendment 28 | `c9c1679` plus the first version of #313 and #314 | `s2long3` | `gpt-6-luna` | +12.7 [+5.5, +24.2] | +44.7 [+34.8, +54.2] | 0.93 [0.85, 1.02] | 0.87 [0.75, 1.01] | Passed |
+| Amendment 29 | `main` at `02178c7` | `s2long4` | `gpt-6-luna` | **+29.1 [+13.1, +44.2]** | +47.8 [+33.1, +62.1] | 0.92 [0.76, 1.09] | 0.74 [0.64, 0.88] | Passed |
 
-- **Before the compiler rounds** the difference from `A4` was +13.6, +43.4 and
-  +27.4 points.
-- **Both passing runs used tasks that an earlier run had read.** After a failed
+- **Amendment 29 is the graduation reading.** It is the only passing run on
+  tasks that no earlier run had read. The maintainer asked for it on #326: new
+  tasks, the tools off and Amendment 28's protocol. The conditions and the
+  tasks were fixed before any model ran them, and there was one full run, with
+  no reruns. Main Thread was ahead of `A4` on 11 of the 12 tasks.
+- **How large its lead is, is less certain.** All three schemes scored lower
+  than in Amendment 28: 66.4 for Main Thread, 37.2 for `A4` and 18.5 for
+  `A3-8K-own`, against 86.1, 73.3 and 41.4. More sessions still did not build
+  after the compiler rounds and scored 0: 7, 15 and 26 of 36, against 0, 2 and
+  13. Over the sessions that built, the lead over `A4` is +17.3
+  [+10.8, +23.5]. That was computed afterwards. It compares different sessions
+  and leaves out two tasks where one scheme never built, one of them Main
+  Thread's only loss (−37.1), so it is only an indication.
+- **Three `A3-8K-own` sessions of Amendment 29** ended early on an HTTP 400 from
+  the cloud API and scored 0. Without them that lead is +44.0 [+27.7, +60.1].
+- **Before the compiler rounds** the difference from `A4` was +13.6, +43.4,
+  +27.4 and +31.3 points, in the order of the table.
+- **Amendments 25 and 28 used tasks that an earlier run had read.** After a failed
   run, Amendment 26 had planned to use new tasks. Amendment 28 ran the same set
   again instead; `prereg.md` labels it a verification on an already-read set.
   Its fixes were diagnosed partly on one of those tasks. They are general
   library changes, and no prompt or task was changed for them. By the plan's
-  rules neither passing run is a graduation reading.
+  rules neither is a graduation reading.
 - **Noise in Amendment 25.** The mean of `A4` was 11.4 points lower than in
   Amendment 24, on unchanged code, so part of that lead may be noise. Eight of
   its sessions were run again after a cloud outage.
@@ -840,8 +856,9 @@ switches sides, so every scheme has the same owner for every turn.
     #314 does not restore the cache for the forced final summary there.
 
   The cloud also made more main calls than with `A4`.
-- **The forks on the OpenAI Responses API.** In Amendment 28 the cloud wrote no
-  own notes, and its 261 peer forks read 97.1% of their input from the cache.
+- **The forks on the OpenAI Responses API.** In Amendments 28 and 29 the cloud
+  wrote no own notes, and its 261 and 293 peer forks read 97.1% and 97.0% of
+  their input from the cache.
 
 #### With the transfer, assign and report tools on
 
@@ -893,16 +910,32 @@ compiler rounds it was not confirmed in either run.
 
 #### Limits
 
-One local model, one window, one workstation, one kind of task and 12 tasks a
-set. `s2long2` was run three times and `s2long3` twice. Amendments 23 to 25
-reached `gpt-6-luna` through a subscription backend with a 272K window,
-Amendment 28 through the Platform API with 1.05M. No run used a later `main`
-than `c9c1679`. From the code of Amendment 28 to `02178c7`, the only code
-change in the three `thread` packages is which master a team fork runs on;
-`agent` and `model` have had other changes that no run covers.
-`TeamParticipant`, classifier routing, latency on a device and privacy were not
-measured. Amendment 26 set the conditions and the tasks for Amendment 27, and
-its own run never started.
+- **Scope.** One local model, one window, one workstation, one kind of task and
+  12 tasks a set. `s2long2` was run three times, `s2long3` twice and `s2long4`
+  once. `TeamParticipant`, classifier routing, latency on a device and privacy
+  were not measured.
+- **Cost.** Amendment 25 showed a lower cost than `A4`'s. In Amendments 28 and 29
+  the CI includes 1 and goes up to 1.02 and 1.09, so they show neither a lower
+  cost nor an equal one.
+- **Responses that stop at their output limit.** No run covers how the library
+  handles them by default. All runs called the models without streaming, and a
+  tool call cut off at the limit failed without ending the reply. In
+  Amendment 29 the harness kept it that way for all three schemes, because
+  since #293 the library ends the reply at such a call: with an error when no
+  text is beside it, otherwise early. The library streams by default, and then
+  any response that stops at its limit ends the reply with an error. The opt-in
+  [`WithLengthContinuation`](../streaming.md#one-time-text-continuation) can
+  complete a text-only answer of an OpenAI Chat Completions model, but not a
+  cut tool call. A user request the edge was answering then moves to the cloud,
+  once per query and if the cloud is available.
+  In Amendment 29, 35 of Main Thread's edge responses stopped at the limit, in
+  17 of its 36 sessions. So by default more of its work may go to the cloud,
+  and what that does to score or cost was not measured.
+- **Code and backends.** Amendments 23 to 25 reached `gpt-6-luna` through a
+  subscription backend with a 272K window, Amendments 28 and 29 through the
+  Platform API with 1.05M. Only Amendment 29 ran the merged #313 and #314.
+- **Amendment 26** set the conditions and the tasks for Amendment 27, and its own
+  run never started.
 
 ## 18. Changes outside the new packages
 

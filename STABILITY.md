@@ -196,10 +196,35 @@ ports and deferred work, including realtime/TUI, SOP and model-context wiring.
   that are not Stable: `event` and `types` in `thread`, `event`, `loop.Hook`
   and `pipeline.TeamMember` in `thread/participant`, and `classifier` in
   `thread/route`. Those types keep their own tier, and the API gate does not
-  report their changes for the `thread` packages. Repository tests run offline with scripted participants;
-  the live evaluations, including those that failed their conditions, are
-  recorded in [Main Thread design](docs/design/main-thread.md#17-evidence).
-  See [Main Thread](docs/main-thread.md).
+  report their changes for the `thread` packages. See
+  [Main Thread](docs/main-thread.md).
+
+- **What the Main Thread graduation rests on.** Repository tests run offline
+  with scripted participants. In a live run on 12 new long coding tasks, with
+  only the host switching sides, Main Thread scored 29.1 points of 100 higher
+  [+13.1, +44.2] than a summary handoff at each switch, at 0.92 times its cloud
+  cost [0.76, 1.09]. Scores are the share of hidden tests passed after up to
+  three rounds of compiler errors; brackets are 95% CIs over tasks. The size of
+  the lead is less certain: a session that does not build scores 0, and 7 of
+  Main Thread's 36 sessions and 15 of the handoff's did not. The run used one
+  edge model (`Qwen3.5-4B`, 8K window), one cloud model (`gpt-6-luna`), one
+  workstation and one kind of task. Not shown or not measured:
+  - a lead with the transfer, assign and report tools on, which is the default:
+    two older runs showed none;
+  - that the cost is never higher than the handoff's: the interval above goes up
+    to 1.09, and a run on DeepSeek failed its cost condition at 1.67 times
+    [1.29, 2.06]. That was before #313, and it was not run again;
+  - the effect of responses that stop at their output limit. With model
+    streaming, which is the default, such a response ends the reply with an
+    error, and a user request the edge was answering then moves to the cloud if
+    it is available. The evaluations ran without streaming and let a tool call
+    cut off at the limit fail without ending the reply. The library no longer
+    does that without streaming either (#293). In the run above, 35 of Main
+    Thread's edge responses stopped at the limit, in 17 of its 36 sessions;
+  - `TeamParticipant`, classifier routing, latency on a device and privacy.
+
+  All live evaluations, including those that failed their conditions, are in
+  [Main Thread design](docs/design/main-thread.md#17-evidence).
 
 - The thread seams (`WithForkCapture`, `ForkSnapshot`, `ForkRequest`,
   `ForkResult`, `ForkSummary`, `ApplySummary`, `SummaryApplyOptions`,

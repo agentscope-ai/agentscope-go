@@ -117,10 +117,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `pkg/agentscope/thread/route` and the opt-in `agent` thread seams from
   Experimental to Stable in `STABILITY.md`, added the three `thread` packages
   to `.github/scripts/api-compat.sh`, and recorded the live evaluations of the
-  library in `docs/design/main-thread.md` and `docs/main-thread.md`: three with
-  the host switching sides, and two with the transfer, assign and report tools
-  on, which showed no lead. Types from packages that are not Stable keep their
-  own tier (#326).
+  library in `docs/design/main-thread.md` and `docs/main-thread.md`: four with
+  the host switching sides, the latest on new tasks, and two with the transfer,
+  assign and report tools on, which showed no lead. `STABILITY.md` lists what
+  the evaluations do not show. Types from packages that are not Stable keep
+  their own tier (#326).
 
 ## [v2.0.13] - 2026-12-21
 

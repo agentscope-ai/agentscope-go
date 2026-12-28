@@ -28,9 +28,11 @@ scripted participants and scripted models. Live evaluations on long multi-turn
 coding sessions are recorded in
 [Main Thread design](design/main-thread.md#17-evidence). With only the host
 switching sides, and the transfer, assign and report tools left out, Main
-Thread scored higher than a summary handoff at each switch in all three runs.
-In one of them, on DeepSeek, it cost 1.67 times as much [1.29, 2.06]; that was
-before #313 and was not run again. With the tools on, which is the default, two
+Thread scored higher than a summary handoff at each switch in all four runs.
+The latest used 12 new tasks: +29.1 points [+13.1, +44.2], at 0.92 times the
+handoff's cloud cost [0.76, 1.09]. In one earlier run, on DeepSeek, it cost
+1.67 times as much [1.29, 2.06]; that was before #313 and was not run again.
+With the tools on, which is the default, two
 older runs showed no lead over the handoff. After up to three rounds of compiler
 errors their scores were close to its; before them, one run was clearly behind.
 There, only Main Thread could move turns between the sides.
@@ -129,6 +131,15 @@ instead of being told them at length. The new owner also takes the inputs
 that steered the failed run. Without a new owner the request ends with
 `no_owner`, and its steering with it. A failed wake does not fail over (its
 report was already answered); the inputs that steered it are queued again.
+
+A response that stops at its output limit can cause a failover too. With model
+streaming, which is the default, it ends the reply with an error, so the
+request moves to the other side. The opt-in
+[`WithLengthContinuation`](streaming.md#one-time-text-continuation) can
+complete a text-only answer of an OpenAI Chat Completions model, but not a cut
+tool call. Without streaming, a response that holds only a cut tool call ends
+the reply with an error as well. The live evaluations ran without streaming and
+let such a call fail without ending the reply, so they do not cover this.
 
 ## Routing modes and the classifier layer
 
@@ -596,9 +607,9 @@ instead of leaving it for recovery.
 
 * Repository tests are offline, with scripted participants and scripted
   models. The live evaluations cover planned switches with one local 8K model
-  (`Qwen3.5-4B`) and two cloud models. With the transfer, assign and report
-  tools on, no lead over a summary handoff has been shown; see
-  [Evidence](design/main-thread.md#17-evidence).
+  (`Qwen3.5-4B`) and two cloud models, called without streaming. With the
+  transfer, assign and report tools on, no lead over a summary handoff has
+  been shown; see [Evidence](design/main-thread.md#17-evidence).
 * One Coordinator process per log; `FileStore` takes no file lock and keeps the
   whole log in memory.
 * Some state grows with the session: settled tasks stay in the Coordinator's
