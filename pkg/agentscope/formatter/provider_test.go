@@ -2,6 +2,7 @@ package formatter
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -611,6 +612,57 @@ func TestOpenAIResponse_ThinkingBlockWithReasoningItemID(t *testing.T) {
 // ---------------------------------------------------------------------------
 // 5. DataBlock handling (image/audio)
 // ---------------------------------------------------------------------------
+
+func TestImageDetailOptIn(t *testing.T) {
+	const url = "https://example.com/a.png"
+	image := message.URLSource{URL: url, MediaType: "image/png"}
+	audio := message.Base64Source{Data: "AA==", MediaType: "audio/wav"}
+	format := func(t *testing.T, f MultiAgentFormatter, detail string) []map[string]any {
+		t.Helper()
+		msg := message.UserMsg("user", []message.ContentBlock{
+			message.TextBlock{Text: "scan"},
+			message.DataBlock{Type: "data", Source: image, Detail: detail},
+			message.DataBlock{Type: "data", Source: audio, Detail: detail},
+		})
+		out, err := f.FormatMultiAgent([]*message.Msg{msg}, "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for _, tc := range allFormatters() {
+		if tc.maf == nil {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := format(t, tc.maf, "high"), format(t, tc.maf, ""); !reflect.DeepEqual(got, want) {
+				t.Errorf("detail changed default output: got %#v, want %#v", got, want)
+			}
+		})
+	}
+	f := NewOpenAIFormatter()
+	f.SupportsImageDetail = true
+	got := format(t, f, "high")
+	want := []map[string]any{{"role": "user", "content": []map[string]any{
+		{"type": "text", "text": "scan"},
+		{"type": "image_url", "image_url": map[string]any{"url": url, "detail": "high"}},
+		{"type": "input_audio", "input_audio": map[string]any{"data": "AA==", "format": "wav"}},
+	}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("detail should only affect the image: got %#v, want %#v", got, want)
+	}
+}
+
+func TestSharedDataBlockHelpersOmitDetail(t *testing.T) {
+	const url = "https://example.com/a.png"
+	blk := message.DataBlock{Source: message.URLSource{URL: url, MediaType: "image/png"}, Detail: "high"}
+	want := map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}}
+	for _, format := range []func(message.DataBlock, []string) map[string]any{FormatDataBlockForOpenAI, FormatDataBlockForDashScope} {
+		if got := format(blk, []string{"image/*"}); !reflect.DeepEqual(got, want) {
+			t.Errorf("shared helper returned %#v, want %#v", got, want)
+		}
+	}
+}
 
 func TestAllFormatters_DataBlock_Base64Image(t *testing.T) {
 	msgs := []*message.Msg{

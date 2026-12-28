@@ -33,6 +33,28 @@ cm, _ := model.NewOpenAIChatModel(model.OpenAIConfig{
 
 Models: `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-5.4`, `gpt-5.5`, `gpt-audio-mini`, `o3`, `o4-mini`
 
+Set `Detail` on each image that needs a specific level of detail. For example,
+to request a closer look at a scanned page while leaving other images at the
+model default, include this block in the user message:
+
+```go
+page := message.DataBlock{
+    Type:   "data",
+    Source: message.URLSource{Type: "url", URL: "https://example.com/page.png", MediaType: "image/png"},
+    Detail: "high",
+}
+```
+
+The default `OpenAIChatModel` formatter sends nonempty values as
+`image_url.detail` for URL and base64 images in both `Chat` and `ChatStream`,
+including when you set a custom `BaseURL`. The endpoint validates the value.
+Other adapters, including OpenAI Responses, keep their existing output.
+If you supply `OpenAIConfig.Formatter`, it controls the output. To opt in
+with `formatter.NewOpenAIFormatter()`, set `SupportsImageDetail = true`.
+
+Saved messages omit empty values. Older AgentScope Go versions can read
+messages containing `detail` but drop the field when saving them again.
+
 Both `Chat` and `ChatStream` return message-formatting errors before sending
 an HTTP request. Unsupported input such as base64 `audio/ogg`, or an error
 from `OpenAIConfig.Formatter`, no longer silently converts the entire history

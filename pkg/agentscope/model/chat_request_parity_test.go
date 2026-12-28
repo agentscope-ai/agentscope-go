@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/formatter"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
 
 // captureChatCompletionsRequest runs one buffered or streamed call against a
 // fixture server and returns the decoded request body.
-func captureChatCompletionsRequest(t *testing.T, newModel func(string) (ChatModel, error), opts []CallOption, stream bool) map[string]any {
+func captureChatCompletionsRequest(t *testing.T, newModel func(string) (ChatModel, error), msg *message.Msg, opts []CallOption, stream bool) map[string]any {
 	t.Helper()
 	captured := make(chan map[string]any, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +43,7 @@ func captureChatCompletionsRequest(t *testing.T, newModel func(string) (ChatMode
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	msgs := []*message.Msg{message.UserMsg("user", "hello")}
+	msgs := []*message.Msg{msg}
 	if stream {
 		ch, err := m.ChatStream(ctx, msgs, opts...)
 		if err != nil {
@@ -102,6 +103,7 @@ func TestChatCompletionsOptionParity(t *testing.T) {
 		newModel     func(string) (ChatModel, error)
 		maxTokensKey string // wire field for WithMaxTokens; empty means not asserted on unset
 		wantAudio    bool
+		wantDetail   bool
 		wantSeed     bool
 		wantSampling bool
 		thinking     string // "enable", "type", "reasoning_none" or "none"
@@ -109,7 +111,7 @@ func TestChatCompletionsOptionParity(t *testing.T) {
 	cases := []providerCase{
 		{name: "openai", newModel: func(u string) (ChatModel, error) {
 			return NewOpenAIChatModel(OpenAIConfig{APIKey: "test", Model: "gpt-test", BaseURL: u})
-		}, maxTokensKey: "max_completion_tokens", wantAudio: true, wantSeed: true, wantSampling: true, thinking: "none"},
+		}, maxTokensKey: "max_completion_tokens", wantAudio: true, wantDetail: true, wantSeed: true, wantSampling: true, thinking: "none"},
 		{name: "dashscope", newModel: func(u string) (ChatModel, error) {
 			return NewDashScopeChatModel(DashScopeConfig{APIKey: "test", Model: "qwen-test", BaseURL: u})
 		}, maxTokensKey: "max_tokens", wantAudio: true, wantSeed: true, wantSampling: true, thinking: "enable"},
@@ -134,10 +136,14 @@ func TestChatCompletionsOptionParity(t *testing.T) {
 	}
 
 	for _, tc := range cases {
+		t.Run(tc.name+"/image_detail", func(t *testing.T) {
+			checkImageDetailRequests(t, tc.newModel, tc.wantDetail)
+		})
 		for _, set := range optSets {
 			t.Run(tc.name+"/"+set.name, func(t *testing.T) {
-				buffered := captureChatCompletionsRequest(t, tc.newModel, set.opts, false)
-				streamed := captureChatCompletionsRequest(t, tc.newModel, set.opts, true)
+				msg := message.UserMsg("user", "hello")
+				buffered := captureChatCompletionsRequest(t, tc.newModel, msg, set.opts, false)
+				streamed := captureChatCompletionsRequest(t, tc.newModel, msg, set.opts, true)
 
 				if _, ok := buffered["stream"]; ok {
 					t.Errorf("buffered request carries stream: %v", buffered)
@@ -245,6 +251,54 @@ func TestChatCompletionsOptionParity(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestImageDetailFormatterFallback(t *testing.T) {
+	checkImageDetailRequests(t, func(u string) (ChatModel, error) {
+		return &OpenAIChatModel{apiKey: "test", model: "test", baseURL: u, httpClient: http.DefaultClient}, nil
+	}, true)
+}
+
+func TestImageDetailRespectsInjectedFormatter(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		checkImageDetailRequests(t, func(u string) (ChatModel, error) {
+			f := formatter.NewOpenAIFormatter()
+			f.SupportsImageDetail = enabled
+			return NewOpenAIChatModel(OpenAIConfig{
+				APIKey: "test", Model: "test", BaseURL: u, Formatter: f,
+			})
+		}, enabled)
+	}
+}
+
+func checkImageDetailRequests(t *testing.T, newModel func(string) (ChatModel, error), wantDetail bool) {
+	t.Helper()
+	const url = "https://example.com/scan.png"
+	const data = "iVBORw0KGgo="
+	image := message.URLSource{Type: "url", URL: url, MediaType: "image/png"}
+	inline := message.Base64Source{Type: "base64", Data: data, MediaType: "image/png"}
+	msg := message.UserMsg("user", []message.ContentBlock{
+		message.DataBlock{Type: "data", Source: image, Detail: "high"},
+		message.DataBlock{Type: "data", Source: inline, Detail: "low"},
+		message.DataBlock{Type: "data", Source: image},
+	})
+	for _, stream := range []bool{false, true} {
+		body := captureChatCompletionsRequest(t, newModel, msg, nil, stream)
+		first := map[string]any{"url": url}
+		second := map[string]any{"url": "data:image/png;base64," + data}
+		if wantDetail {
+			first["detail"] = "high"
+			second["detail"] = "low"
+		}
+		want := []any{map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "image_url", "image_url": first},
+			map[string]any{"type": "image_url", "image_url": second},
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}},
+		}}}
+		if !reflect.DeepEqual(body["messages"], want) {
+			t.Errorf("stream=%t messages = %#v, want %#v", stream, body["messages"], want)
 		}
 	}
 }
