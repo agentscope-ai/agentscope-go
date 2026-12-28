@@ -110,9 +110,14 @@ Both `Chat` and `ChatStream` preserve direct `DataBlock` images as
 when attached to an assistant message; string hints and ordered text/image
 block lists are supported. Other media and unsupported hint block types
 are skipped. A turn with no replayable content keeps the existing
-content-omitted placeholder. Tool-result image conversion is unchanged.
-These request shapes are tested with local HTTP fixtures, not live vision
-calls.
+content-omitted placeholder.
+
+For messages, hints and tool results, a `message.DataBlock` value can carry
+a URL or base64 image source as a value or a non-nil pointer. Supported
+images in pointer-backed sources now reach the provider as `input_image`
+parts. To keep a request text-only, remove the image blocks or replace them
+with text. These conversions are covered by offline formatter tests. The
+request tests use local HTTP fixtures.
 
 To select a specific function from the supplied tools, use
 `model.WithToolChoice(&model.ToolChoice{Mode: "get_weather"})`. Both `Chat`

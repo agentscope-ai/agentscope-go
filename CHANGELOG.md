@@ -35,6 +35,20 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   identical-call patterns across replies (both opt-in, backward compatible)
   (RFC #315, A17).
 
+### Fixed — Responses images with pointer sources
+
+- **BREAKING (behavior)** The OpenAI Responses formatter sends supported
+  images in value `DataBlock`s backed by `*message.URLSource` or
+  `*message.Base64Source`. These images previously disappeared from messages
+  and hints or became text placeholders in tool results. For text-only
+  requests, remove the image blocks or replace them with text before sending.
+
+### Fixed — streaming tool results
+
+- `tool.CollectStream` now merges pointer and value fragments with the same
+  nonempty ID within each block type. Merged text and base64 data blocks are
+  returned as values without modifying the input chunks.
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
@@ -62,6 +76,17 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   choice, so the attempts of `model.GenerateStructuredOutput` that require a
   tool call now force it there too, and fall back to `"auto"` when Gemini
   rejects the forced call.
+
+### Added — Daytona lease renewal on access
+
+- Daytona workspaces can opt into lifetime management with `Lease`. Construction
+  raises a shorter finite auto-stop interval and reads an optional TTL; operations
+  extend that TTL when due only if the new deadline would be later. `Lease: 0`
+  or `-1` leaves an attached sandbox provider-managed. Auto-pause workspaces,
+  disabled auto-stop intervals and longer provider settings are left alone, and
+  previous values are not restored. Confirmed renewal 404/410 returns
+  `workspace.ErrLeaseLost`; no background heartbeat or `Close` is included. See
+  [Daytona](docs/daytona.md).
 
 ### Added — Completed-reply checkpoint history
 
