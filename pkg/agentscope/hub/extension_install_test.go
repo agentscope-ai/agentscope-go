@@ -176,8 +176,8 @@ func TestExtensionInstall_BundleOnlyWithoutStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(record.Skills) != 1 {
-		t.Fatalf("skills should still be recorded: %+v", record.Skills)
+	if len(record.Skills) != 0 {
+		t.Fatalf("no store was attached, so no skill should be recorded: %+v", record.Skills)
 	}
 	if _, err := os.Stat(filepath.Join(record.Dir, "skills", "checklist", "SKILL.md")); err != nil {
 		t.Fatal("bundle should be self-contained without a store")
@@ -666,5 +666,281 @@ func TestExtensionUpdate_UnregisterOldFailureKeepsBundle(t *testing.T) {
 	}
 	if current.Manifest.Version != "1.0.0" {
 		t.Fatalf("bundle should stay at v1: %+v", current)
+	}
+}
+
+func TestExtensionRemove_StoreAttachedAfterInstallKeepsUserSkill(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	record, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(record.Skills) != 0 {
+		t.Fatalf("no store was attached, so no skill should be recorded: %+v", record.Skills)
+	}
+
+	store := skill.NewStore(t.TempDir())
+	userDir := filepath.Join(store.PartitionPath("agent-1"), "checklist")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userSkill := "---\nname: user-skill\ndescription: user\n---\n\nUser-owned checklist.\n"
+	if err := os.WriteFile(filepath.Join(userDir, "SKILL.md"), []byte(userSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installer.Skills = store
+	installer.AgentID = "agent-1"
+
+	if err := installer.Remove(context.Background(), "test-ext"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(userDir, "SKILL.md")); err != nil {
+		t.Fatalf("Remove deleted the user's own skill: %v", err)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Name != "user-skill" {
+		t.Fatalf("user skill must survive Remove: %+v", skills)
+	}
+}
+
+func TestExtensionRemove_ReattachedStoreKeepsUserSkill(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	replacement := skill.NewStore(t.TempDir())
+	userDir := filepath.Join(replacement.PartitionPath("agent-1"), "checklist")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userSkill := "---\nname: user-skill\ndescription: user\n---\n\nUser-owned checklist.\n"
+	if err := os.WriteFile(filepath.Join(userDir, "SKILL.md"), []byte(userSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installer.Skills = replacement
+
+	if err := installer.Remove(context.Background(), "test-ext"); err != nil {
+		t.Fatal(err)
+	}
+	skills, err := replacement.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Name != "user-skill" {
+		t.Fatalf("Remove must not clean a store attached after install: %+v", skills)
+	}
+}
+
+func TestExtensionRemove_PartitionChangeKeepsUserSkill(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	userDir := filepath.Join(store.PartitionPath("agent-2"), "checklist")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userSkill := "---\nname: user-skill\ndescription: user\n---\n\nUser-owned checklist.\n"
+	if err := os.WriteFile(filepath.Join(userDir, "SKILL.md"), []byte(userSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installer.AgentID = "agent-2"
+
+	if err := installer.Remove(context.Background(), "test-ext"); err != nil {
+		t.Fatal(err)
+	}
+	skills, err := store.List("agent-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Name != "user-skill" {
+		t.Fatalf("Remove must not clean a different partition: %+v", skills)
+	}
+}
+
+func TestExtensionUpdate_SwapFailurePreservesBackup(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	writeExtensionFiles(t, repo, "test-ext", "2.0.0", "checklist")
+	commitAll(t, repo, "version 2")
+
+	dest := filepath.Join(installer.Root, "test-ext")
+	original := extensionRename
+	extensionRename = func(src, dst string) error {
+		if dst == dest && filepath.Base(src) == "bundle" {
+			if err := os.WriteFile(dest, []byte("blocker"), 0o644); err != nil {
+				return err
+			}
+		}
+		return os.Rename(src, dst)
+	}
+	defer func() { extensionRename = original }()
+
+	_, err := installer.Update(context.Background(), "test-ext")
+	if err == nil {
+		t.Fatal("swap onto a blocked destination should fail")
+	}
+	backups, globErr := filepath.Glob(filepath.Join(installer.Root, ".trash-*", "old"))
+	if globErr != nil {
+		t.Fatal(globErr)
+	}
+	if len(backups) != 1 {
+		t.Fatalf("old bundle backup must be preserved, found %v", backups)
+	}
+	if !strings.Contains(err.Error(), backups[0]) {
+		t.Fatalf("error must point at the backup %s: %v", backups[0], err)
+	}
+	backupRecord, readErr := readExtensionRecord(backups[0])
+	if readErr != nil {
+		t.Fatalf("backup should hold the old bundle: %v", readErr)
+	}
+	if backupRecord.Manifest.Version != "1.0.0" {
+		t.Fatalf("backup should be the old bundle: %+v", backupRecord)
+	}
+	if data, readErr := os.ReadFile(dest); readErr != nil || string(data) != "blocker" {
+		t.Fatalf("destination should still hold the blocker, got %q (%v)", data, readErr)
+	}
+	skills, listErr := store.List("agent-1")
+	if listErr != nil {
+		t.Fatal(listErr)
+	}
+	if len(skills) != 1 || !strings.Contains(skills[0].Markdown, "1.0.0") {
+		t.Fatalf("old skill should be restored from the preserved backup: %+v", skills)
+	}
+}
+
+func TestExtensionUpdate_DetachedStoreKeepsProvenanceForLaterRemove(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	writeExtensionFiles(t, repo, "test-ext", "2.0.0", "checklist")
+	commitAll(t, repo, "version 2")
+
+	installer.Skills = nil
+	if _, err := installer.Update(context.Background(), "test-ext"); err != nil {
+		t.Fatal(err)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Name != "checklist-skill" {
+		t.Fatalf("detached Update must not touch the original store: %+v", skills)
+	}
+
+	installer.Skills = store
+	if err := installer.Remove(context.Background(), "test-ext"); err != nil {
+		t.Fatal(err)
+	}
+	skills, err = store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 0 {
+		t.Fatalf("carried-forward provenance must let Remove clean the original store: %+v", skills)
+	}
+}
+
+func TestExtensionUpdate_FailedSwapDoesNotRestoreIntoReattachedStore(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	writeExtensionFiles(t, repo, "test-ext", "2.0.0", "checklist")
+	commitAll(t, repo, "version 2")
+
+	replacement := skill.NewStore(t.TempDir())
+	userDir := filepath.Join(replacement.PartitionPath("agent-1"), "userdir")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userSkill := "---\nname: user-skill\ndescription: user\n---\n\nUser-owned skill.\n"
+	if err := os.WriteFile(filepath.Join(userDir, "SKILL.md"), []byte(userSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installer.Skills = replacement
+
+	dest := filepath.Join(installer.Root, "test-ext")
+	original := extensionRename
+	extensionRename = func(src, dst string) error {
+		if dst == dest && filepath.Base(src) == "bundle" {
+			return errors.New("injected swap failure")
+		}
+		return os.Rename(src, dst)
+	}
+	defer func() { extensionRename = original }()
+
+	if _, err := installer.Update(context.Background(), "test-ext"); err == nil {
+		t.Fatal("injected swap failure should fail the update")
+	}
+	skills, err := replacement.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sk := range skills {
+		if sk.Name == "checklist-skill" {
+			t.Fatalf("restore must not write the old skill into a reattached store: %+v", skills)
+		}
+	}
+	if len(skills) != 1 || skills[0].Name != "user-skill" {
+		t.Fatalf("user skill must survive the failed update: %+v", skills)
+	}
+}
+
+func TestExtensionRemove_LegacyRecordWithoutPartitionStillCleans(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	record, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordPath := filepath.Join(record.Dir, "install.json")
+	data, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "skill_partition")
+	out, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordPath, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := installer.Remove(context.Background(), "test-ext"); err != nil {
+		t.Fatal(err)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 0 {
+		t.Fatalf("legacy record without skill_partition should still clean the same partition: %+v", skills)
 	}
 }

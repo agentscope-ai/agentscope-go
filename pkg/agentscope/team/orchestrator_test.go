@@ -606,3 +606,114 @@ func TestRunLeaderLoop_DisbandReuseDoesNotDispatchNewBoardTask(t *testing.T) {
 		t.Fatalf("old leader dispatched onto the recreated board: %+v", got)
 	}
 }
+
+func TestRunWorkerLoop_DisbandBeforeBoardCaptureDoesNotCompleteNewBoardTask(t *testing.T) {
+	tm := NewTeam("alpha", "desc", "leader")
+	if _, err := tm.AddMember("worker1", "w"); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	var newTaskID string
+	workerLoopHook = func() {
+		tm.Disband()
+		if _, err := tm.AddMember("worker1", "w"); err != nil {
+			t.Errorf("re-add member: %v", err)
+			return
+		}
+		task, err := tm.AddTask("leader", "NEW task", "")
+		if err != nil {
+			t.Errorf("add task: %v", err)
+			return
+		}
+		newTaskID = task.ID
+		if _, err := tm.AssignTask("leader", task.ID, "worker1"); err != nil {
+			t.Errorf("assign task: %v", err)
+		}
+	}
+	defer func() { workerLoopHook = nil }()
+
+	cancelWorker, workerErr := startLoop(t, func(ctx context.Context) error {
+		return RunWorkerLoop(ctx, tm, "worker1", func(_ context.Context, _ Task) (string, error) {
+			calls.Add(1)
+			return "OLD-WORKER-RESULT", nil
+		})
+	})
+	defer cancelWorker()
+
+	select {
+	case err := <-workerErr:
+		if !errors.Is(err, ErrMemberRemoved) && !errors.Is(err, ErrBoardClosed) {
+			t.Fatalf("worker: want removed/closed error, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker loop did not exit after Disband")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("old worker ran the handler %d times on the recreated board", calls.Load())
+	}
+	task, ok := tm.Board().Get(newTaskID)
+	if !ok {
+		t.Fatal("new task missing")
+	}
+	if task.Status != TaskAssigned || task.Assignee != "worker1" || task.Result != "" {
+		t.Fatalf("old worker contaminated the recreated board: %+v", task)
+	}
+}
+
+func TestRunLeaderLoop_DisbandBeforeBoardCaptureDoesNotDispatchToNewBoard(t *testing.T) {
+	tm := NewTeam("alpha", "desc", "leader")
+	if _, err := tm.AddMember("worker1", "w"); err != nil {
+		t.Fatal(err)
+	}
+
+	var newTaskID string
+	leaderLoopHook = func() {
+		tm.Disband()
+		if _, err := tm.AddMember("worker1", "w"); err != nil {
+			t.Errorf("re-add member: %v", err)
+			return
+		}
+		task, err := tm.AddTask("leader", "NEW task", "")
+		if err != nil {
+			t.Errorf("add task: %v", err)
+			return
+		}
+		newTaskID = task.ID
+	}
+	defer func() { leaderLoopHook = nil }()
+
+	dispatched := make(chan Task, 1)
+	policy := func(task Task, idle []string) string {
+		if len(idle) == 0 {
+			return ""
+		}
+		select {
+		case dispatched <- task:
+		default:
+		}
+		return idle[0]
+	}
+	cancelLeader, leaderErr := startLoop(t, func(ctx context.Context) error {
+		return RunLeaderLoop(ctx, tm, policy)
+	})
+	defer cancelLeader()
+
+	select {
+	case err := <-leaderErr:
+		if !errors.Is(err, ErrBoardClosed) {
+			t.Fatalf("leader: want ErrBoardClosed, got %v", err)
+		}
+	case task := <-dispatched:
+		t.Fatalf("old leader dispatched onto the recreated board: %+v", task)
+	case <-time.After(10 * time.Second):
+		t.Fatal("leader loop did not exit after Disband")
+	}
+	task, ok := tm.Board().Get(newTaskID)
+	if !ok {
+		t.Fatal("new task missing")
+	}
+	if task.Status != TaskPending || task.Assignee != "" {
+		t.Fatalf("old leader dispatched onto the recreated board: %+v", task)
+	}
+}

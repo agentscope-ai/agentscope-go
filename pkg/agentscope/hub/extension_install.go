@@ -27,6 +27,10 @@ var (
 	ErrExtensionNotFound = errors.New("hub: extension not found")
 )
 
+// extensionRename performs the bundle swap renames; tests override it to
+// inject filesystem failures mid-swap.
+var extensionRename = os.Rename
+
 // ExtensionInstaller installs extension bundles from git sources into Root.
 // Mutating operations serialize on an in-process per-root lock; cross-process
 // locking and crash reconciliation are out of scope (see the design doc).
@@ -58,13 +62,14 @@ type InstalledSkill struct {
 
 // InstalledExtension is an installed bundle and its provenance record.
 type InstalledExtension struct {
-	Manifest    ExtensionManifest `json:"manifest"`
-	Source      string            `json:"source"`
-	Ref         string            `json:"ref,omitempty"`
-	Commit      string            `json:"commit"`
-	InstalledAt time.Time         `json:"installed_at"`
-	Skills      []InstalledSkill  `json:"skills,omitempty"`
-	Dir         string            `json:"-"`
+	Manifest       ExtensionManifest `json:"manifest"`
+	Source         string            `json:"source"`
+	Ref            string            `json:"ref,omitempty"`
+	Commit         string            `json:"commit"`
+	InstalledAt    time.Time         `json:"installed_at"`
+	Skills         []InstalledSkill  `json:"skills,omitempty"`
+	SkillPartition string            `json:"skill_partition,omitempty"`
+	Dir            string            `json:"-"`
 }
 
 var (
@@ -153,16 +158,17 @@ func (in *ExtensionInstaller) installLocked(ctx context.Context, source, sourceU
 	}
 	registered, err := in.registerSkills(bundleDir, manifest)
 	if err != nil {
-		_ = in.unregisterSkills(registered)
+		_ = in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID))
 		return nil, err
 	}
 	record.Skills = registered
+	record.SkillPartition = skillPartitionKey(in.Skills, in.AgentID)
 	if err := writeExtensionRecord(bundleDir, record); err != nil {
-		_ = in.unregisterSkills(registered)
+		_ = in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID))
 		return nil, err
 	}
 	if err := os.Rename(bundleDir, dest); err != nil {
-		_ = in.unregisterSkills(registered)
+		_ = in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID))
 		return nil, fmt.Errorf("hub: install extension %q: %w", manifest.Name, err)
 	}
 	record.Dir = dest
@@ -230,26 +236,31 @@ func (in *ExtensionInstaller) Update(ctx context.Context, name string) (*Install
 		return nil, err
 	}
 
-	if err := in.unregisterSkills(old.Skills); err != nil {
+	if err := in.unregisterSkills(old.Skills, old.SkillPartition); err != nil {
 		return nil, errors.Join(
 			fmt.Errorf("hub: remove old extension skills: %w", err),
-			in.restoreSkills(dest, &old.Manifest),
+			in.restoreSkills(dest, old),
 		)
 	}
 	registered, err := in.registerSkills(bundleDir, manifest)
 	if err != nil {
 		return nil, errors.Join(
 			err,
-			in.unregisterSkills(registered),
-			in.restoreSkills(dest, &old.Manifest),
+			in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID)),
+			in.restoreSkills(dest, old),
 		)
 	}
 	record.Skills = registered
+	record.SkillPartition = skillPartitionKey(in.Skills, in.AgentID)
+	if in.Skills == nil {
+		record.Skills = old.Skills
+		record.SkillPartition = old.SkillPartition
+	}
 	if err := writeExtensionRecord(bundleDir, record); err != nil {
 		return nil, errors.Join(
 			err,
-			in.unregisterSkills(registered),
-			in.restoreSkills(dest, &old.Manifest),
+			in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID)),
+			in.restoreSkills(dest, old),
 		)
 	}
 
@@ -257,26 +268,34 @@ func (in *ExtensionInstaller) Update(ctx context.Context, name string) (*Install
 	if err != nil {
 		return nil, errors.Join(
 			fmt.Errorf("hub: create trash dir: %w", err),
-			in.unregisterSkills(registered),
-			in.restoreSkills(dest, &old.Manifest),
+			in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID)),
+			in.restoreSkills(dest, old),
 		)
 	}
-	if err := os.Rename(dest, filepath.Join(trash, "old")); err != nil {
+	if err := extensionRename(dest, filepath.Join(trash, "old")); err != nil {
 		_ = os.RemoveAll(trash)
 		return nil, errors.Join(
 			fmt.Errorf("hub: stage old extension: %w", err),
-			in.unregisterSkills(registered),
-			in.restoreSkills(dest, &old.Manifest),
+			in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID)),
+			in.restoreSkills(dest, old),
 		)
 	}
-	if err := os.Rename(bundleDir, dest); err != nil {
-		restoreErr := os.Rename(filepath.Join(trash, "old"), dest)
+	if err := extensionRename(bundleDir, dest); err != nil {
+		backup := filepath.Join(trash, "old")
+		restoreErr := extensionRename(backup, dest)
+		if restoreErr != nil {
+			return nil, errors.Join(
+				fmt.Errorf("hub: swap extension bundle: %w", err),
+				fmt.Errorf("hub: restore old extension (backup kept at %s): %w", backup, restoreErr),
+				in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID)),
+				in.restoreSkills(backup, old),
+			)
+		}
 		_ = os.RemoveAll(trash)
 		return nil, errors.Join(
 			fmt.Errorf("hub: swap extension bundle: %w", err),
-			restoreErr,
-			in.unregisterSkills(registered),
-			in.restoreSkills(dest, &old.Manifest),
+			in.unregisterSkills(registered, skillPartitionKey(in.Skills, in.AgentID)),
+			in.restoreSkills(dest, old),
 		)
 	}
 	_ = os.RemoveAll(trash)
@@ -298,7 +317,7 @@ func (in *ExtensionInstaller) Remove(_ context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := in.unregisterSkills(record.Skills); err != nil {
+	if err := in.unregisterSkills(record.Skills, record.SkillPartition); err != nil {
 		return fmt.Errorf("hub: remove extension skills: %w", err)
 	}
 	if err := os.RemoveAll(dest); err != nil {
@@ -390,18 +409,26 @@ func (in *ExtensionInstaller) registerSkills(bundleDir string, manifest *Extensi
 		if err != nil || len(skills) == 0 {
 			return installed, fmt.Errorf("hub: bundled skill %q does not parse", entry.Path)
 		}
-		if in.Skills != nil {
-			if err := in.Skills.AddDir(in.AgentID, skillDir); err != nil {
-				return installed, fmt.Errorf("hub: register skill %q: %w", entry.Path, err)
-			}
+		if in.Skills == nil {
+			continue
+		}
+		if err := in.Skills.AddDir(in.AgentID, skillDir); err != nil {
+			return installed, fmt.Errorf("hub: register skill %q: %w", entry.Path, err)
 		}
 		installed = append(installed, InstalledSkill{Name: skills[0].Name, Dir: filepath.Base(entry.Path)})
 	}
 	return installed, nil
 }
 
-func (in *ExtensionInstaller) unregisterSkills(recorded []InstalledSkill) error {
-	if in.Skills == nil {
+// unregisterSkills removes recorded skill directories, but only from the store
+// partition they were registered into. A non-empty partition that differs from
+// the currently attached store/partition is left untouched; an empty partition
+// (legacy record) falls back to the current store.
+func (in *ExtensionInstaller) unregisterSkills(recorded []InstalledSkill, partition string) error {
+	if len(recorded) == 0 || in.Skills == nil {
+		return nil
+	}
+	if partition != "" && partition != skillPartitionKey(in.Skills, in.AgentID) {
 		return nil
 	}
 	var errs []error
@@ -413,15 +440,46 @@ func (in *ExtensionInstaller) unregisterSkills(recorded []InstalledSkill) error 
 	return errors.Join(errs...)
 }
 
-// restoreSkills re-adds the old bundle's skills best-effort after a failed
-// swap. Already-present directories are tolerated.
-func (in *ExtensionInstaller) restoreSkills(bundleDir string, manifest *ExtensionManifest) error {
-	if in.Skills == nil {
+// skillPartitionKey identifies the store partition skills were registered into.
+// It is empty when no store is attached; otherwise it is the canonical partition
+// path so cleanup can be tied to the install-time store and agent partition.
+func skillPartitionKey(store *skill.Store, agentID string) string {
+	if store == nil {
+		return ""
+	}
+	path := store.PartitionPath(agentID)
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			path = resolved
+		}
+	}
+	return path
+}
+
+// restoreSkills re-adds the old bundle's recorded skills best-effort after a
+// failed swap, into the partition that originally owned them. Already-present
+// directories are tolerated; a recorded skill absent from the old manifest is
+// reported rather than restored from the wrong directory.
+func (in *ExtensionInstaller) restoreSkills(bundleDir string, old *InstalledExtension) error {
+	if in.Skills == nil || len(old.Skills) == 0 {
 		return nil
 	}
+	if old.SkillPartition != "" && old.SkillPartition != skillPartitionKey(in.Skills, in.AgentID) {
+		return nil
+	}
+	manifestDirs := make(map[string]string, len(old.Manifest.Skills))
+	for _, entry := range old.Manifest.Skills {
+		manifestDirs[filepath.Base(entry.Path)] = filepath.FromSlash(entry.Path)
+	}
 	var errs []error
-	for _, entry := range manifest.Skills {
-		skillDir := filepath.Join(bundleDir, filepath.FromSlash(entry.Path))
+	for _, item := range old.Skills {
+		rel, ok := manifestDirs[item.Dir]
+		if !ok {
+			errs = append(errs, fmt.Errorf("hub: old skill %q not restorable from this bundle", item.Dir))
+			continue
+		}
+		skillDir := filepath.Join(bundleDir, rel)
 		if err := in.Skills.AddDir(in.AgentID, skillDir); err != nil && !errors.Is(err, skill.ErrAlreadyExists) {
 			errs = append(errs, err)
 		}

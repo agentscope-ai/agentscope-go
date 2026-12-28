@@ -23,6 +23,16 @@ var (
 	ErrNotMember = errors.New("team: not a team member")
 )
 
+// workerLoopHook, when set, runs on the worker goroutine after the membership
+// check releases t.mu and before the loop starts. Tests use it to interleave
+// Disband and member re-creation at that point.
+var workerLoopHook func()
+
+// leaderLoopHook, when set, runs on the leader goroutine after the token claim
+// releases t.mu and before the loop starts. Tests use it to interleave Disband
+// and board re-creation at that point.
+var leaderLoopHook func()
+
 // TaskHandler performs one assigned task and returns its result text.
 type TaskHandler func(ctx context.Context, task Task) (string, error)
 
@@ -58,7 +68,8 @@ func defaultAssignPolicy(_ Task, idle []string) string {
 // A task whose assignee left the team is re-dispatched; with no members and
 // non-terminal tasks it returns ErrNoMembers. An empty board waits for tasks.
 // Only one leader loop may run per team (ErrLoopRunning). The loop captures the
-// board once at start; a Disband closes it and the loop returns ErrBoardClosed.
+// board once at start under the team lock; a Disband closes it and the loop
+// returns ErrBoardClosed.
 // Cancellation returns ctx.Err().
 // All dispatches go to the captured board, never to a board recreated after
 // Disband. If the board is already closed when an all-terminal snapshot is
@@ -75,7 +86,11 @@ func RunLeaderLoop(ctx context.Context, t *Team, policy AssignPolicy) error {
 		return ErrLoopRunning
 	}
 	t.leaderLoopToken = token
+	board := t.boardLocked()
 	t.mu.Unlock()
+	if leaderLoopHook != nil {
+		leaderLoopHook()
+	}
 	defer func() {
 		t.mu.Lock()
 		if t.leaderLoopToken == token {
@@ -84,7 +99,6 @@ func RunLeaderLoop(ctx context.Context, t *Team, policy AssignPolicy) error {
 		t.mu.Unlock()
 	}()
 
-	board := t.Board()
 	for {
 		changed := board.Changes()
 		tasks := board.Tasks()
@@ -200,7 +214,11 @@ func RunWorkerLoop(ctx context.Context, t *Team, member string, handler TaskHand
 		return ErrLoopRunning
 	}
 	t.memberLoopTokens[member] = token
+	board := t.boardLocked()
 	t.mu.Unlock()
+	if workerLoopHook != nil {
+		workerLoopHook()
+	}
 	defer func() {
 		t.mu.Lock()
 		if t.memberLoopTokens[member] == token {
@@ -209,7 +227,6 @@ func RunWorkerLoop(ctx context.Context, t *Team, member string, handler TaskHand
 		t.mu.Unlock()
 	}()
 
-	board := t.Board()
 	memberDone := memberObj.done
 	type assignmentKey struct {
 		id      string
