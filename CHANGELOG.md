@@ -39,6 +39,17 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   tool call now force it there too, and fall back to `"auto"` when Gemini
   rejects the forced call.
 
+### Added — Daytona lease renewal on access
+
+- Daytona workspaces can opt into lifetime management with `Lease`. Construction
+  raises a shorter finite auto-stop interval and reads an optional TTL; operations
+  extend that TTL when due only if the new deadline would be later. `Lease: 0`
+  or `-1` leaves an attached sandbox provider-managed. Auto-pause workspaces,
+  disabled auto-stop intervals and longer provider settings are left alone, and
+  previous values are not restored. Confirmed renewal 404/410 returns
+  `workspace.ErrLeaseLost`; no background heartbeat or `Close` is included. See
+  [Daytona](docs/daytona.md).
+
 ### Added — Completed-reply checkpoint history
 
 - Opt in to bounded in-memory checkpoint revisions and fork one into a fresh
