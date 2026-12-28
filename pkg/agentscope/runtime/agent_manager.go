@@ -122,11 +122,13 @@ type AgentManager struct {
 
 	// Priority wait queue (opt-in via NewPriorityAgentManager). All fields
 	// are guarded by mu. queued is bounded by maxQueued; queueSeq breaks
-	// priority ties in spawn order.
+	// priority ties in spawn order. shuttingDown counts active StopAll calls;
+	// while positive, freed slots admit no queued executor.
 	queueEnabled bool
 	maxQueued    int
 	queued       []*queuedAgent
 	queueSeq     uint64
+	shuttingDown int
 }
 
 // queuedAgent is a background spawn waiting for a concurrency slot. cfg is a
@@ -301,8 +303,13 @@ func (am *AgentManager) admitQueued() {
 // admitQueuedLocked starts queued agents in priority order (highest priority
 // first, ties in spawn order) while concurrency slots are available. am.mu
 // must be held. A waiter whose parent context is already canceled is reaped as
-// Stopped without consuming a slot.
+// Stopped without consuming a slot. While StopAll is draining, nothing is
+// admitted: a slot freed by a stopped agent must not start an executor
+// StopAll is about to stop.
 func (am *AgentManager) admitQueuedLocked() {
+	if am.shuttingDown > 0 {
+		return
+	}
 	for len(am.queued) > 0 {
 		best := 0
 		for idx, waiter := range am.queued {
@@ -566,8 +573,16 @@ func (am *AgentManager) WaitAll(ctx context.Context) {
 	}
 }
 
-// StopAll cancels all running agents and removes all queued agents.
+// StopAll cancels all running agents and removes all queued agents. While it
+// drains, freed concurrency slots admit no queued executor, so an agent
+// queued when StopAll began is stopped without ever starting. Agents spawned
+// after the shutdown batch was collected are not stopped by it: they are
+// admitted once StopAll returns, and the manager stays usable.
 func (am *AgentManager) StopAll() {
+	am.mu.Lock()
+	am.shuttingDown++
+	am.mu.Unlock()
+
 	am.mu.RLock()
 	ids := make([]string, 0, len(am.agents))
 	for id, ma := range am.agents {
@@ -583,4 +598,9 @@ func (am *AgentManager) StopAll() {
 	for _, id := range ids {
 		_ = am.Stop(id)
 	}
+
+	am.mu.Lock()
+	am.shuttingDown--
+	am.admitQueuedLocked()
+	am.mu.Unlock()
 }

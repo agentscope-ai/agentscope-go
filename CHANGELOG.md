@@ -11,6 +11,19 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Sub-agent thinking budget, tool discoverability, and StopAll admission
+
+- `ForkSummary` sends `MaxTokens + Budget` when captured thinking has an explicit
+  budget, so a thinking budget at/above the peer cap no longer rejects Claude
+  pre-4.7 background summaries; the `MaxTokens` cap excludes an explicit thinking
+  budget. The Enable-without-Budget default-budget cache-miss limitation is
+  documented (RFC #315, A1/A2).
+- The `Agent` spawn tool's unknown-tool error lists the registered tool names, and
+  the description states a child gets no tools unless names are passed; a
+  `loop.Loop` built from `LoopOptions()` now forwards the agent's thinking config.
+- `StopAll` prevents admission while draining, so a queued executor is never
+  started mid-shutdown; a spawn arriving during the drain runs once after StopAll.
+
 ### Added — Agent thinking passthrough and sub-agent spawn controls
 
 - `ModelConfig.Thinking` forwards extended thinking / budget / reasoning effort /

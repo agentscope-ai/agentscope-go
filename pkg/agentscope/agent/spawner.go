@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	agentscope "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope"
@@ -25,10 +27,12 @@ type SpawnConfig struct {
 	Name         string
 	SystemPrompt string
 	Model        model.ChatModel
-	Tools        []tool.Tool
-	MaxIters     int
-	Timeout      time.Duration
-	Isolation    SpawnIsolation
+	// Tools is the child's whole toolkit; nil or empty leaves the child with
+	// no tools (the parent's toolkit is not inherited).
+	Tools     []tool.Tool
+	MaxIters  int
+	Timeout   time.Duration
+	Isolation SpawnIsolation
 }
 
 // SpawnResult is the outcome of a subagent execution.
@@ -45,9 +49,10 @@ type SpawnResult struct {
 }
 
 // Spawn creates a temporary subagent, runs it with the given task, and returns
-// the result. The subagent has its own state and toolkit but inherits the
-// parent's model if none is specified, along with the parent's thinking
-// config (a copy, so later parent changes do not affect a running child).
+// the result. The subagent has its own state and an empty toolkit — no tools
+// unless cfg.Tools lists them — but inherits the parent's model if none is
+// specified, along with the parent's thinking config (a copy, so later parent
+// changes do not affect a running child).
 //
 // Security: when the parent has a permission context, the child receives a
 // snapshot of it (rules, mode and working directories), so a tool denied in
@@ -169,8 +174,8 @@ func (a *UnifiedAgent) Spawn(ctx context.Context, cfg *SpawnConfig, task string)
 
 // AgentSpawner adapts a UnifiedAgent to the tool.Spawner interface so the spawn
 // tool can launch subagents of a parent agent. The subagent inherits the
-// parent's model and runs with its own context and a default toolkit unless
-// the spawn arguments override them: ModelResolver resolves the tool-layer
+// parent's model and runs with its own context and no tools unless the spawn
+// arguments pass tools: ModelResolver resolves the tool-layer
 // model name (tool.SpawnConfig.Model) to a runtime model instance, and Tools
 // resolves tool names (tool.SpawnConfig.Tools) to runtime tools. Both are
 // optional and opt-in; requesting an override without the matching resolver
@@ -199,9 +204,11 @@ type AgentSpawner struct {
 	ModelResolver func(name string) (model.ChatModel, error)
 
 	// Tools is a registry of named tools available to spawned subagents. A
-	// requested tool set replaces the subagent's default toolkit entirely.
-	// Names are deduplicated by the resolved tool's Name(); unknown names and
-	// nil entries are errors. A nil registry with requested tools is an error.
+	// requested tool set becomes the subagent's whole toolkit; without one the
+	// subagent has no tools. Names are deduplicated by the resolved tool's
+	// Name(); unknown names and nil entries are errors, and the unknown-name
+	// error lists the registry's available names. A nil registry with requested
+	// tools is an error.
 	Tools map[string]tool.Tool
 }
 
@@ -255,7 +262,7 @@ func (s AgentSpawner) Spawn(ctx context.Context, cfg *tool.SpawnConfig, task str
 
 // resolveOverrides turns the tool-layer model and tool names into runtime
 // instances. Empty overrides yield nil values, which UnifiedAgent.Spawn treats
-// as "inherit the parent model / default toolkit".
+// as "inherit the parent model / no tools".
 func (s AgentSpawner) resolveOverrides(cfg *tool.SpawnConfig) (model.ChatModel, []tool.Tool, error) {
 	var resolvedModel model.ChatModel
 	if cfg.Model != "" {
@@ -282,7 +289,7 @@ func (s AgentSpawner) resolveOverrides(cfg *tool.SpawnConfig) (model.ChatModel, 
 		for _, toolName := range cfg.Tools {
 			registered, ok := s.Tools[toolName]
 			if !ok {
-				return nil, nil, fmt.Errorf("agent spawner: unknown tool %q", toolName)
+				return nil, nil, fmt.Errorf("agent spawner: unknown tool %q (%s)", toolName, availableToolNames(s.Tools))
 			}
 			if registered == nil {
 				return nil, nil, fmt.Errorf("agent spawner: tool %q is registered as nil", toolName)
@@ -296,4 +303,18 @@ func (s AgentSpawner) resolveOverrides(cfg *tool.SpawnConfig) (model.ChatModel, 
 	}
 
 	return resolvedModel, resolvedTools, nil
+}
+
+// availableToolNames lists the registry's names for the unknown-tool error:
+// sorted and comma-separated, or a note that the registry is empty.
+func availableToolNames(registry map[string]tool.Tool) string {
+	if len(registry) == 0 {
+		return "no tools are registered"
+	}
+	names := make([]string, 0, len(registry))
+	for name := range registry {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return "available: " + strings.Join(names, ", ")
 }

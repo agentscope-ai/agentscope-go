@@ -188,18 +188,26 @@ type ModelConfig struct {
 	StreamIdleTimeout time.Duration
 
 	// Thinking configures extended thinking / reasoning effort on every model
-	// call in the reply loop. nil leaves the provider default. Each provider
-	// maps or ignores the fields per its own adapter.
+	// call in the reply loop and on loop.Loop runs built from
+	// UnifiedAgentRunner.LoopOptions(). nil leaves the provider default. Each
+	// provider maps or ignores the fields per its own adapter.
 	Thinking *ThinkingConfig
 }
 
 // ThinkingConfig carries the agent-level thinking/reasoning settings forwarded
-// to the model on every reply-loop call. Enable toggles extended thinking:
+// to the model on every reply-loop call and through UnifiedAgentRunner's loop
+// bridge. Enable toggles extended thinking:
 // nil leaves the provider default, true enables it and false disables it
 // explicitly. Budget sets the thinking token budget when positive and Enable
 // is explicitly true; it is ignored otherwise (the model layer only applies a
-// budget alongside an enabled toggle). ReasoningEffort and Level are passed
-// through as model.WithReasoningEffort / model.WithThinkingLevel when
+// budget alongside an enabled toggle). With Enable true and no Budget, each
+// adapter derives its own default from that call's max_tokens (Anthropic:
+// half the limit, at least 1024), so calls with different limits — a fork
+// summary with its own cap versus the main request — send different budgets;
+// Anthropic keys its prompt cache on the thinking settings, so such a fork
+// misses the main request's cache. Set an explicit Budget to keep the main
+// request and its forks on the same budget. ReasoningEffort and Level are
+// passed through as model.WithReasoningEffort / model.WithThinkingLevel when
 // non-empty, independently of Enable.
 type ThinkingConfig struct {
 	Enable          *bool

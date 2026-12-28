@@ -52,7 +52,8 @@ func (r *UnifiedAgentRunner) LoopOptions() []loop.Option {
 }
 
 // modelCallerAdapter implements loop.ModelCaller by delegating to the
-// agent's callModel method, which handles retries and fallback.
+// agent's callModel method, which handles retries and fallback. The agent's
+// thinking config is forwarded on every call, matching the reply loop.
 type modelCallerAdapter struct {
 	agent *UnifiedAgent
 }
@@ -62,6 +63,7 @@ func (m *modelCallerAdapter) Call(ctx context.Context, msgs []*message.Msg, tool
 	if len(tools) > 0 {
 		opts = append(opts, model.WithTools(tools))
 	}
+	opts = appendThinkingOptions(opts, m.agent.modelCfg.Thinking)
 	return m.agent.callModel(ctx, msgs, opts)
 }
 

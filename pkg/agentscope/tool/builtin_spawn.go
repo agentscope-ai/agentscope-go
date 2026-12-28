@@ -39,7 +39,7 @@ var spawnSchema = json.RawMessage(`{
 		"tools": {
 			"type": "array",
 			"items": {"type": "string"},
-			"description": "Optional names of tools to give the subagent, resolved by the host spawner; replaces the default toolkit when set"
+			"description": "Optional names of tools to give the subagent, resolved by the host spawner's registry; the subagent has no tools unless names are passed here. An unknown name fails with the available names listed."
 		}
 	},
 	"required": ["prompt"]
@@ -54,8 +54,8 @@ type Spawner interface {
 // SpawnConfig mirrors agent.SpawnConfig for the tool layer. Model and Tools
 // are names, not runtime instances: the Spawner resolves them (see
 // agent.AgentSpawner.ModelResolver and agent.AgentSpawner.Tools). Empty values
-// inherit the parent agent's model and default toolkit. MaxIters is
-// serializable and forwarded by the built-in adapter.
+// inherit the parent agent's model; empty Tools leaves the subagent with no
+// tools. MaxIters is serializable and forwarded by the built-in adapter.
 type SpawnConfig struct {
 	Name         string
 	SystemPrompt string
@@ -150,7 +150,7 @@ func SpawnTool(opts ...SpawnOption) Tool {
 	t := &spawnTool{
 		BaseTool: BaseTool{
 			ToolName:        "Agent",
-			ToolDescription: "Launch a subagent to handle a complex task. The subagent runs with its own context and returns the result.",
+			ToolDescription: "Launch a subagent to handle a complex task. The subagent runs with its own context and returns the result. It gets no tools by default: pass tools (names from the host spawner's registry; an unknown name fails with the available names listed) to give it a toolkit.",
 			ToolSchema:      spawnSchema,
 		},
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -242,9 +243,13 @@ func (s *ForkSnapshot) validLocked(state *AgentState) bool {
 
 // ForkRequest (EXPERIMENTAL) configures ForkSummary.
 type ForkRequest struct {
-	Prompt    string // the summary request, appended as a user message
-	Appendix  string // optional, appended after the prompt in the same message (e.g. the previous peer summary)
-	MaxTokens int    // output cap for each call; 0 sends none
+	Prompt   string // the summary request, appended as a user message
+	Appendix string // optional, appended after the prompt in the same message (e.g. the previous peer summary)
+	// MaxTokens is the output cap for each call, excluding an explicit
+	// thinking budget; 0 sends none. When the captured thinking enables an
+	// explicit Budget, the call's max_tokens is MaxTokens + Budget so the
+	// budget does not consume the cap.
+	MaxTokens int
 	// Validate checks a candidate. When it returns ok=false, feedback is sent
 	// as a follow-up user message in the same fork (after the assistant's
 	// answer, keeping the cached prefix) and the model rewrites, up to
@@ -295,16 +300,20 @@ const defaultForkRewriteFeedback = "The summary did not pass validation. Rewrite
 // snapshot's messages plus one user message holding req.Prompt (and
 // req.Appendix), sent with the snapshot's tool schemas, a tool choice of
 // "none" (or the captured one with req.KeepToolChoice) and
-// model.WithMaxTokens(req.MaxTokens) when positive. It calls the primary
+// a per-call max_tokens when req.MaxTokens is positive. It calls the primary
 // model's buffered Chat directly: not streaming, not through middleware and
 // never the fallback model (a different model breaks the cache and may have a
 // smaller window). Transient errors are retried with the reply loop's bounded
 // backoff. The captured thinking settings are replayed so the fork sends the
-// same thinking options as the main request. Note: pre-4.7 Claude rejects a
-// thinking budget >= the per-call max_tokens, so a fork with thinking enabled
-// and req.MaxTokens at or below the budget fails with the adapter's error;
-// raise MaxTokens or leave it zero (the adapter then grows its configured
-// limit to fit the budget).
+// same thinking options as the main request. When they enable an explicit
+// budget, the per-call max_tokens is req.MaxTokens + Budget so the budget
+// does not consume the output cap (pre-4.7 Claude requires budget <
+// max_tokens); with req.MaxTokens zero no per-call cap is sent and the
+// adapter grows its configured limit to fit the budget. With thinking enabled
+// and no explicit Budget the adapter derives a default budget from each
+// call's max_tokens, so a capped fork sends a different budget than the main
+// request and misses its prompt cache; set an explicit Budget to keep them
+// identical (see ThinkingConfig).
 //
 // The fork fails when a response holds tool calls (with KeepToolChoice, once
 // the rewrites run out), carries an error (a partial or incomplete response,
@@ -347,7 +356,14 @@ func (a *UnifiedAgent) ForkSummary(ctx context.Context, snap *ForkSnapshot, req 
 	opts = ApplyResponseFormat(opts, snap.responseFormat)
 	opts = appendThinkingOptions(opts, snap.thinking)
 	if req.MaxTokens > 0 {
-		opts = append(opts, model.WithMaxTokens(req.MaxTokens))
+		maxTokens := req.MaxTokens
+		if snap.thinking != nil && snap.thinking.Enable != nil && *snap.thinking.Enable && snap.thinking.Budget > 0 {
+			if req.MaxTokens > math.MaxInt-snap.thinking.Budget {
+				return nil, fmt.Errorf("agent: fork summary: max tokens %d plus thinking budget %d overflows", req.MaxTokens, snap.thinking.Budget)
+			}
+			maxTokens += snap.thinking.Budget
+		}
+		opts = append(opts, model.WithMaxTokens(maxTokens))
 	}
 
 	res := &ForkResult{}

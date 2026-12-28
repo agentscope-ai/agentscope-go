@@ -12,7 +12,8 @@ import (
 // A2). It captures the JSON-safe parts of SpawnConfig — a persona prompt and an
 // iteration budget — so a host can predefine subagents and spawn them by name.
 // Model and Tools are runtime instances, not part of a definition; the subagent
-// inherits the parent's model and a default toolkit.
+// inherits the parent's model and has no tools unless the spawn arguments pass
+// tools.
 type AgentDefinition struct {
 	Name         string `json:"name"`
 	Description  string `json:"description,omitempty"`
