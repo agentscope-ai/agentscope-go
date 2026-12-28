@@ -38,6 +38,10 @@ var lspSchema = json.RawMessage(`{
         "newName": {
             "type": "string",
             "description": "The new symbol name (rename only); returns the proposed edits without applying them"
+        },
+        "server": {
+            "type": "string",
+            "description": "Optional named language server (registered via WithLSPServer) to force routing; overrides language/workspace auto-detection"
         }
     },
     "required": ["operation", "filePath"]
@@ -45,10 +49,12 @@ var lspSchema = json.RawMessage(`{
 
 type lspTool struct {
 	BaseTool
-	mu      sync.Mutex
-	servers map[string]*lsp.Server
-	rootDir string
-	configs map[string]lsp.ServerConfig
+	mu           sync.Mutex
+	servers      map[string]*lsp.Server
+	rootDir      string
+	configs      map[string]lsp.ServerConfig
+	workspaces   []string
+	namedServers map[string]lsp.ServerConfig
 }
 
 type LSPOption func(*lspTool)
@@ -59,6 +65,21 @@ func WithLSPRootDir(dir string) LSPOption {
 
 func WithLSPServerConfig(lang string, cfg lsp.ServerConfig) LSPOption {
 	return func(t *lspTool) { t.configs[lang] = cfg }
+}
+
+// WithLSPWorkspaces registers additional workspace roots. A file is routed to
+// the longest registered root that contains it (rootDir participates too);
+// files outside every root fall back to rootDir. Each (root, language) pair
+// gets its own server instance.
+func WithLSPWorkspaces(dirs ...string) LSPOption {
+	return func(t *lspTool) { t.workspaces = append(t.workspaces, dirs...) }
+}
+
+// WithLSPServer registers a named server selectable via the "server" argument,
+// bypassing language/workspace auto-detection. Its RootDir defaults to rootDir
+// when empty.
+func WithLSPServer(name string, cfg lsp.ServerConfig) LSPOption {
+	return func(t *lspTool) { t.namedServers[name] = cfg }
 }
 
 var defaultLSPConfigs = map[string]lsp.ServerConfig{
@@ -98,8 +119,9 @@ func (t *lspTool) Execute(ctx context.Context, args map[string]any) (*ToolRespon
 	}
 	query, _ := args["query"].(string)
 	newName, _ := args["newName"].(string)
+	serverName, _ := args["server"].(string)
 
-	srv, err := t.getServer(ctx, filePath)
+	srv, err := t.getServer(ctx, filePath, serverName)
 	if err != nil {
 		return NewErrorResponse(err), nil
 	}
@@ -152,7 +174,7 @@ func (t *lspTool) Execute(ctx context.Context, args map[string]any) (*ToolRespon
 
 	case "codeActions":
 		rng := lsp.Range{Start: lsp.Position{Line: line, Character: char}, End: lsp.Position{Line: line, Character: char}}
-		actions, err := srv.CodeActions(ctx, filePath, rng, nil)
+		actions, err := srv.CodeActions(ctx, filePath, rng, codeActionDiagnostics(ctx, srv, filePath))
 		if err != nil {
 			return NewErrorResponse(fmt.Errorf("code actions: %w", err)), nil
 		}
@@ -173,29 +195,30 @@ func (t *lspTool) Execute(ctx context.Context, args map[string]any) (*ToolRespon
 	}
 }
 
-func (t *lspTool) getServer(ctx context.Context, filePath string) (*lsp.Server, error) {
-	lang := detectLang(filePath)
-	if lang == "" {
-		return nil, fmt.Errorf("unsupported file type: %s", filepath.Ext(filePath))
+// codeActionDiagnostics fetches the file's current diagnostics for the
+// codeActions operation: servers such as gopls only offer quick fixes when the
+// request context carries the diagnostics to fix. A pull-diagnostics failure
+// (e.g. a server without textDocument/diagnostic support) yields nil so
+// non-quickfix actions are still offered.
+func codeActionDiagnostics(ctx context.Context, srv *lsp.Server, filePath string) []lsp.Diagnostic {
+	diags, err := srv.Diagnostics(ctx, filePath)
+	if err != nil {
+		return nil
+	}
+	return diags
+}
+
+func (t *lspTool) getServer(ctx context.Context, filePath, serverName string) (*lsp.Server, error) {
+	key, cfg, err := t.route(filePath, serverName)
+	if err != nil {
+		return nil, err
 	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if srv, ok := t.servers[lang]; ok {
+	if srv, ok := t.servers[key]; ok {
 		return srv, nil
-	}
-
-	cfg, ok := t.configs[lang]
-	if !ok {
-		cfg, ok = defaultLSPConfigs[lang]
-	}
-	if !ok {
-		return nil, fmt.Errorf("no LSP server configured for language: %s", lang)
-	}
-
-	if cfg.RootDir == "" {
-		cfg.RootDir = t.rootDir
 	}
 
 	srv := lsp.NewServer(cfg)
@@ -203,8 +226,88 @@ func (t *lspTool) getServer(ctx context.Context, filePath string) (*lsp.Server, 
 		return nil, fmt.Errorf("start LSP server (%s): %w", cfg.Command, err)
 	}
 
-	t.servers[lang] = srv
+	t.servers[key] = srv
 	return srv, nil
+}
+
+// route selects the server key and config for a request without starting a
+// server. An explicit serverName selects a named server registered via
+// WithLSPServer. Otherwise the language is detected from the file and the
+// workspace root is the longest configured root containing the file (falling
+// back to rootDir), so files in different workspaces use distinct servers.
+// configs/workspaces/namedServers/rootDir are immutable after construction, so
+// route needs no lock.
+func (t *lspTool) route(filePath, serverName string) (string, lsp.ServerConfig, error) {
+	if serverName != "" {
+		cfg, ok := t.namedServers[serverName]
+		if !ok {
+			return "", lsp.ServerConfig{}, fmt.Errorf("no LSP server named %q", serverName)
+		}
+		if cfg.RootDir == "" {
+			cfg.RootDir = t.rootDir
+		}
+		return "server:" + serverName, cfg, nil
+	}
+
+	lang := detectLang(filePath)
+	if lang == "" {
+		return "", lsp.ServerConfig{}, fmt.Errorf("unsupported file type: %s", filepath.Ext(filePath))
+	}
+	cfg, ok := t.configs[lang]
+	if !ok {
+		cfg, ok = defaultLSPConfigs[lang]
+	}
+	if !ok {
+		return "", lsp.ServerConfig{}, fmt.Errorf("no LSP server configured for language: %s", lang)
+	}
+	root := cfg.RootDir
+	if root == "" {
+		root = t.workspaceFor(filePath)
+	}
+	cfg.RootDir = root
+	return root + "\x00" + lang, cfg, nil
+}
+
+// workspaceFor returns the longest configured workspace root that contains
+// filePath, or rootDir when none matches (preserving single-root behavior).
+func (t *lspTool) workspaceFor(filePath string) string {
+	file := filepath.Clean(filePath)
+	candidates := make([]string, 0, len(t.workspaces)+1)
+	if t.rootDir != "" {
+		candidates = append(candidates, t.rootDir)
+	}
+	candidates = append(candidates, t.workspaces...)
+
+	best := ""
+	bestLen := -1
+	for _, root := range candidates {
+		if root == "" {
+			continue
+		}
+		clean := filepath.Clean(root)
+		if pathWithin(file, clean) && len(clean) > bestLen {
+			best, bestLen = clean, len(clean)
+		}
+	}
+	if best == "" {
+		if t.rootDir != "" {
+			return filepath.Clean(t.rootDir)
+		}
+		return ""
+	}
+	return best
+}
+
+// pathWithin reports whether file is root itself or lies beneath it.
+func pathWithin(file, root string) bool {
+	if root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(root, file)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func (t *lspTool) Close() error {
@@ -246,8 +349,9 @@ func LSPTool(opts ...LSPOption) Tool {
 			ReadOnly:        true,
 			ConcurrencySafe: true,
 		},
-		servers: make(map[string]*lsp.Server),
-		configs: make(map[string]lsp.ServerConfig),
+		servers:      make(map[string]*lsp.Server),
+		configs:      make(map[string]lsp.ServerConfig),
+		namedServers: make(map[string]lsp.ServerConfig),
 	}
 	for _, opt := range opts {
 		opt(t)

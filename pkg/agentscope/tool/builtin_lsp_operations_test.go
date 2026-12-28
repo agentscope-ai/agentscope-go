@@ -129,7 +129,7 @@ func TestLSPToolNewOperations(t *testing.T) {
 	}{
 		{"diagnostics", map[string]any{"operation": "diagnostics", "filePath": f}, "1:1: error: undefined: x"},
 		{"codeActions", map[string]any{"operation": "codeActions", "filePath": f, "line": float64(1), "character": float64(1)}, "1. Organize imports (source.organizeImports)"},
-		{"rename", map[string]any{"operation": "rename", "filePath": f, "line": float64(1), "character": float64(1), "newName": "newName"}, "main.go: 1 edit(s)"},
+		{"rename", map[string]any{"operation": "rename", "filePath": f, "line": float64(1), "character": float64(1), "newName": "newName"}, `main.go:1:1-1:2: "newName"`},
 	}
 	for _, tc := range cases {
 		resp, err := tl.Execute(ctx, tc.args)

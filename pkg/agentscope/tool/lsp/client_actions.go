@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -117,32 +118,48 @@ func FormatCodeActions(actions []CodeAction) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// FormatWorkspaceEdit summarizes a rename/edit as per-file edit counts and the
-// replacement text, without applying it.
+// FormatWorkspaceEdit renders a rename/edit preview as one line per text edit:
+//
+//	path:startLine:startCol-endLine:endCol: "newText"
+//
+// Positions are 1-based and newText is quoted (escapes newlines), so each
+// change can be reviewed and applied individually. DocumentChanges is
+// preferred when present (per the LSP spec); otherwise Changes is used with
+// files sorted for a deterministic preview. Entries without a document URI
+// (e.g. resource operations) are skipped. Nothing is applied.
 func FormatWorkspaceEdit(edit *WorkspaceEdit) string {
 	if edit == nil {
 		return "No edits."
 	}
-	counts := map[string]int{}
-	var order []string
-	add := func(uri string, n int) {
-		if _, ok := counts[uri]; !ok {
-			order = append(order, uri)
+	var b strings.Builder
+	if len(edit.DocumentChanges) > 0 {
+		for _, dc := range edit.DocumentChanges {
+			if dc.TextDocument.URI == "" {
+				continue
+			}
+			writeTextEdits(&b, dc.TextDocument.URI, dc.Edits)
 		}
-		counts[uri] += n
+	} else {
+		uris := make([]string, 0, len(edit.Changes))
+		for uri := range edit.Changes {
+			uris = append(uris, uri)
+		}
+		slices.Sort(uris)
+		for _, uri := range uris {
+			writeTextEdits(&b, uri, edit.Changes[uri])
+		}
 	}
-	for uri, edits := range edit.Changes {
-		add(uri, len(edits))
-	}
-	for _, dc := range edit.DocumentChanges {
-		add(dc.TextDocument.URI, len(dc.Edits))
-	}
-	if len(order) == 0 {
+	if b.Len() == 0 {
 		return "No edits."
 	}
-	var b strings.Builder
-	for _, uri := range order {
-		fmt.Fprintf(&b, "%s: %d edit(s)\n", uriToFile(uri), counts[uri])
-	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func writeTextEdits(b *strings.Builder, uri string, edits []TextEdit) {
+	path := uriToFile(uri)
+	for _, te := range edits {
+		fmt.Fprintf(b, "%s:%d:%d-%d:%d: %q\n", path,
+			te.Range.Start.Line+1, te.Range.Start.Character+1,
+			te.Range.End.Line+1, te.Range.End.Character+1, te.NewText)
+	}
 }

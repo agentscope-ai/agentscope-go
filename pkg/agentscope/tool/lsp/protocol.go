@@ -18,6 +18,7 @@ type ServerCapabilities struct {
 	HoverProvider           any `json:"hoverProvider,omitempty"`
 	DocumentSymbolProvider  any `json:"documentSymbolProvider,omitempty"`
 	WorkspaceSymbolProvider any `json:"workspaceSymbolProvider,omitempty"`
+	TextDocumentSync        any `json:"textDocumentSync,omitempty"`
 }
 
 type Position struct {
@@ -46,6 +47,21 @@ type TextDocumentPositionParams struct {
 
 type DidOpenTextDocumentParams struct {
 	TextDocument TextDocumentItem `json:"textDocument"`
+}
+
+// DidChangeTextDocumentParams is the notification payload for
+// textDocument/didChange. This client uses full-document sync: each change
+// event carries the complete new text.
+type DidChangeTextDocumentParams struct {
+	TextDocument   VersionedTextDocumentIdentifier  `json:"textDocument"`
+	ContentChanges []TextDocumentContentChangeEvent `json:"contentChanges"`
+}
+
+// TextDocumentContentChangeEvent replaces the whole document when Range is
+// nil (full sync, the only mode this client sends).
+type TextDocumentContentChangeEvent struct {
+	Range *Range `json:"range,omitempty"`
+	Text  string `json:"text"`
 }
 
 type TextDocumentItem struct {

@@ -122,13 +122,69 @@ func TestFormatCodeActions(t *testing.T) {
 
 func TestFormatWorkspaceEdit(t *testing.T) {
 	edit := &WorkspaceEdit{Changes: map[string][]TextEdit{
-		"file:///test/main.go": {{NewText: "x"}},
+		"file:///test/main.go": {{Range: Range{Start: Position{Line: 0, Character: 5}, End: Position{Line: 0, Character: 8}}, NewText: "x"}},
 	}}
 	out := FormatWorkspaceEdit(edit)
-	if !strings.Contains(out, "main.go: 1 edit(s)") {
-		t.Fatalf("unexpected format: %q", out)
+	want := `/test/main.go:1:6-1:9: "x"`
+	if out != want {
+		t.Fatalf("FormatWorkspaceEdit = %q, want %q", out, want)
 	}
 	if FormatWorkspaceEdit(nil) != "No edits." {
 		t.Fatal("nil edit message")
+	}
+	if FormatWorkspaceEdit(&WorkspaceEdit{}) != "No edits." {
+		t.Fatal("empty edit message")
+	}
+}
+
+// TestFormatWorkspaceEditPerEditLines verifies every edit is rendered with its
+// position and replacement text (not just a count), in deterministic file
+// order.
+func TestFormatWorkspaceEditPerEditLines(t *testing.T) {
+	edit := &WorkspaceEdit{
+		Changes: map[string][]TextEdit{
+			"file:///test/b.go": {
+				{Range: Range{Start: Position{Line: 4, Character: 1}, End: Position{Line: 4, Character: 4}}, NewText: "renamed"},
+			},
+			"file:///test/a.go": {
+				{Range: Range{Start: Position{Line: 0, Character: 5}, End: Position{Line: 0, Character: 8}}, NewText: "renamed"},
+				{Range: Range{Start: Position{Line: 9, Character: 0}, End: Position{Line: 9, Character: 3}}, NewText: "renamed"},
+			},
+		},
+	}
+	want := strings.Join([]string{
+		`/test/a.go:1:6-1:9: "renamed"`,
+		`/test/a.go:10:1-10:4: "renamed"`,
+		`/test/b.go:5:2-5:5: "renamed"`,
+	}, "\n")
+	if out := FormatWorkspaceEdit(edit); out != want {
+		t.Fatalf("FormatWorkspaceEdit =\n%s\nwant\n%s", out, want)
+	}
+}
+
+// TestFormatWorkspaceEditDocumentChanges verifies the versioned form is
+// preferred when both forms are present, and that URI-less entries (resource
+// operations decoded as zero-value text edits) are skipped.
+func TestFormatWorkspaceEditDocumentChanges(t *testing.T) {
+	edit := &WorkspaceEdit{
+		Changes: map[string][]TextEdit{
+			"file:///test/ignored.go": {{NewText: "should not appear"}},
+		},
+		DocumentChanges: []TextDocumentEdit{
+			{},
+			{
+				TextDocument: VersionedTextDocumentIdentifier{URI: "file:///test/c.go", Version: 3},
+				Edits: []TextEdit{
+					{Range: Range{Start: Position{Line: 2, Character: 2}, End: Position{Line: 3, Character: 6}}, NewText: "multi\nline"},
+				},
+			},
+		},
+	}
+	want := `/test/c.go:3:3-4:7: "multi\nline"`
+	if out := FormatWorkspaceEdit(edit); out != want {
+		t.Fatalf("FormatWorkspaceEdit = %q, want %q", out, want)
+	}
+	if out := FormatWorkspaceEdit(&WorkspaceEdit{DocumentChanges: []TextDocumentEdit{{}}}); out != "No edits." {
+		t.Fatalf("URI-less documentChanges = %q, want No edits.", out)
 	}
 }

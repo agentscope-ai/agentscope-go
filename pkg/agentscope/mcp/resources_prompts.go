@@ -6,17 +6,16 @@ import (
 	"fmt"
 )
 
-// ListResources queries the MCP server for available resources (resources/list).
+// ListResources queries the MCP server for available resources
+// (resources/list), following pagination cursors to exhaustion.
 func (c *StdioClient) ListResources(ctx context.Context) ([]Resource, error) {
-	result, err := c.call(ctx, "resources/list", nil)
-	if err != nil {
-		return nil, err
-	}
-	var r resourceListResult
-	if err := json.Unmarshal(result, &r); err != nil {
-		return nil, fmt.Errorf("mcp stdio: parse resources: %w", err)
-	}
-	return r.Resources, nil
+	return listAllPages(ctx, c.call, "resources/list", func(raw json.RawMessage) ([]Resource, string, error) {
+		var r resourceListResult
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, "", fmt.Errorf("mcp stdio: parse resources: %w", err)
+		}
+		return r.Resources, r.NextCursor, nil
+	})
 }
 
 // ReadResource reads a resource's contents by URI (resources/read).
@@ -32,17 +31,16 @@ func (c *StdioClient) ReadResource(ctx context.Context, uri string) ([]ResourceC
 	return r.Contents, nil
 }
 
-// ListPrompts queries the MCP server for available prompts (prompts/list).
+// ListPrompts queries the MCP server for available prompts (prompts/list),
+// following pagination cursors to exhaustion.
 func (c *StdioClient) ListPrompts(ctx context.Context) ([]Prompt, error) {
-	result, err := c.call(ctx, "prompts/list", nil)
-	if err != nil {
-		return nil, err
-	}
-	var r promptListResult
-	if err := json.Unmarshal(result, &r); err != nil {
-		return nil, fmt.Errorf("mcp stdio: parse prompts: %w", err)
-	}
-	return r.Prompts, nil
+	return listAllPages(ctx, c.call, "prompts/list", func(raw json.RawMessage) ([]Prompt, string, error) {
+		var r promptListResult
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, "", fmt.Errorf("mcp stdio: parse prompts: %w", err)
+		}
+		return r.Prompts, r.NextCursor, nil
+	})
 }
 
 // GetPrompt renders a prompt by name with the given arguments (prompts/get).
@@ -58,17 +56,16 @@ func (c *StdioClient) GetPrompt(ctx context.Context, name string, arguments map[
 	return &r, nil
 }
 
-// ListResources queries the MCP server for available resources (resources/list).
+// ListResources queries the MCP server for available resources
+// (resources/list), following pagination cursors to exhaustion.
 func (c *HttpClient) ListResources(ctx context.Context) ([]Resource, error) {
-	result, err := c.call(ctx, "resources/list", nil)
-	if err != nil {
-		return nil, err
-	}
-	var r resourceListResult
-	if err := json.Unmarshal(result, &r); err != nil {
-		return nil, fmt.Errorf("mcp http: parse resources: %w", err)
-	}
-	return r.Resources, nil
+	return listAllPages(ctx, c.call, "resources/list", func(raw json.RawMessage) ([]Resource, string, error) {
+		var r resourceListResult
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, "", fmt.Errorf("mcp http: parse resources: %w", err)
+		}
+		return r.Resources, r.NextCursor, nil
+	})
 }
 
 // ReadResource reads a resource's contents by URI (resources/read).
@@ -84,17 +81,16 @@ func (c *HttpClient) ReadResource(ctx context.Context, uri string) ([]ResourceCo
 	return r.Contents, nil
 }
 
-// ListPrompts queries the MCP server for available prompts (prompts/list).
+// ListPrompts queries the MCP server for available prompts (prompts/list),
+// following pagination cursors to exhaustion.
 func (c *HttpClient) ListPrompts(ctx context.Context) ([]Prompt, error) {
-	result, err := c.call(ctx, "prompts/list", nil)
-	if err != nil {
-		return nil, err
-	}
-	var r promptListResult
-	if err := json.Unmarshal(result, &r); err != nil {
-		return nil, fmt.Errorf("mcp http: parse prompts: %w", err)
-	}
-	return r.Prompts, nil
+	return listAllPages(ctx, c.call, "prompts/list", func(raw json.RawMessage) ([]Prompt, string, error) {
+		var r promptListResult
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return nil, "", fmt.Errorf("mcp http: parse prompts: %w", err)
+		}
+		return r.Prompts, r.NextCursor, nil
+	})
 }
 
 // GetPrompt renders a prompt by name with the given arguments (prompts/get).
