@@ -22,6 +22,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   interface is unchanged, so existing implementations are not broken
   (RFC #315, A5).
 
+### Fixed — LSP multi-workspace routing on Windows
+
+- `LSP` workspace containment (`WithLSPWorkspaces` / `workspaceFor`) now falls
+  back to `os.SameFile` identity when the lexical path check fails, so a file
+  addressed through a Windows 8.3 short name, different case, or a
+  symlink/junction alias still routes to the registered workspace instead of
+  falling back to `rootDir`. Lexical (POSIX) routing is unchanged; the fallback
+  only adds matches for genuinely identical directories (#325).
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,

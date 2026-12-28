@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -298,16 +299,45 @@ func (t *lspTool) workspaceFor(filePath string) string {
 	return best
 }
 
-// pathWithin reports whether file is root itself or lies beneath it.
+// pathWithin reports whether file is root itself or lies beneath it. The
+// lexical check decides when both paths spell the root the same way; when it
+// fails, sameFileWithin retries by filesystem identity so a root addressed
+// through a Windows 8.3 short name, different case, or a symlink/junction alias
+// still matches. The fallback only adds matches for genuinely identical
+// directories, so lexical (POSIX) routing is unchanged.
 func pathWithin(file, root string) bool {
 	if root == "" {
 		return false
 	}
 	rel, err := filepath.Rel(root, file)
-	if err != nil {
+	if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
+		return true
+	}
+	return sameFileWithin(file, root)
+}
+
+// sameFileWithin reports whether file is root or lies beneath it when the two
+// spell the same directory differently. It walks file's ancestors comparing
+// os.SameFile identity against root, which resolves Windows 8.3 short vs long
+// names, case and separator differences, and symlink/junction aliases on every
+// platform. A root that does not exist or is not a directory never matches, so
+// uncreated roots keep their purely-lexical behavior.
+func sameFileWithin(file, root string) bool {
+	rootInfo, err := os.Stat(root)
+	if err != nil || !rootInfo.IsDir() {
 		return false
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	dir := filepath.Clean(file)
+	for {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, rootInfo) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 func (t *lspTool) Close() error {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,18 +153,18 @@ func TestLSPTool_MultiWorkspaceRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hover A: %v", err)
 	}
-	textA := lspResponseText(t, respA)
-	if !strings.Contains(textA, wsA) || strings.Contains(textA, wsB) {
-		t.Fatalf("fileA routed wrong: %q (wsA=%s wsB=%s)", textA, wsA, wsB)
+	rootA := hoverRootDir(t, respA)
+	if !sameDir(t, rootA, wsA) || sameDir(t, rootA, wsB) {
+		t.Fatalf("fileA routed wrong: root=%q (wsA=%s wsB=%s)", rootA, wsA, wsB)
 	}
 
 	respB, err := tl.Execute(ctx, map[string]any{"operation": "hover", "filePath": fileB, "line": float64(1), "character": float64(1)})
 	if err != nil {
 		t.Fatalf("hover B: %v", err)
 	}
-	textB := lspResponseText(t, respB)
-	if !strings.Contains(textB, wsB) || strings.Contains(textB, wsA) {
-		t.Fatalf("fileB routed wrong: %q (wsA=%s wsB=%s)", textB, wsA, wsB)
+	rootB := hoverRootDir(t, respB)
+	if !sameDir(t, rootB, wsB) || sameDir(t, rootB, wsA) {
+		t.Fatalf("fileB routed wrong: root=%q (wsA=%s wsB=%s)", rootB, wsA, wsB)
 	}
 
 	if got := len(tl.(*lspTool).servers); got != 2 {
@@ -196,18 +197,92 @@ func TestLSPTool_ExplicitServerSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auto hover: %v", err)
 	}
-	if text := lspResponseText(t, auto); !strings.Contains(text, ws) {
-		t.Fatalf("auto routing = %q, want workspace %s", text, ws)
+	if root := hoverRootDir(t, auto); !sameDir(t, root, ws) {
+		t.Fatalf("auto routing root = %q, want workspace %s", root, ws)
 	}
 
 	explicit, err := tl.Execute(ctx, map[string]any{"operation": "hover", "filePath": file, "line": float64(1), "character": float64(1), "server": "custom"})
 	if err != nil {
 		t.Fatalf("explicit hover: %v", err)
 	}
-	if text := lspResponseText(t, explicit); !strings.Contains(text, customRoot) {
-		t.Fatalf("explicit routing = %q, want custom root %s", text, customRoot)
+	if root := hoverRootDir(t, explicit); !sameDir(t, root, customRoot) {
+		t.Fatalf("explicit routing root = %q, want custom root %s", root, customRoot)
 	}
 	if _, ok := tl.(*lspTool).servers["server:custom"]; !ok {
 		t.Fatalf("expected a server:custom entry, servers = %v", tl.(*lspTool).servers)
+	}
+}
+
+// hoverRootDir extracts the rootUri the fake server echoes in a hover result
+// and converts it to a native path. Assertions then compare directories rather
+// than a file:// URI (forward slashes, percent-encoding) against a native path
+// that on Windows may be an 8.3 short name with backslashes.
+func hoverRootDir(t *testing.T, resp *ToolResponse) string {
+	t.Helper()
+	text := lspResponseText(t, resp)
+	uri, ok := strings.CutPrefix(text, "root=")
+	if !ok {
+		t.Fatalf("hover result = %q, want root=<uri>", text)
+	}
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("parse root uri %q: %v", uri, err)
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return filepath.FromSlash(`\\` + u.Host + u.Path)
+	}
+	path := u.Path
+	if len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+		path = path[1:]
+	}
+	return filepath.FromSlash(path)
+}
+
+// sameDir reports whether two existing paths address the same directory,
+// tolerating Windows 8.3/case/separator aliases via os.SameFile.
+func sameDir(t *testing.T, a, b string) bool {
+	t.Helper()
+	ai, err := os.Stat(a)
+	if err != nil {
+		t.Fatalf("stat %q: %v", a, err)
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		t.Fatalf("stat %q: %v", b, err)
+	}
+	return os.SameFile(ai, bi)
+}
+
+// TestLSPTool_WorkspaceAliasRouting verifies that a file addressed through the
+// real path still routes to a workspace registered under a symlink alias of
+// that directory, instead of falling back to rootDir. It exercises the
+// os.SameFile containment fallback on POSIX and fails under a purely lexical
+// comparison.
+func TestLSPTool_WorkspaceAliasRouting(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	fallback := filepath.Join(base, "fallback")
+	tl := LSPTool(
+		WithLSPRootDir(fallback),
+		WithLSPWorkspaces(alias),
+		WithLSPServerConfig("go", lsp.ServerConfig{Command: "x"}),
+	).(*lspTool)
+
+	key, cfg, err := tl.route(filepath.Join(real, "main.go"), "")
+	if err != nil {
+		t.Fatalf("route: %v", err)
+	}
+	if want := filepath.Clean(alias); cfg.RootDir != want {
+		t.Fatalf("alias routing root = %q, want %q", cfg.RootDir, want)
+	}
+	if want := filepath.Clean(alias) + "\x00go"; key != want {
+		t.Fatalf("alias routing key = %q, want %q", key, want)
 	}
 }
