@@ -407,11 +407,13 @@ func TestDeleteScheduleRouteDurableFailure(t *testing.T) {
 		t.Fatalf("the 500 body must explain the durability failure, got %q", w.Body.String())
 	}
 
-	// Unknown ids keep the idempotent 204.
+	// An unknown id cannot be confirmed deleted while the store is failing:
+	// it may be a persisted row Restore never loaded (e.g. paused), so the
+	// delete must report the durability failure, not a silent 204.
 	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/schedule/unknown", nil))
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("unknown id: status = %d, want 204", w.Code)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("unknown id with a failing store: status = %d, want 500", w.Code)
 	}
 }
 
@@ -434,6 +436,13 @@ func TestDeleteScheduleRouteSuccess(t *testing.T) {
 	}
 	if _, ok := store.recs[rec.ID]; ok {
 		t.Fatal("a successful delete must remove the row")
+	}
+
+	// Unknown ids keep the idempotent 204 when the store confirms the no-op.
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/schedule/unknown", nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("unknown id: status = %d, want 204", w.Code)
 	}
 }
 

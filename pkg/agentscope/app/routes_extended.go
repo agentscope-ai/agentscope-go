@@ -380,7 +380,9 @@ func (a *App) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		// Unknown ids keep the idempotent 204.
+		// Cancel returns nil (unknown ids are an idempotent no-op once the
+		// store confirms the delete) or a *ScheduleDeleteError; any other
+		// error keeps the idempotent 204.
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

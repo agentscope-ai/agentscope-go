@@ -23,6 +23,9 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   what happens to triggers missed during downtime (`skip` by default, or
   `fire_once`). A failed store delete during `Cancel` is returned as a
   `*ScheduleDeleteError` (HTTP 500), not reported as a successful cancellation.
+  `Cancel` also deletes the persisted row of a schedule with no in-memory
+  record (e.g. a paused schedule after a restart, which `Restore` does not
+  re-arm), so a 204 delete is durable; unknown IDs stay an idempotent no-op.
 - `runtime.CommandHook` executes shell commands configured in settings
   (`config.HookConfig`) on session events, with a JSON payload on stdin and a
   per-command timeout; a non-zero exit blocks the turn, or a tool call executed
@@ -32,7 +35,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   interpolation, and the payload variable degrades to a marker when the
   envelope exceeds the platform environment-entry limit. Commands can opt into
   async execution (`async`) and a failure circuit breaker (`failure_threshold`,
-  `cooldown`). `RegisterCommandHooks` bridges settings hooks to a
+  `cooldown`). The breaker counts only infrastructure failures (timeouts,
+  commands that could not start, signal deaths): a non-zero exit is a
+  decision, so a `pre_turn`/`pre_tool_use` guard that denies by exiting
+  non-zero keeps blocking by default instead of being skipped fail-open after
+  repeated denials. `RegisterCommandHooks` bridges settings hooks to a
   `SessionHookManager`, and `SessionEngineConfig.Hooks` auto-registers them
   (RFC #315, A3). `budget_warning` is rejected by the command-hook constructors
   because nothing fires it automatically yet. Commands run with the host

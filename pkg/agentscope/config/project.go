@@ -48,10 +48,14 @@ type HookConfig struct {
 	// block the turn/tool.
 	Async bool `json:"async,omitempty"`
 
-	// FailureThreshold is the number of consecutive command failures that
+	// FailureThreshold is the number of consecutive infrastructure failures
+	// (a timeout, a command that could not start, or a death by signal) that
 	// open a circuit breaker, skipping the command fail-open for Cooldown
-	// seconds before a half-open retry. 0 uses the default (3); a negative
-	// value disables the breaker so every failure keeps surfacing.
+	// seconds before a half-open retry. A non-zero exit is a decision, not an
+	// infrastructure failure: it never opens the breaker, so a pre_turn /
+	// pre_tool_use guard that denies by exiting non-zero keeps blocking by
+	// default. 0 uses the default (3); a negative value disables the breaker
+	// so every failure keeps surfacing.
 	FailureThreshold int `json:"failure_threshold,omitempty"`
 
 	// Cooldown is how long the circuit stays open before a half-open retry,

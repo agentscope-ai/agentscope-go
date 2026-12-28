@@ -63,20 +63,33 @@ const maxHookOutputBytes = 8 << 10
 // around its loop's ToolExecutor). Commands for one event run in configuration
 // order.
 //
-// Failure circuit breaker: after FailureThreshold consecutive failures
-// (default 3) a command's circuit opens and the command is skipped fail-open
-// for Cooldown seconds (default 30): On returns nil for it and the chain
-// continues, so a repeatedly failing blocking pre_tool_use hook STOPS
-// blocking. After the cooldown one half-open trial run is allowed; its success
-// closes the circuit, its failure re-opens it for another cooldown. Any success
-// resets the consecutive-failure count. A negative FailureThreshold disables
-// the breaker. State transitions follow completion order under concurrency.
+// Failure circuit breaker: after FailureThreshold consecutive infrastructure
+// failures (default 3) a command's circuit opens and the command is skipped
+// fail-open for Cooldown seconds (default 30): On returns nil for it and the
+// chain continues. An infrastructure failure is a run that says nothing about
+// the event: the command timed out, could not start, or died from a signal.
+// A non-zero exit is a DECISION, not a failure — for a blocking pre_turn /
+// pre_tool_use hook it is a denial — so it keeps surfacing and never opens the
+// circuit: a denying guard keeps blocking no matter how often it denies (a
+// missing command also keeps blocking, since the shell reports it as a
+// non-zero exit). Any run that completes, success or decision, resets the
+// consecutive-failure count. After the cooldown one half-open trial run is
+// allowed; a completed trial closes the circuit, another infrastructure
+// failure re-opens it for a fresh cooldown. A negative FailureThreshold
+// disables the breaker. State transitions follow completion order under
+// concurrency.
+//
+// The breaker still fails open on infrastructure failures, including for
+// blocking events: a guard command that keeps timing out is skipped during
+// the cooldown. A guard that must run on every call needs a generous timeout
+// and/or a negative failure_threshold.
 //
 // Async commands (HookConfig.Async) run fire-and-forget: On launches them and
 // returns without waiting, so their failures never surface to Fire and an
-// async pre_turn/pre_tool_use command cannot block. Async runs still feed the
-// circuit breaker, are bounded by the same per-command timeout, and are capped
-// at maxAsyncHookRuns in flight per command (excess runs are dropped fail-open).
+// async pre_turn/pre_tool_use command cannot block. Async infrastructure
+// failures still feed the circuit breaker; async runs are bounded by the same
+// per-command timeout and are capped at maxAsyncHookRuns in flight per command
+// (excess runs are dropped fail-open).
 // An async command does not order itself against later commands in the chain.
 //
 // The SessionHook.On interface carries no context, so a running command is not
@@ -115,8 +128,8 @@ type commandSpec struct {
 // an empty command, and on HookBudgetWarning: nothing fires that event
 // automatically yet, so a command hook registered for it would never run.
 // A Timeout <= 0 uses the 30s default, a FailureThreshold of 0 uses the default
-// of 3 consecutive failures (negative disables the breaker), and a Cooldown <= 0
-// uses the 30s default.
+// of 3 consecutive infrastructure failures (negative disables the breaker),
+// and a Cooldown <= 0 uses the 30s default.
 func NewCommandHook(event SessionHookEvent, cmds []config.HookConfig) (*CommandHook, error) {
 	if event == HookBudgetWarning {
 		return nil, fmt.Errorf("runtime: %s has no automatic firing point yet; a command hook for it would never run", event)
@@ -170,13 +183,13 @@ func (h *CommandHook) On(event SessionHookEvent, payload any) error {
 		}
 		if spec.async {
 			go func() {
-				runErr := runHookCommand(event, spec, body)
-				spec.done(runErr == nil, probe, h.now())
+				outcome, _ := runHookCommand(event, spec, body)
+				spec.done(outcome, probe, h.now())
 			}()
 			continue
 		}
-		runErr := runHookCommand(event, spec, body)
-		spec.done(runErr == nil, probe, h.now())
+		outcome, runErr := runHookCommand(event, spec, body)
+		spec.done(outcome, probe, h.now())
 		if runErr != nil {
 			return runErr
 		}
@@ -207,9 +220,10 @@ func (spec *commandSpec) start(now time.Time) (run bool, probe bool) {
 	return true, probe
 }
 
-// done records a run's outcome, closing the circuit on success and (re-)opening
-// it once the consecutive-failure threshold is reached.
-func (spec *commandSpec) done(ok bool, probe bool, now time.Time) {
+// done records a run's outcome. A completed run — success or decision — closes
+// the circuit: the command demonstrably still runs. Only infrastructure
+// failures count toward (re-)opening it at the consecutive-failure threshold.
+func (spec *commandSpec) done(outcome hookRunOutcome, probe bool, now time.Time) {
 	spec.mu.Lock()
 	defer spec.mu.Unlock()
 	if spec.async {
@@ -221,7 +235,7 @@ func (spec *commandSpec) done(ok bool, probe bool, now time.Time) {
 	if spec.failureThreshold <= 0 {
 		return
 	}
-	if ok {
+	if outcome != hookRunInfraFailure {
 		spec.failures = 0
 		return
 	}
@@ -248,7 +262,30 @@ func hookPayloadEnvValue(body []byte) string {
 		len(body), maxHookEnvEntryBytes)
 }
 
-func runHookCommand(event SessionHookEvent, spec *commandSpec, body []byte) error {
+// hookRunOutcome classifies a finished command run for the circuit breaker.
+type hookRunOutcome int
+
+const (
+	// hookRunSuccess: the command ran and exited zero.
+	hookRunSuccess hookRunOutcome = iota
+	// hookRunDecision: the command ran to completion and exited non-zero.
+	// That is a verdict on the event (a denial for a blocking hook), not an
+	// infrastructure failure: it must keep surfacing and never opens the
+	// breaker.
+	hookRunDecision
+	// hookRunInfraFailure: the run says nothing about the event — the command
+	// timed out, could not start, or died from a signal. Only these feed the
+	// breaker.
+	hookRunInfraFailure
+)
+
+// runHookCommand runs one command and classifies the outcome for the breaker.
+// A run that completed with a non-zero exit status is a decision (the shell
+// reports a missing command as exit 127, which therefore keeps blocking);
+// timeouts, start failures and signal deaths are infrastructure failures.
+// The timeout check comes first because a timeout kill reports as a signal on
+// Unix but as a plain non-zero exit on Windows.
+func runHookCommand(event SessionHookEvent, spec *commandSpec, body []byte) (hookRunOutcome, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), spec.timeout)
 	defer cancel()
 	cmd := hookShellCommand(ctx, spec.command)
@@ -260,14 +297,19 @@ func runHookCommand(event SessionHookEvent, spec *commandSpec, body []byte) erro
 	out := &cappedBuffer{limit: maxHookOutputBytes}
 	cmd.Stdout = out
 	cmd.Stderr = out
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(out.String())
-		if msg != "" {
-			return fmt.Errorf("runtime: %s hook %q failed: %w: %s", event, spec.command, err, msg)
-		}
-		return fmt.Errorf("runtime: %s hook %q failed: %w", event, spec.command, err)
+	runErr := cmd.Run()
+	if runErr == nil {
+		return hookRunSuccess, nil
 	}
-	return nil
+	outcome := hookRunInfraFailure
+	if ctx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() != 0 {
+		outcome = hookRunDecision
+	}
+	msg := strings.TrimSpace(out.String())
+	if msg != "" {
+		return outcome, fmt.Errorf("runtime: %s hook %q failed: %w: %s", event, spec.command, runErr, msg)
+	}
+	return outcome, fmt.Errorf("runtime: %s hook %q failed: %w", event, spec.command, runErr)
 }
 
 // cappedBuffer captures up to limit bytes and silently discards the rest, while

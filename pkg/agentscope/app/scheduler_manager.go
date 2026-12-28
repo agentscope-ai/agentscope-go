@@ -424,10 +424,10 @@ func (m *SchedulerManager) forgetTask(taskID string) {
 	}
 }
 
-// ScheduleDeleteError reports that Cancel stopped a schedule in memory but
-// could not remove its persisted row. The cancellation is not durable: the
-// store may still hold an active row that a later Restore would re-arm, so
-// callers must surface the failure (e.g. HTTP 500, not 204) and retry.
+// ScheduleDeleteError reports that Cancel could not remove a schedule's
+// persisted row. The cancellation is not durable: the store may still hold an
+// active row that a later Restore would re-arm, so callers must surface the
+// failure (e.g. HTTP 500, not 204) and retry.
 type ScheduleDeleteError struct {
 	ID  string
 	Err error
@@ -440,24 +440,32 @@ func (e *ScheduleDeleteError) Error() string {
 // Unwrap exposes the underlying store error.
 func (e *ScheduleDeleteError) Unwrap() error { return e.Err }
 
-// Cancel cancels a scheduled task.
+// Cancel cancels a scheduled task and removes its persisted row.
 //
 // The store delete runs under the entry lock, ordered against the fire
 // callback's persist, so a fire completing concurrently cannot re-save a
 // record this Cancel already removed. A failed delete is returned as a
 // *ScheduleDeleteError: the in-memory chain is still torn down, but the
 // cancellation is not durable and the caller must not report success.
+//
+// An ID with no in-memory record is not an error: Restore only re-arms active
+// schedules, so a paused (or otherwise non-active) persisted row has no entry
+// here. The stored row is still deleted — nothing is armed, so nothing needs
+// re-arming or tearing down — and a truly unknown ID stays an idempotent no-op.
 func (m *SchedulerManager) Cancel(ctx context.Context, id string) error {
 	m.mu.RLock()
 	entry, ok := m.records[id]
-	m.mu.RUnlock()
-	if !ok {
-		return fmt.Errorf("schedule %s not found", id)
-	}
-
-	m.mu.RLock()
 	store := m.store
 	m.mu.RUnlock()
+	if !ok {
+		if store != nil {
+			if err := store.DeleteSchedule(ctx, id); err != nil {
+				logrus.WithError(err).WithField("schedule", id).Warn("failed to delete persisted schedule")
+				return &ScheduleDeleteError{ID: id, Err: err}
+			}
+		}
+		return nil
+	}
 
 	entry.mu.Lock()
 	entry.canceled = true

@@ -138,7 +138,7 @@ func TestCommandHookAsyncFeedsBreaker(t *testing.T) {
 	skipWithoutPOSIXShell(t)
 	counter := filepath.Join(t.TempDir(), "runs")
 	hook, err := NewCommandHook(HookPostTurn, []config.HookConfig{
-		{Command: "echo run >> '" + counter + "'; exit 1", Timeout: 5, Async: true, FailureThreshold: 1},
+		{Command: "echo run >> '" + counter + "'; kill -9 $$", Timeout: 5, Async: true, FailureThreshold: 1},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -158,5 +158,37 @@ func TestCommandHookAsyncFeedsBreaker(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if count := hookRunCount(t, counter); count != 1 {
 		t.Fatalf("command ran %d times, want 1 (skipped while open)", count)
+	}
+}
+
+// An async non-zero exit is a decision, not an infrastructure failure: it
+// must not open the breaker either.
+func TestCommandHookAsyncDecisionDoesNotOpenBreaker(t *testing.T) {
+	skipWithoutPOSIXShell(t)
+	counter := filepath.Join(t.TempDir(), "runs")
+	hook, err := NewCommandHook(HookPostTurn, []config.HookConfig{
+		{Command: "echo run >> '" + counter + "'; exit 1", Timeout: 5, Async: true, FailureThreshold: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := hook.commands[0]
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := hook.On(HookPostTurn, nil); err != nil {
+			t.Fatal(err)
+		}
+		waitForHookCondition(t, 5*time.Second, func() bool {
+			spec.mu.Lock()
+			defer spec.mu.Unlock()
+			return spec.asyncInFlight == 0
+		})
+	}
+	if count := hookRunCount(t, counter); count != 3 {
+		t.Fatalf("async decisions must not open the breaker: %d runs, want 3", count)
+	}
+	spec.mu.Lock()
+	defer spec.mu.Unlock()
+	if spec.failures != 0 {
+		t.Fatalf("async decisions must not feed the breaker: failures=%d", spec.failures)
 	}
 }

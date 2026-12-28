@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/storage"
@@ -131,5 +134,131 @@ func TestSchedulerRestoreRunOncePreserved(t *testing.T) {
 	sr := store.recs["once-1"]
 	if sr == nil || !sr.RunOnce {
 		t.Fatalf("RunOnce not preserved through restore: %+v", sr)
+	}
+}
+
+// Regression (PR #323 review): Restore skips paused schedules, so after a
+// restart Cancel could not find the ID in memory and returned before
+// deleting the stored row: DELETE answered 204 but the row survived. The
+// delete must remove the row without re-arming anything.
+func TestSchedulerCancelPausedAfterRestore(t *testing.T) {
+	store := newFakeScheduleStore()
+	first := NewSchedulerManager(&fakeScheduler{}, nil)
+	first.SetStore(store)
+	rec, err := first.Create(context.Background(), CreateScheduleRequest{
+		SessionID: "s1", CronExpr: "0 9 * * *", Input: "hi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := first.Update(rec.ID, func(r *ScheduleRecord) { r.Status = "paused" }); !ok {
+		t.Fatal("pause reported not found")
+	}
+
+	fs := &fakeScheduler{}
+	restored := NewSchedulerManager(fs, nil)
+	restored.SetStore(store)
+	n, err := restored.Restore(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("restored %d, want 0 (a paused schedule stays paused)", n)
+	}
+	if _, ok := restored.Get(rec.ID); ok {
+		t.Fatal("paused schedule must not be re-armed")
+	}
+	if err := restored.Cancel(context.Background(), rec.ID); err != nil {
+		t.Fatalf("deleting a paused schedule must succeed, got %v", err)
+	}
+	if _, ok := store.recs[rec.ID]; ok {
+		t.Fatal("the paused schedule's row must be deleted from the store")
+	}
+	if len(fs.tasks) != 0 {
+		t.Fatalf("delete must not arm anything, armed %d tasks", len(fs.tasks))
+	}
+}
+
+func TestSchedulerCancelUnknownIDIsNoop(t *testing.T) {
+	store := newFakeScheduleStore()
+	m := NewSchedulerManager(&fakeScheduler{}, nil)
+	m.SetStore(store)
+	if err := m.Cancel(context.Background(), "ghost"); err != nil {
+		t.Fatalf("unknown id must stay an idempotent no-op, got %v", err)
+	}
+}
+
+func TestSchedulerCancelAbsentDeleteErrorSurfaces(t *testing.T) {
+	storeErr := errors.New("disk on fire")
+	store := &failingDeleteStore{fakeScheduleStore: newFakeScheduleStore(), err: storeErr}
+	m := NewSchedulerManager(&fakeScheduler{}, nil)
+	m.SetStore(store)
+	err := m.Cancel(context.Background(), "paused-elsewhere")
+	var derr *ScheduleDeleteError
+	if !errors.As(err, &derr) || derr.ID != "paused-elsewhere" {
+		t.Fatalf("a failed durable delete must surface as *ScheduleDeleteError, got %v", err)
+	}
+	if !errors.Is(err, storeErr) {
+		t.Fatalf("the store error must unwrap, got %v", err)
+	}
+}
+
+func TestDeleteScheduleRoutePausedAfterRestore(t *testing.T) {
+	store := newFakeScheduleStore()
+	first := NewSchedulerManager(&fakeScheduler{}, nil)
+	first.SetStore(store)
+	rec, err := first.Create(context.Background(), CreateScheduleRequest{
+		SessionID: "s1", CronExpr: "0 9 * * *", Input: "hi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := first.Update(rec.ID, func(r *ScheduleRecord) { r.Status = "paused" }); !ok {
+		t.Fatal("pause reported not found")
+	}
+	a := &App{schedulerMgr: NewSchedulerManager(&fakeScheduler{}, nil)}
+	a.schedulerMgr.SetStore(store)
+	if _, err := a.schedulerMgr.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /api/schedule/{id}", a.handleDeleteSchedule)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/schedule/"+rec.ID, nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (%s)", w.Code, w.Body.String())
+	}
+	if _, ok := store.recs[rec.ID]; ok {
+		t.Fatal("204 must mean the stored row is gone, not just the in-memory record")
+	}
+}
+
+type cancelErrScheduler struct{ *fakeScheduler }
+
+func (s *cancelErrScheduler) Cancel(context.Context, string) error {
+	return errors.New("scheduler cancel boom")
+}
+
+// A scheduler.Cancel error is logged, not surfaced: the record is authoritative
+// and the durable store delete still lands, so Cancel reports success.
+func TestSchedulerCancelSchedulerErrorIsNotFatal(t *testing.T) {
+	store := newFakeScheduleStore()
+	fs := &cancelErrScheduler{fakeScheduler: &fakeScheduler{}}
+	m := NewSchedulerManager(fs, nil)
+	m.SetStore(store)
+	rec, err := m.Create(context.Background(), CreateScheduleRequest{
+		SessionID: "s1", CronExpr: "0 9 * * *", Input: "hi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Cancel(context.Background(), rec.ID); err != nil {
+		t.Fatalf("a scheduler cancel error is logged, not surfaced: %v", err)
+	}
+	if _, ok := store.recs[rec.ID]; ok {
+		t.Fatal("the row must still be deleted when the scheduler cancel errors")
+	}
+	if got, ok := m.Get(rec.ID); !ok || got.Status != "canceled" {
+		t.Fatalf("record must be canceled: %+v", got)
 	}
 }
