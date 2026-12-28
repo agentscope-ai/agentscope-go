@@ -1,0 +1,670 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/skill"
+)
+
+func requireGit(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ALLOW_PROTOCOL=https:file",
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, output)
+	}
+}
+
+func initGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	runGit(t, dir, "init", "-q")
+	runGit(t, dir, "config", "user.email", "test@example.com")
+	runGit(t, dir, "config", "user.name", "Test")
+}
+
+func commitAll(t *testing.T, dir, message string) {
+	t.Helper()
+	runGit(t, dir, "add", "-A")
+	runGit(t, dir, "commit", "-qm", message)
+}
+
+func writeExtensionFiles(t *testing.T, dir, name, version, skillDirName string) {
+	t.Helper()
+	manifest := ExtensionManifest{
+		Name:    name,
+		Version: version,
+		Commands: []ExtensionCommand{
+			{Name: "deploy", Path: "commands/deploy.md", Description: "Run a deploy"},
+		},
+		Hooks:      []ExtensionHook{{Event: "pre_tool", Path: "hooks/guard.sh"}},
+		MCPServers: []ExtensionMCP{{Name: "filesystem", Path: "mcp/fs.json"}},
+		Skills:     []ExtensionSkill{{Path: "skills/" + skillDirName}},
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		ExtensionManifestName:                  string(data),
+		"commands/deploy.md":                   "# Deploy\n\nRun the pipeline.\n",
+		"hooks/guard.sh":                       "#!/bin/sh\necho guard\n",
+		"mcp/fs.json":                          `{"command":"echo","args":["hi"]}`,
+		"skills/" + skillDirName + "/SKILL.md": "---\nname: checklist-skill\ndescription: checklist\n---\n\nCheck the list. " + version + "\n",
+	}
+	for rel, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func buildExtensionRepo(t *testing.T, name, version string) string {
+	t.Helper()
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	writeExtensionFiles(t, dir, name, version, "checklist")
+	commitAll(t, dir, "version "+version)
+	return dir
+}
+
+func newTestInstaller(t *testing.T, withStore bool) (*ExtensionInstaller, *skill.Store) {
+	t.Helper()
+	installer, err := NewExtensionInstaller(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var store *skill.Store
+	if withStore {
+		store = skill.NewStore(t.TempDir())
+		installer.Skills = store
+		installer.AgentID = "agent-1"
+	}
+	return installer, store
+}
+
+func TestExtensionInstall_BundlesAllKinds(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+
+	record, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Manifest.Version != "1.0.0" || record.Commit == "" || record.Source != repo {
+		t.Fatalf("unexpected record: %+v", record)
+	}
+	for _, rel := range []string{
+		"extension.json", "install.json",
+		"commands/deploy.md", "hooks/guard.sh", "mcp/fs.json",
+		"skills/checklist/SKILL.md",
+	} {
+		if _, err := os.Stat(filepath.Join(record.Dir, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("bundle missing %s: %v", rel, err)
+		}
+	}
+	if len(record.Skills) != 1 || record.Skills[0].Name != "checklist-skill" || record.Skills[0].Dir != "checklist" {
+		t.Fatalf("skill provenance should record frontmatter name and dir: %+v", record.Skills)
+	}
+
+	manager := skill.NewSkillManager()
+	if err := manager.LoadAgentFromStore(store, "agent-1"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, ok := manager.GetForAgent("agent-1", "checklist-skill")
+	if !ok || !strings.Contains(loaded.Markdown, "1.0.0") {
+		t.Fatalf("bundled skill did not load: %+v", loaded)
+	}
+}
+
+func TestExtensionInstall_SourceWithSpaces(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "my repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitRepo(t, repo)
+	writeExtensionFiles(t, repo, "spaced-ext", "1.0.0", "checklist")
+	commitAll(t, repo, "init")
+
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatalf("local dir with spaces: %v", err)
+	}
+	fileURL := "file://" + filepath.ToSlash(repo)
+	installer2, _ := newTestInstaller(t, false)
+	if _, err := installer2.Install(context.Background(), fileURL, ""); err != nil {
+		t.Fatalf("file URL with spaces: %v", err)
+	}
+}
+
+func TestExtensionInstall_BundleOnlyWithoutStore(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "bundle-only", "1.0.0")
+	record, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(record.Skills) != 1 {
+		t.Fatalf("skills should still be recorded: %+v", record.Skills)
+	}
+	if _, err := os.Stat(filepath.Join(record.Dir, "skills", "checklist", "SKILL.md")); err != nil {
+		t.Fatal("bundle should be self-contained without a store")
+	}
+}
+
+func TestExtensionInstall_Duplicate(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installer.Install(context.Background(), repo, ""); !errors.Is(err, ErrExtensionExists) {
+		t.Fatalf("want ErrExtensionExists, got %v", err)
+	}
+}
+
+func TestExtensionInstall_RefBranch(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	runGit(t, repo, "checkout", "-qb", "feature")
+	writeExtensionFiles(t, repo, "test-ext", "9.9.9", "checklist")
+	commitAll(t, repo, "feature version")
+
+	record, err := installer.Install(context.Background(), repo, "feature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Manifest.Version != "9.9.9" || record.Ref != "feature" {
+		t.Fatalf("ref not honored: %+v", record)
+	}
+}
+
+func TestExtensionInstall_InvalidManifestLeavesNoPartial(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := t.TempDir()
+	initGitRepo(t, repo)
+	writeExtensionFiles(t, repo, "test-ext", "1.0.0", "checklist")
+	bad := `{"name":"test-ext","version":"1.0.0","skills":[{"path":"../escape"}]}`
+	if err := os.WriteFile(filepath.Join(repo, ExtensionManifestName), []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "bad manifest")
+
+	if _, err := installer.Install(context.Background(), repo, ""); err == nil {
+		t.Fatal("invalid manifest should fail")
+	}
+	if _, err := os.Stat(filepath.Join(installer.Root, "test-ext")); !os.IsNotExist(err) {
+		t.Fatal("no bundle should remain after validation failure")
+	}
+	entries, err := os.ReadDir(installer.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".staging-") {
+			t.Fatalf("staging leaked: %s", entry.Name())
+		}
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 0 {
+		t.Fatalf("no skills should be registered: %+v", skills)
+	}
+}
+
+func TestExtensionInstall_MissingManifest(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	repo := t.TempDir()
+	initGitRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("no manifest"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "init")
+	if _, err := installer.Install(context.Background(), repo, ""); err == nil {
+		t.Fatal("missing manifest should fail")
+	}
+}
+
+func TestExtensionInstall_SymlinkDeclaredFileRejected(t *testing.T) {
+	requireGit(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("git symlink fixtures require unix")
+	}
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	secret := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secret, []byte("PRIVATE KEY"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repo, "commands", "deploy.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(repo, "commands", "deploy.md")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "symlinked command")
+
+	if _, err := installer.Install(context.Background(), repo, ""); err == nil {
+		t.Fatal("symlinked declared file should be rejected")
+	}
+	entries, _ := os.ReadDir(installer.Root)
+	for _, entry := range entries {
+		if entry.Name() == "test-ext" {
+			t.Fatal("bundle should not exist after symlink rejection")
+		}
+	}
+}
+
+func TestExtensionInstall_SymlinkSkillTreeRejected(t *testing.T) {
+	requireGit(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("git symlink fixtures require unix")
+	}
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+
+	outside := t.TempDir()
+	outsideSkill := filepath.Join(outside, "private")
+	if err := os.MkdirAll(outsideSkill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideSkill, "SKILL.md"), []byte("---\nname: private\ndescription: d\n---\n\nSECRET\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(repo, "skills", "checklist")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSkill, filepath.Join(repo, "skills", "checklist")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "symlinked skill dir")
+	if _, err := installer.Install(context.Background(), repo, ""); err == nil {
+		t.Fatal("symlinked skill directory should be rejected")
+	}
+
+	repo2 := buildExtensionRepo(t, "interior-ext", "1.0.0")
+	if err := os.Remove(filepath.Join(repo2, "skills", "checklist", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outsideSkill, "SKILL.md"), filepath.Join(repo2, "skills", "checklist", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo2, "interior symlink")
+	if _, err := installer.Install(context.Background(), repo2, ""); err == nil {
+		t.Fatal("interior SKILL.md symlink should be rejected")
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 0 {
+		t.Fatalf("no skill should be registered: %+v", skills)
+	}
+}
+
+func TestExtensionUpdate(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	first, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeExtensionFiles(t, repo, "test-ext", "2.0.0", "checklist")
+	commitAll(t, repo, "version 2")
+	updated, err := installer.Update(context.Background(), "test-ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Manifest.Version != "2.0.0" || updated.Commit == first.Commit {
+		t.Fatalf("update did not advance: %+v", updated)
+	}
+	manager := skill.NewSkillManager()
+	if err := manager.LoadAgentFromStore(store, "agent-1"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, ok := manager.GetForAgent("agent-1", "checklist-skill")
+	if !ok || !strings.Contains(loaded.Markdown, "2.0.0") {
+		t.Fatalf("store skill not updated: %+v", loaded)
+	}
+	list, err := installer.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Manifest.Version != "2.0.0" {
+		t.Fatalf("unexpected list: %+v", list)
+	}
+	entries, _ := os.ReadDir(installer.Root)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			t.Fatalf("staging/trash leaked: %s", entry.Name())
+		}
+	}
+}
+
+func TestExtensionUpdate_InvalidNewManifestLeavesOld(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	bad := `{"name":"test-ext","version":"2.0.0","skills":[{"path":"../escape"}]}`
+	if err := os.WriteFile(filepath.Join(repo, ExtensionManifestName), []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "bad update")
+
+	if _, err := installer.Update(context.Background(), "test-ext"); err == nil {
+		t.Fatal("invalid update should fail")
+	}
+	current, err := installer.Get("test-ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Manifest.Version != "1.0.0" {
+		t.Fatalf("old bundle should be intact: %+v", current)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || !strings.Contains(skills[0].Markdown, "1.0.0") {
+		t.Fatalf("old skill should be intact: %+v", skills)
+	}
+}
+
+func TestExtensionUpdate_NameMismatch(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	writeExtensionFiles(t, repo, "renamed-ext", "2.0.0", "checklist")
+	commitAll(t, repo, "rename")
+	if _, err := installer.Update(context.Background(), "test-ext"); err == nil {
+		t.Fatal("name mismatch should fail")
+	}
+	if _, err := installer.Get("test-ext"); err != nil {
+		t.Fatal("old bundle should remain")
+	}
+}
+
+func TestExtensionUpdate_SkillSwapRollback(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	partition := store.PartitionPath("agent-1")
+	userDir := filepath.Join(partition, "checklist2")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userSkill := "---\nname: user-skill\ndescription: user\n---\n\nUser content.\n"
+	if err := os.WriteFile(filepath.Join(userDir, "SKILL.md"), []byte(userSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeExtensionFiles(t, repo, "test-ext", "2.0.0", "checklist2")
+	commitAll(t, repo, "renamed skill dir")
+	if _, err := installer.Update(context.Background(), "test-ext"); err == nil {
+		t.Fatal("skill collision should fail the update")
+	}
+	current, err := installer.Get("test-ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Manifest.Version != "1.0.0" {
+		t.Fatalf("bundle should stay at v1: %+v", current)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored, user bool
+	for _, sk := range skills {
+		if sk.Name == "checklist-skill" && strings.Contains(sk.Markdown, "1.0.0") {
+			restored = true
+		}
+		if sk.Name == "user-skill" {
+			user = true
+		}
+	}
+	if !restored {
+		t.Fatalf("old skill should be restored: %+v", skills)
+	}
+	if !user {
+		t.Fatalf("user skill must not be removed: %+v", skills)
+	}
+}
+
+func TestExtensionRemove(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	record, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := installer.Remove(context.Background(), "test-ext"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(record.Dir); !os.IsNotExist(err) {
+		t.Fatal("bundle should be removed")
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 0 {
+		t.Fatalf("skills should be unregistered: %+v", skills)
+	}
+	if err := installer.Remove(context.Background(), "test-ext"); !errors.Is(err, ErrExtensionNotFound) {
+		t.Fatalf("want ErrExtensionNotFound, got %v", err)
+	}
+}
+
+func TestExtensionListGet(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	for _, name := range []string{"zeta-ext", "alpha-ext"} {
+		repo := buildExtensionRepo(t, name, "1.0.0")
+		if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := installer.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].Manifest.Name != "alpha-ext" || list[1].Manifest.Name != "zeta-ext" {
+		t.Fatalf("list should be sorted: %+v", list)
+	}
+	got, err := installer.Get("alpha-ext")
+	if err != nil || got.Manifest.Name != "alpha-ext" {
+		t.Fatalf("get failed: %+v %v", got, err)
+	}
+	if _, err := installer.Get("ghost-ext"); !errors.Is(err, ErrExtensionNotFound) {
+		t.Fatalf("want ErrExtensionNotFound, got %v", err)
+	}
+	if _, err := installer.Get("../escape"); err == nil {
+		t.Fatal("invalid name should be rejected")
+	}
+}
+
+func TestExtensionConcurrentInstallSingleWinner(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+
+	const racers = 8
+	var wg sync.WaitGroup
+	results := make(chan error, racers)
+	for index := 0; index < racers; index++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := installer.Install(context.Background(), repo, "")
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	winners := 0
+	for err := range results {
+		if err == nil {
+			winners++
+			continue
+		}
+		if !errors.Is(err, ErrExtensionExists) {
+			t.Fatalf("unexpected loser error: %v", err)
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("want one winner, got %d", winners)
+	}
+}
+
+func TestExtensionConcurrentUpdateRemove(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	writeExtensionFiles(t, repo, "test-ext", "2.0.0", "checklist")
+	commitAll(t, repo, "v2")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for index := 0; index < 4; index++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = installer.Update(context.Background(), "test-ext")
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = installer.Remove(context.Background(), "test-ext")
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := 0; index < 20; index++ {
+				if _, err := installer.List(); err != nil {
+					t.Errorf("list: %v", err)
+					return
+				}
+			}
+		}()
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("concurrent update/remove deadlocked")
+	}
+	list, err := installer.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) > 1 {
+		t.Fatalf("at most one extension should remain: %+v", list)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) == 0 && len(skills) != 0 {
+		t.Fatalf("removed extension leaked skills: %+v", skills)
+	}
+}
+
+func TestExtensionInstall_NullMCPConfigRejected(t *testing.T) {
+	requireGit(t)
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if err := os.WriteFile(filepath.Join(repo, "mcp", "fs.json"), []byte("null"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "null mcp config")
+	if _, err := installer.Install(context.Background(), repo, ""); err == nil {
+		t.Fatal("null MCP config should be rejected")
+	}
+}
+
+func TestExtensionUpdate_UnregisterOldFailureKeepsBundle(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	if _, err := installer.Install(context.Background(), repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	partition := store.PartitionPath("agent-1")
+	skillDir := filepath.Join(partition, "checklist")
+	if err := os.RemoveAll(skillDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillDir, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeExtensionFiles(t, repo, "test-ext", "2.0.0", "checklist")
+	commitAll(t, repo, "v2")
+
+	if _, err := installer.Update(context.Background(), "test-ext"); err == nil {
+		t.Fatal("unregister-old failure should abort the update")
+	}
+	current, err := installer.Get("test-ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Manifest.Version != "1.0.0" {
+		t.Fatalf("bundle should stay at v1: %+v", current)
+	}
+}

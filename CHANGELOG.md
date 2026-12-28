@@ -11,6 +11,18 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Team task board/orchestration, skill growth, and extension system
+
+- `team.TaskBoard` (single-writer, snapshot reads) with leader/member task tools,
+  a plan-approval gate, and leader/worker orchestration loops over the existing
+  team messaging (RFC #315, A4).
+- `skill.Distiller` (injectable summarizer) generates a skill from a session;
+  `skill.Curator` audits/dedupes/prunes; `ImportClaudePlugin` imports claude
+  skills/commands (RFC #315, A9).
+- `hub` extension manifest (`extension.json`) bundling commands+hooks+MCP+skills
+  with git install/update/remove (bounded v1; hook execution/MCP launch deferred)
+  (RFC #315, B11). See `docs/design/extension-system.md`.
+
 ### Added — Behavior genome substrate
 
 - Experimental `genome` package reifies agent behavior into a versioned,
