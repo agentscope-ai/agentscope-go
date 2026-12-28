@@ -196,6 +196,14 @@ func (a *UnifiedAgent) compactStrictImpl(ctx context.Context, cfg *ContextConfig
 		}
 	}
 
+	committed := false
+	// Registered before the unlock defer so extraction runs after the state
+	// lock is released, and only when the compaction actually committed.
+	defer func() {
+		if committed {
+			a.extractWorkingFacts(ctx, msgsToCompress)
+		}
+	}()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -217,5 +225,6 @@ func (a *UnifiedAgent) compactStrictImpl(ctx context.Context, cfg *ContextConfig
 	if a.readCache != nil {
 		cleanReadCacheForReserved(a.readCache, msgsToReserve)
 	}
+	committed = true
 	return nil
 }

@@ -47,6 +47,7 @@ type agentStateJSON struct {
 	MiddlewareState map[string]any         `json:"middleware_context,omitempty"`
 	ReadCacheData   json.RawMessage        `json:"read_cache_data,omitempty"`
 	Plan            []tool.PlanItem        `json:"plan,omitempty"`
+	WorkingFacts    []WorkingFact          `json:"working_facts,omitempty"`
 	SummaryOffer    *SummaryOffer          `json:"summary_offer,omitempty"`
 	// Thread state (schema version 3).
 	PeerSummary  *PeerSummary `json:"peer_summary,omitempty"`
@@ -70,6 +71,7 @@ func (s *AgentState) MarshalJSON() ([]byte, error) {
 		MiddlewareState: s.MiddlewareState,
 		ReadCacheData:   s.ReadCacheData,
 		Plan:            s.Plan,
+		WorkingFacts:    s.WorkingFacts,
 		SummaryOffer:    s.SummaryOffer,
 		PeerSummary:     s.PeerSummary,
 		ThreadCursor:    s.ThreadCursor,
@@ -122,6 +124,7 @@ func (s *AgentState) UnmarshalJSON(data []byte) error {
 	s.MiddlewareState = raw.MiddlewareState
 	s.ReadCacheData = raw.ReadCacheData
 	s.Plan = raw.Plan
+	s.WorkingFacts = raw.WorkingFacts
 	s.SummaryOffer = raw.SummaryOffer
 	s.PeerSummary = raw.PeerSummary
 	s.ThreadCursor = raw.ThreadCursor

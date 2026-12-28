@@ -116,6 +116,7 @@ func (a *UnifiedAgent) maybeArmPrecompress(ctx context.Context, cfg *ContextConf
 	prevSummary := a.state.Summary
 	systemPrompt := a.systemPrompt
 	plan := append([]tool.PlanItem(nil), a.state.Plan...)
+	facts := append([]WorkingFact(nil), a.state.WorkingFacts...)
 	thread := threadPromptMsgs(a.name, a.state.PeerSummary)
 	a.invalidateRetentionLocked()
 	a.precompressRunning = true
@@ -127,13 +128,13 @@ func (a *UnifiedAgent) maybeArmPrecompress(ctx context.Context, cfg *ContextConf
 	// past it, so the generation is allowed to finish. Values (tracing, audit)
 	// carry over.
 	go a.runPrecompress(context.WithoutCancel(ctx), &cfgCopy, ctxSize,
-		snapshot, prefix, prevSummary, systemPrompt, thread, plan)
+		snapshot, prefix, prevSummary, systemPrompt, thread, facts, plan)
 }
 
 // runPrecompress generates the summary for the snapshot. Failures are
 // logged and discarded — the synchronous path owns retries and truncation
 // fallbacks at the hard trigger.
-func (a *UnifiedAgent) runPrecompress(ctx context.Context, cfg *ContextConfig, ctxSize int, snapshot []*message.Msg, prefix, prevSummary, systemPrompt string, thread []*message.Msg, plan []tool.PlanItem) {
+func (a *UnifiedAgent) runPrecompress(ctx context.Context, cfg *ContextConfig, ctxSize int, snapshot []*message.Msg, prefix, prevSummary, systemPrompt string, thread []*message.Msg, facts []WorkingFact, plan []tool.PlanItem) {
 	defer func() {
 		a.mu.Lock()
 		a.invalidateRetentionLocked()
@@ -152,7 +153,7 @@ func (a *UnifiedAgent) runPrecompress(ctx context.Context, cfg *ContextConfig, c
 		// without reserving anything when nothing is in flight.
 		reserveTokens = 1
 	}
-	baseMsgs := compressionBaseMsgs(a.name, systemPrompt, prevSummary, thread, plan)
+	baseMsgs := compressionBaseMsgs(a.name, systemPrompt, prevSummary, thread, facts, plan)
 	msgsToCompress, msgsToReserve := a.splitMsgsForCompression(snapshot, baseMsgs, reserveTokens, freshWindow, tools)
 	if len(msgsToCompress) == 0 {
 		return
@@ -323,6 +324,7 @@ func (a *UnifiedAgent) applyReadyPrecompress(ctx context.Context) bool {
 		return false
 	}
 	reserved := a.state.Context[p.snapshotLen-p.reservedLen:]
+	discarded := copyMsgs(a.state.Context[:p.snapshotLen-p.reservedLen])
 	newCtx := make([]*message.Msg, len(reserved))
 	copy(newCtx, reserved)
 	a.state.Context = newCtx
@@ -335,6 +337,8 @@ func (a *UnifiedAgent) applyReadyPrecompress(ctx context.Context) bool {
 	if a.readCache != nil {
 		cleanReadCacheForReserved(a.readCache, reserved)
 	}
+
+	a.extractWorkingFacts(ctx, discarded)
 
 	logrus.WithFields(logrus.Fields{
 		"agent":    a.name,

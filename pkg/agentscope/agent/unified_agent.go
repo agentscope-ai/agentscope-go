@@ -119,8 +119,16 @@ type UnifiedAgent struct {
 	planToolEnabled         bool
 	planAfterInput          bool // WithPlanAfterLatestInput
 	contextRemainingEnabled bool
-	modelStreaming          bool
-	continuation            lengthContinuation
+	// planModeEnabled registers the enter_plan_mode / exit_plan_mode tools
+	// (WithPlanModeTools); planMode is their controller, created after all
+	// options ran so it binds the final permission engine.
+	planModeEnabled bool
+	planMode        *permission.PlanMode
+	// workingMemory, when set (WithWorkingMemory), extracts salient facts
+	// from messages compaction discards and retains them in the state.
+	workingMemory  *WorkingMemoryConfig
+	modelStreaming bool
+	continuation   lengthContinuation
 
 	// activeConv, when non-nil, is the Conversation owning this agent:
 	// direct Reply/ReplyStream/ResumeReplyStream calls are rejected for the
@@ -211,6 +219,11 @@ type AgentState struct {
 	// Plan is the current update_plan tracker state (see WithPlanTool). It
 	// lives outside Context so compression and crash-resume preserve it.
 	Plan []tool.PlanItem `json:"plan,omitempty"`
+	// WorkingFacts (EXPERIMENTAL) holds salient facts extracted before
+	// compaction discards messages (WithWorkingMemory). Like SummaryOffer it
+	// does not raise the schema version: a loader that predates the field
+	// drops the facts and the agent continues without them.
+	WorkingFacts []WorkingFact `json:"working_facts,omitempty"`
 	// SummaryOffer is a summary of the agent's own context
 	// waiting for the compression trigger (OfferSummary). It is checkpointed
 	// so an agent rebuilt from its checkpoint still holds it; a loader that
@@ -441,6 +454,19 @@ func NewUnifiedAgent(name, systemPrompt string, m model.ChatModel, opts ...Agent
 	}
 	if a.contextRemainingEnabled && a.toolkit != nil {
 		a.toolkit.AddGroup("context_budget", tool.NewContextRemainingTool(a.contextRemainingForTool))
+	}
+	// Plan mode needs the permission engine its tools switch; without
+	// WithPermissionContext there is nothing to gate, so the tools are not
+	// registered (see WithPlanModeTools).
+	if a.planModeEnabled && a.toolkit != nil && a.engine != nil {
+		pm, err := permission.NewPlanMode(a.engine)
+		if err != nil {
+			panic(err)
+		}
+		a.planMode = pm
+		a.toolkit.AddGroup("plan_mode",
+			tool.NewEnterPlanModeTool(pm),
+			tool.NewExitPlanModeTool(pm))
 	}
 	return a
 }
@@ -2148,6 +2174,11 @@ func (a *UnifiedAgent) modelInputLocked(prompt string) []*message.Msg {
 	// The peer summary follows the agent's own summary; nothing is added
 	// while none is held.
 	msgs = append(msgs, threadPromptMsgs(a.name, a.state.PeerSummary)...)
+	// Retained facts follow the summaries: they survive compaction outside
+	// Context, so re-inject them on every call (see WithWorkingMemory).
+	if len(a.state.WorkingFacts) > 0 {
+		msgs = append(msgs, workingFactsMsg(a.name, a.state.WorkingFacts))
+	}
 	// The plan lives outside Context precisely so it survives compression;
 	// re-inject it on every call or the model loses its tracker after one.
 	return a.withPlan(msgs, a.state.Context)

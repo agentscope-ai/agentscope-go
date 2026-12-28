@@ -46,8 +46,12 @@ type GoalVerifier interface {
 	Verify(context.Context, string, ExecutionReport) (Verification, error)
 }
 
-// GoalConfig bounds work attempts. MaxIterations must be positive.
-type GoalConfig struct{ MaxIterations int }
+// GoalConfig bounds work attempts. MaxIterations must be positive. Budget is
+// optional token bounding; nil means unlimited tokens.
+type GoalConfig struct {
+	MaxIterations int
+	Budget        GoalBudget
+}
 
 // GoalStatus distinguishes a settled judgment from operational failure.
 type GoalStatus string
@@ -58,6 +62,14 @@ const (
 	GoalExhausted  GoalStatus = "exhausted"
 	GoalError      GoalStatus = "error"
 	GoalCanceled   GoalStatus = "canceled"
+	// GoalPaused is a cooperative stop at an attempt boundary (Pause). The
+	// result carries a GoalCheckpoint; Resume continues from it, possibly
+	// in another process turn.
+	GoalPaused GoalStatus = "paused"
+	// GoalBudgetExceeded means the token budget stopped the loop. Like
+	// exhausted it is a nil-error bounded stop, not an operational failure;
+	// the audit records the tokens accounted.
+	GoalBudgetExceeded GoalStatus = "budget_exceeded"
 )
 
 // GoalAttempt retains partial progress as well as completed verification.
@@ -72,6 +84,12 @@ type GoalResult struct {
 	Attempts      []GoalAttempt
 	Usage         *model.ChatUsage
 	UsageComplete bool
+	// Audit records why the loop concluded. It is always populated,
+	// including on error and cancellation paths.
+	Audit GoalAudit
+	// Checkpoint is non-nil only when Status is GoalPaused: the serializable
+	// continuation state Resume accepts.
+	Checkpoint *GoalCheckpoint
 }
 
 // ErrGoalBusy rejects overlapping runs on the same pipeline or agent adapter.
@@ -80,10 +98,12 @@ var ErrGoalBusy = errors.New("pipeline: goal run already active")
 // GoalPipeline is an experimental bounded, sequential executor-verifier loop.
 // It owns no workers, queue, persistence, or interactive resume protocol.
 type GoalPipeline struct {
-	executor      GoalExecutor
-	verifier      GoalVerifier
-	maxIterations int
-	busy          atomic.Bool
+	executor       GoalExecutor
+	verifier       GoalVerifier
+	maxIterations  int
+	budget         GoalBudget
+	busy           atomic.Bool
+	pauseRequested atomic.Bool
 }
 
 // NewGoalPipeline constructs a loop without changing participant state.
@@ -95,7 +115,7 @@ func NewGoalPipeline(executor GoalExecutor, verifier GoalVerifier, cfg GoalConfi
 	if cfg.MaxIterations <= 0 {
 		return nil, fmt.Errorf("pipeline: MaxIterations must be positive")
 	}
-	return &GoalPipeline{executor: executor, verifier: verifier, maxIterations: cfg.MaxIterations}, nil
+	return &GoalPipeline{executor: executor, verifier: verifier, maxIterations: cfg.MaxIterations, budget: cfg.Budget}, nil
 }
 func nilGoalParticipant(v any) bool {
 	if v == nil {
@@ -110,8 +130,10 @@ func nilGoalParticipant(v any) bool {
 }
 
 // Run performs up to MaxIterations work attempts. Passed, impossible and
-// exhausted are nil-error outcomes. Errors retain prior and partial progress.
-// Custom participants must honor ctx; calls are never automatically replayed.
+// exhausted, paused and budget_exceeded are nil-error outcomes. Errors retain
+// prior and partial progress. Custom participants must honor ctx; calls are
+// never automatically replayed. A stale Pause request made while idle is
+// discarded at the start of the run.
 func (p *GoalPipeline) Run(ctx context.Context, goal string) (GoalResult, error) {
 	out := GoalResult{Status: GoalError, UsageComplete: true}
 	if ctx == nil {
@@ -124,64 +146,8 @@ func (p *GoalPipeline) Run(ctx context.Context, goal string) (GoalResult, error)
 		return out, ErrGoalBusy
 	}
 	defer p.busy.Store(false)
-	fail := func(err error) (GoalResult, error) {
-		if ctx.Err() != nil {
-			out.Status = GoalCanceled
-			return out, ctx.Err()
-		}
-		return out, err
-	}
-	feedback := ""
-	for i := 0; i < p.maxIterations; i++ {
-		if err := ctx.Err(); err != nil {
-			return fail(err)
-		}
-		report, err := p.executor.Execute(ctx, goal, feedback)
-		report.Usage = copyGoalUsage(report.Usage)
-		out.Attempts = append(out.Attempts, GoalAttempt{Report: report})
-		addGoalUsage(&out.Usage, report.Usage)
-		out.UsageComplete = out.UsageComplete && report.UsageComplete
-		if err != nil {
-			return fail(fmt.Errorf("pipeline: execution attempt %d: %w", i+1, err))
-		}
-		if err = ctx.Err(); err != nil {
-			return fail(err)
-		}
-		if strings.TrimSpace(report.Report) == "" {
-			return fail(fmt.Errorf("pipeline: empty execution report"))
-		}
-		// Give custom verifiers their own copy, not the returned history's usage.
-		input := report
-		input.Usage = copyGoalUsage(report.Usage)
-		v, err := p.verifier.Verify(ctx, goal, input)
-		v.Usage = copyGoalUsage(v.Usage)
-		out.Attempts[i].Verification = &v
-		addGoalUsage(&out.Usage, v.Usage)
-		out.UsageComplete = out.UsageComplete && v.UsageComplete
-		if err != nil {
-			return fail(fmt.Errorf("pipeline: verification attempt %d: %w", i+1, err))
-		}
-		if err = ctx.Err(); err != nil {
-			return fail(err)
-		}
-		if strings.TrimSpace(v.Message) == "" {
-			return fail(fmt.Errorf("pipeline: empty verification message"))
-		}
-		switch v.Result {
-		case VerdictPass:
-			out.Status = GoalPassed
-			return out, nil
-		case VerdictImpossible:
-			out.Status = GoalImpossible
-			return out, nil
-		case VerdictFail:
-			feedback = v.Message
-		default:
-			return fail(fmt.Errorf("pipeline: invalid verdict %q", v.Result))
-		}
-	}
-	out.Status = GoalExhausted
-	return out, nil
+	p.pauseRequested.Store(false)
+	return p.runLoop(ctx, &goalRunState{goal: goal, usageComplete: true})
 }
 func copyGoalUsage(u *model.ChatUsage) *model.ChatUsage {
 	if u == nil {

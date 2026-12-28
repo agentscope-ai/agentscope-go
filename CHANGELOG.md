@@ -11,6 +11,57 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Plan mode, goal lifecycle, classifier-assisted permission, and working memory
+
+- `permission` mode switching (`Engine.Mode`/`SetMode`/`CompareAndSwapMode`) and a
+  `PlanMode` controller with `enter_plan_mode`/`exit_plan_mode` tools: plan mode
+  enforces read-only and exits only through an approval ask (RFC #315, B9).
+- `pipeline` goal lifecycle: token-budget bounding, pause/resume via a
+  JSON-serializable `GoalCheckpoint`, and a completion audit on every terminal
+  path (RFC #315, B4).
+- `permission/auto` classifier-assisted decisions resolve only default fallback
+  asks (allow/ask/deny bands) with input redaction, fail-closed to a human on any
+  classifier error; deny/ask rules and safety asks are never auto-resolved
+  (RFC #315, A11).
+- `agent.WithWorkingMemory` extracts salient facts at compaction discard points
+  and re-injects them after the summary (bounded, deduped, checkpointed)
+  (RFC #315, B7).
+
+### Added — LSP diagnostics/code-actions/rename and MCP resources/prompts
+
+- The `LSP` tool gains `diagnostics` (pull diagnostics), `codeActions`
+  (quick-fixes / refactorings), and `rename` (returns the proposed WorkspaceEdit
+  without applying it) operations; the `lsp` client adds `Diagnostics`,
+  `CodeActions`, `Rename` and formatters (RFC #315, A7).
+- MCP `StdioClient` and `HttpClient` gain `ListResources`, `ReadResource`,
+  `ListPrompts`, and `GetPrompt` (resources/prompts primitives). The `Client`
+  interface is unchanged, so existing implementations are not broken
+  (RFC #315, A5).
+
+### Fixed — LSP multi-workspace routing on Windows
+
+- `LSP` workspace containment (`WithLSPWorkspaces` / `workspaceFor`) now falls
+  back to `os.SameFile` identity when the lexical path check fails, so a file
+  addressed through a Windows 8.3 short name, different case, or a
+  symlink/junction alias still routes to the registered workspace instead of
+  falling back to `rootDir`. Lexical (POSIX) routing is unchanged; the fallback
+  only adds matches for genuinely identical directories (#325).
+
+### Added — Session registry, file rewind, worktree service, and background-agent durability
+
+- `session.NewRegistry` layers rename/archive/tags/label/search/export/import
+  metadata and an index over the existing session KV store (bounded, opt-in)
+  (RFC #315, A10).
+- `workspace.NewFileHistory` keeps bounded pre-edit shadow snapshots;
+  `durability.NewRewindCoordinator` binds a checkpoint to conversation + file
+  state and `tool.RewindTool` restores both (RFC #315, B3).
+- `workspace.NewWorktreeService` manages linked git worktrees
+  (enter/exit/pin/exclude/merge-back), bounded and conflict-safe (RFC #315, B10).
+- `runtime.NewPersistentAgentManager` persists managed agents and recovers them
+  on startup; steerable background agents expose `Steer`/`Interrupt`, and
+  `tool.BackgroundAgentTool` spawns/steers them from the tool layer
+  (RFC #315, B12).
+
 ### Added — Memory management tools and repetition-input normalizer
 
 - The memory middleware exposes `delete_memory`, `edit_memory`, and `list_memory`
