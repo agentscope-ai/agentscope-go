@@ -11,6 +11,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Responses images with pointer sources
+
+- **BREAKING (behavior)** The OpenAI Responses formatter sends supported
+  images in value `DataBlock`s backed by `*message.URLSource` or
+  `*message.Base64Source`. These images previously disappeared from messages
+  and hints or became text placeholders in tool results. For text-only
+  requests, remove the image blocks or replace them with text before sending.
+
 ### Fixed — streaming tool results
 
 - `tool.CollectStream` now merges pointer and value fragments with the same

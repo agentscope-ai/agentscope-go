@@ -103,3 +103,74 @@ func TestResponsesCoreFallbackAndMediaFilter(t *testing.T) {
 		t.Errorf("filtered=%v want=%v", got, want)
 	}
 }
+
+func TestResponsesPointerSources(t *testing.T) {
+	url := &message.URLSource{Type: "url", MediaType: "image/png", URL: "https://example.com/image.png"}
+	inline := &message.Base64Source{Type: "base64", MediaType: "Image/PNG;version=1", Data: "QUJD"}
+	oldURL, oldInline := *url, *inline
+	blocks := []message.ContentBlock{
+		message.DataBlock{Type: "data", Source: url},
+		message.TextBlock{Type: "text", Text: "middle"},
+		message.DataBlock{Type: "data", Source: inline},
+	}
+	input := append([]message.ContentBlock{}, blocks...)
+	input = append(input, message.HintBlock{Type: "hint", Hint: blocks}, message.ToolResultBlock{Type: "tool_result", ID: "fc", Output: blocks})
+	got, err := NewOpenAIResponseFormatter().Format([]*message.Msg{message.NewMsg("user", message.RoleUser, input)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := []map[string]any{
+		{"type": "input_image", "image_url": url.URL},
+		{"type": "input_text", "text": "middle"},
+		{"type": "input_image", "image_url": "data:Image/PNG;version=1;base64,QUJD"},
+	}
+	want := []map[string]any{
+		{"role": "user", "content": parts},
+		{"role": "user", "content": parts},
+		{"type": "function_call_output", "call_id": "fc", "output": parts},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("missing pointer images: got %v, want %v", got, want)
+	}
+	if *url != oldURL || *inline != oldInline || blocks[0].(message.DataBlock).Source != url || blocks[2].(message.DataBlock).Source != inline {
+		t.Error("formatter changed the input sources")
+	}
+}
+
+func TestResponsesSourceFilters(t *testing.T) {
+	f := NewOpenAIResponseFormatter()
+	f.SupportedInputMediaTypes = []string{"image/jpeg", "audio/*"}
+	jpeg := message.DataBlock{Type: "data", Source: &message.URLSource{MediaType: "image/jpeg", URL: "https://example.com/photo.jpg"}}
+	png := message.DataBlock{Type: "data", Source: &message.URLSource{MediaType: "image/png", URL: "https://example.com/filtered.png"}}
+	audio := message.DataBlock{Type: "data", Source: &message.Base64Source{MediaType: "audio/wav", Data: "QUJD"}}
+	noURL := message.DataBlock{Type: "data", Source: (*message.URLSource)(nil)}
+	noData := message.DataBlock{Type: "data", Source: (*message.Base64Source)(nil)}
+	mixed := []message.ContentBlock{jpeg, png, noURL, audio, noData}
+	plain := []message.ContentBlock{noData, png}
+	got, err := f.Format([]*message.Msg{{Role: message.RoleUser, Content: []message.ContentBlock{
+		message.TextBlock{Type: "text", Text: "keep"}, audio, png, noURL,
+		message.HintBlock{Type: "hint", Hint: []message.ContentBlock{noData, png}},
+		message.ToolResultBlock{Type: "tool_result", ID: "mixed", Output: mixed},
+		message.ToolResultBlock{Type: "tool_result", ID: "plain", Output: plain},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]any{
+		{"role": "user", "content": "keep"},
+		{"type": "function_call_output", "call_id": "mixed", "output": []map[string]any{
+			{"type": "input_image", "image_url": "https://example.com/photo.jpg"},
+			{"type": "input_text", "text": "[image/png data]"},
+			{"type": "input_text", "text": "[media data]"},
+			{"type": "input_text", "text": "[audio/wav data]"},
+			{"type": "input_text", "text": "[media data]"},
+		}},
+		{"type": "function_call_output", "call_id": "plain", "output": "[media data]\n[image/png data]"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if mixed[2] != noURL || mixed[4] != noData || plain[0] != noData {
+		t.Error("formatter replaced an input block")
+	}
+}
