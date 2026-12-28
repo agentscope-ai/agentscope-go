@@ -103,10 +103,10 @@ func TestImportClaudePlugin_SymlinkEntriesSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outsideSkill, filepath.Join(pluginDir, "skills", "evil")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 	if err := os.Symlink(filepath.Join(outsideSkill, "SKILL.md"), filepath.Join(pluginDir, "commands", "link.md")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 
 	report, err := ImportClaudePlugin(store, "agent-1", pluginDir)
@@ -139,7 +139,7 @@ func TestImportClaudePlugin_InteriorSymlinkSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(badDir, "SKILL.md")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 	report, err := ImportClaudePlugin(store, "agent-1", pluginDir)
 	if err != nil {
