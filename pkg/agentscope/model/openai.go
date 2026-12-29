@@ -41,7 +41,8 @@ type OpenAIConfig struct {
 	HTTPClient    *http.Client
 	ClientOptions *ClientOptions
 
-	// Formatter is an optional message serializer; nil means OpenAIFormatter.
+	// Formatter is an optional message serializer. The default OpenAI Chat
+	// formatter enables per-image detail. A supplied formatter is used as-is.
 	//
 	// Reasoning models such as DeepSeek require reasoning_content to be passed
 	// back on every assistant message that carries tool calls, otherwise the API
@@ -73,7 +74,7 @@ func NewOpenAIChatModel(cfg OpenAIConfig) (*OpenAIChatModel, error) { //nolint:g
 	}
 	f := cfg.Formatter
 	if f == nil {
-		f = formatter.NewOpenAIFormatter()
+		f = newOpenAIChatFormatter()
 	}
 	return &OpenAIChatModel{
 		raiseOnContentPolicy: cfg.RaiseOnContentPolicy,
@@ -218,10 +219,17 @@ func (m *OpenAIChatModel) CountTokens(msgs []*message.Msg, tools []ToolSchema) i
 	return countTokensByBytes(msgs, tools)
 }
 
+// Other adapters use convertMessagesToOpenAI and must not inherit this option.
+func newOpenAIChatFormatter() *formatter.OpenAIFormatter {
+	f := formatter.NewOpenAIFormatter()
+	f.SupportsImageDetail = true
+	return f
+}
+
 // convertMessages serializes msgs with the formatter configured on the model.
 func (m *OpenAIChatModel) convertMessages(msgs []*message.Msg) ([]openAIChatMessage, error) {
 	if m.formatter == nil {
-		return convertMessagesToOpenAI(msgs)
+		return convertMessagesWithFormatter(msgs, newOpenAIChatFormatter())
 	}
 	return convertMessagesWithFormatter(msgs, m.formatter)
 }

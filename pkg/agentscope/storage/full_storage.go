@@ -31,6 +31,25 @@ type AgentRecord struct {
 	ToolGroups   []string  `json:"tool_groups,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+	// Runtime optionally carries managed-agent runtime state for restart
+	// recovery (B12). It is nil for records persisted as plain configuration,
+	// so existing configuration records are unchanged.
+	Runtime *AgentRuntimeRecord `json:"runtime,omitempty"`
+}
+
+// AgentRuntimeRecord is the optional runtime sidecar on an AgentRecord. It
+// records what a managed/background agent was doing so a host can recover it
+// after a restart. Live model and tool objects are not serializable; recovery
+// resolves them from ModelName/ToolGroups through a host-supplied resolver.
+type AgentRuntimeRecord struct {
+	Task           string `json:"task,omitempty"`
+	Background     bool   `json:"background,omitempty"`
+	Steerable      bool   `json:"steerable,omitempty"`
+	Status         string `json:"status,omitempty"`
+	Output         string `json:"output,omitempty"`
+	MaxIters       int    `json:"max_iters,omitempty"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
 }
 
 // ScheduleRecord stores a scheduled task configuration.

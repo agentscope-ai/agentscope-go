@@ -2,6 +2,7 @@ package message
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -424,6 +425,32 @@ func TestMsgJSON_HintBlock(t *testing.T) {
 	}
 	if hb.Hint != "tokens remaining: 1000" {
 		t.Errorf("Hint = %s", hb.Hint)
+	}
+}
+
+func TestMsgJSONImageDetail(t *testing.T) {
+	const saved = `{"content":[
+		{"type":"data","id":"a","source":{"type":"url","url":"https://example.com/a.png","media_type":"image/png"},"detail":"high"},
+		{"type":"data","id":"b","source":{"type":"base64","data":"iVBORw0KGgo=","media_type":"image/png"},"detail":"low"},
+		{"type":"data","id":"c","source":{"type":"url","url":"https://example.com/c.png","media_type":"image/png"}}
+	]}`
+	var msg Msg
+	if err := json.Unmarshal([]byte(saved), &msg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(&msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got struct{ Content []map[string]any }
+	if err := json.Unmarshal([]byte(saved), &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("image blocks changed after round trip: %s", data)
 	}
 }
 

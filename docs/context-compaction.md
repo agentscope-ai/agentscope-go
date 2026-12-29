@@ -36,7 +36,7 @@ lower threshold, the synchronous path also runs when the context is still at
 that threshold after the result went in. Forced compactions (`Compact` and
 the compaction of context-overflow recovery) apply the result alone.
 
-A summary the host offers with the experimental `UnifiedAgent.OfferSummary`
+A summary the host offers with `UnifiedAgent.OfferSummary`
 (written by `ForkSummary` from a `ForkSnapshot`) waits in the same slot and is
 applied by the same trigger, under the same validity and fallback rules. A
 result or offer stays valid while the agent's own summary is unchanged and

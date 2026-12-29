@@ -27,6 +27,15 @@ type SessionEngineConfig struct {
 	Hooks map[string][]config.HookConfig
 }
 
+// AgentPersistenceConfig configures managed-agent persistence for a
+// SessionEngine (B12). Store persists agent records under UserID; Resolver
+// reconstructs live models/tools on recovery.
+type AgentPersistenceConfig struct {
+	Store    AgentRecordStore
+	UserID   string
+	Resolver AgentResolver
+}
+
 // SessionEngine orchestrates a multi-turn session. It wires together a Loop,
 // BudgetTracker, SessionHookManager, and SessionStore to manage the full
 // lifecycle of a user session.
@@ -42,6 +51,7 @@ type SessionEngine struct {
 	store          SessionStore
 	cancelFunc     context.CancelFunc
 	state          *SessionState
+	agentResolver  AgentResolver
 }
 
 // NewSessionEngine creates a new SessionEngine with a unique ID and the given
@@ -104,6 +114,16 @@ func NewSessionEngine(cfg SessionEngineConfig) *SessionEngine { //nolint:gocriti
 	return se
 }
 
+// NewSessionEngineWithAgentPersistence creates a SessionEngine whose managed
+// agents persist to persistence.Store under UserID and can be restored with
+// RecoverAgents (B12). It is additive to NewSessionEngine, which is unchanged.
+func NewSessionEngineWithAgentPersistence(cfg SessionEngineConfig, persistence AgentPersistenceConfig) *SessionEngine { //nolint:gocritic // preserve the value-config API shared with NewSessionEngine
+	se := NewSessionEngine(cfg)
+	se.agents = NewPersistentAgentManager(se.budget, se.hooks, persistence.Store, persistence.UserID)
+	se.agentResolver = persistence.Resolver
+	return se
+}
+
 // ID returns the unique identifier for this session engine.
 func (se *SessionEngine) ID() string { return se.id }
 
@@ -126,6 +146,14 @@ func (se *SessionEngine) Budget() *BudgetTracker { return se.budget }
 
 // Agents returns the agent manager for spawning and tracking subagents.
 func (se *SessionEngine) Agents() *AgentManager { return se.agents }
+
+// RecoverAgents restores managed agents persisted for this engine's user scope
+// using the configured AgentResolver (B12). It returns an error when no
+// AgentStore was configured. Running background agents are re-run only when a
+// resolver is available; terminal agents are restored as finished handles.
+func (se *SessionEngine) RecoverAgents(ctx context.Context) ([]*ManagedAgent, error) {
+	return se.agents.Recover(ctx, se.agentResolver)
+}
 
 // SubmitMessage starts a new turn with the given input and returns an event
 // channel. The channel is closed when the turn finishes. Session hooks are

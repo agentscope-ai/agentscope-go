@@ -20,6 +20,7 @@ func TestWindowsReadOnlyRejectsCommandsWithSideEffects(t *testing.T) {
 		{platform.ShellCmd, "tree --output=output.txt"},
 		{platform.ShellCmd, "set NAME=value"},
 		{platform.ShellCmd, "dir %COMMAND%"},
+		{platform.ShellCmd, "ls -la"},
 		{platform.ShellPowerShell, "Get-Content x; Remove-Item y"},
 		{platform.ShellPowerShell, "Get-Content x > output.txt"},
 		{platform.ShellPowerShell, "Write-Output $(Set-Content out.txt x)"},
@@ -45,6 +46,8 @@ func TestWindowsReadOnlyStillAllowsSimpleReadCommands(t *testing.T) {
 	}{
 		{platform.ShellCmd, "dir C:\\work"},
 		{platform.ShellCmd, "type input.txt"},
+		{platform.ShellCmd, "echo hi"},
+		{platform.ShellPowerShell, "echo hi"},
 		{platform.ShellPowerShell, "get-content file.txt | select-string needle"},
 		{platform.ShellPowerShell, "Get-Location; Get-Date"},
 	}

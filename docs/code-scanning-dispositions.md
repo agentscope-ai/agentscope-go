@@ -171,6 +171,18 @@ that is re-triaged when the fix merges and main is re-analyzed.
   (#195). CodeQL does not model `resolvePath` as a sanitizer. The jail is opt-in;
   with no root configured the tools are unconfined by design. Disposition:
   **false positive** (jail guard present at `1e46758`; opt-in confinement).
+- **LSP resync re-read (PR #325, `lsp/server.go:155` on `dfb9417`)**: the
+  `os.ReadFile(doc.path)` in `syncOpenedLocked` re-reads only documents already
+  opened through `EnsureOpen`, whose `path` is set exclusively from the request
+  `filePath` after it passes `resolvePath` (the workspace jail when a root is
+  set). No server-response URI is fed back into `EnsureOpen` (`uriToFile`
+  results are output-only), so the re-read set is exactly the previously
+  validated, opened documents. CodeQL does not model `resolvePath` as a
+  sanitizer and the taint survives through the opened-documents map, re-flagging
+  the same flow as the `didOpen` sink above. Disposition: **false positive**
+  (jail guard present at `dfb9417`; opt-in confinement). The residual
+  symlink-swap TOCTOU between open and re-read is the repo-wide file-tool
+  limitation, not a new capability introduced by this sink.
 
 ## OpenSSF Scorecard
 

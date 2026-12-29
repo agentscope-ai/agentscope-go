@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -21,6 +22,13 @@ type SSEEvent struct {
 	Err   error  // non-nil on a terminal stream failure (scanner/transport error)
 }
 
+// SSEOption selects optional response framing for a streaming request.
+type SSEOption uint8
+
+// AcceptBareJSON also accepts a stream of one JSON object per line. The first
+// non-empty, non-comment line selects the framing for the entire response.
+const AcceptBareJSON SSEOption = 1
+
 // DoSSERequest sends an HTTP request and returns a channel that yields parsed SSE events.
 // The channel is closed when the stream ends (either normally or via context cancellation).
 // The caller must consume all events from the channel to avoid goroutine leaks.
@@ -31,6 +39,7 @@ func DoSSERequest(
 	url string,
 	reqBody any,
 	headers map[string]string,
+	options ...SSEOption,
 ) (<-chan SSEEvent, error) {
 	if client == nil {
 		client = http.DefaultClient
@@ -75,11 +84,11 @@ func DoSSERequest(
 	}
 
 	ch := make(chan SSEEvent, 16)
-	go parseSSEStream(ctx, resp.Body, ch)
+	go parseSSEStream(ctx, resp.Body, ch, slices.Contains(options, AcceptBareJSON))
 	return ch, nil
 }
 
-func parseSSEStream(ctx context.Context, body io.ReadCloser, ch chan<- SSEEvent) {
+func parseSSEStream(ctx context.Context, body io.ReadCloser, ch chan<- SSEEvent, detectJSON bool) {
 	defer close(ch)
 	defer body.Close()
 
@@ -89,6 +98,7 @@ func parseSSEStream(ctx context.Context, body io.ReadCloser, ch chan<- SSEEvent)
 
 	var event SSEEvent
 	var dataBuf strings.Builder
+	var bareJSON bool
 
 	for scanner.Scan() {
 		select {
@@ -118,6 +128,19 @@ func parseSSEStream(ctx context.Context, body io.ReadCloser, ch chan<- SSEEvent)
 
 		// Comment lines start with ':'
 		if strings.HasPrefix(line, ":") {
+			continue
+		}
+
+		if detectJSON {
+			bareJSON = strings.HasPrefix(line, "{")
+			detectJSON = false
+		}
+		if bareJSON {
+			select {
+			case ch <- SSEEvent{Data: line}:
+			case <-ctx.Done():
+				return
+			}
 			continue
 		}
 

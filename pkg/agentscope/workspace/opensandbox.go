@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"path"
 	"strconv"
@@ -166,7 +167,10 @@ func (w *OpenSandboxWorkspace) Execute(ctx context.Context, command string) (*Ex
 	}
 	headers["Content-Type"] = "application/json"
 	headers["Accept"] = "text/event-stream"
-	events, err := httpx.DoSSERequest(ctx, w.client, http.MethodPost, endpoint+"/command", map[string]any{"command": command, "cwd": w.BasePath(), "background": false, "timeout": w.commandTimeout.Milliseconds()}, headers)
+	// execd labels bare JSON frames as text/event-stream. Other providers send SSE data fields.
+	events, err := httpx.DoSSERequest(ctx, w.client, http.MethodPost, endpoint+"/command", map[string]any{
+		"command": command, "cwd": w.BasePath(), "background": false, "timeout": w.commandTimeout.Milliseconds(),
+	}, headers, httpx.AcceptBareJSON)
 	if err != nil {
 		return nil, fmt.Errorf("opensandbox: execute: %w", err)
 	}
@@ -246,7 +250,15 @@ func (w *OpenSandboxWorkspace) WriteFile(ctx context.Context, p string, data []b
 	var buf bytes.Buffer
 	form := multipart.NewWriter(&buf)
 	metadata, _ := json.Marshal(map[string]any{"path": w.filePath(p), "mode": 644})
-	if err := form.WriteField("metadata", string(metadata)); err != nil {
+	// execd reads metadata from MultipartForm.File alongside the content file.
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", `form-data; name="metadata"; filename="metadata"`)
+	header.Set("Content-Type", "application/json")
+	part, err := form.CreatePart(header)
+	if err != nil {
+		return err
+	}
+	if _, err = part.Write(metadata); err != nil {
 		return err
 	}
 	file, err := form.CreateFormFile("file", path.Base(p))

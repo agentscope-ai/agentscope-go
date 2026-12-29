@@ -9,7 +9,7 @@ const (
 	ReplyInterrupted    ReplyFinishedReason = "interrupted"
 	ReplyExceedMaxIters ReplyFinishedReason = "exceed_max_iters"
 	ReplyError          ReplyFinishedReason = "error"
-	// ReplyHandedOff (EXPERIMENTAL) means a tool committed a handoff of the
+	// ReplyHandedOff means a tool committed a handoff of the
 	// foreground to another participant (agent.UnifiedAgent.MarkHandedOff)
 	// and the reply ended after that tool step without a further model call.
 	// It is a normal (non-error) end, and like an interrupted end it cannot

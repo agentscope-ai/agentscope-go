@@ -1,6 +1,6 @@
 # Main Thread: one session shared by a cloud and an edge agent
 
-The experimental `thread` packages let a cloud agent and an edge (on-device)
+The `thread` packages let a cloud agent and an edge (on-device)
 agent serve one continuous user session. Each keeps its own context, model and
 tools. They share an append-only log, the Main Thread, that holds only what
 was published: the user's input, the text the user actually saw, which tools
@@ -22,16 +22,26 @@ assign, report and read.
 modes, host rules and an optional classifier
 ([Routing modes and the classifier layer](#routing-modes-and-the-classifier-layer)).
 
-Every exported identifier in these packages is EXPERIMENTAL and may change
-without notice. The repository tests are offline, with scripted
-participants and scripted models, so nothing here establishes task quality,
-cloud cost, latency or energy benefits. These packages' only live runs were in a benchmark
-comparison that was withdrawn; only one routing observation from it is used
-(the `hybrid` default).
+`thread`, `thread/participant` and `thread/route` are **Stable** (see
+[STABILITY.md](../STABILITY.md)). The schemas, the prompts and the default
+installation of the `transfer`, `assign_task` and `report` tools are still
+**Experimental**; their Go API is Stable. The repository tests are offline, with
+scripted participants and scripted models. Live evaluations on long multi-turn
+coding sessions are recorded in
+[Main Thread design](design/main-thread.md#17-evidence). With only the host
+switching sides, and the transfer, assign and report tools left out, Main
+Thread scored higher than a summary handoff at each switch in all four runs.
+The latest used 12 new tasks: +29.1 points [+13.1, +44.2], at 0.92 times the
+handoff's cloud cost [0.76, 1.09]. In one earlier run, on DeepSeek, it cost
+1.67 times as much [1.29, 2.06]; that was before #313 and was not run again.
+With the tools on, which is the default, two
+older runs showed no lead over the handoff. After up to three rounds of compiler
+errors their scores were close to its; before them, one run was clearly behind.
+There, only Main Thread could move turns between the sides.
 
 [Main Thread design](design/main-thread.md) explains why the runtime is
 shaped this way, what it replaces, how it behaves across failures, what the
-benchmark of a prototype measured and what is left open.
+prototype and library evaluations measured and what is left open.
 
 ## Run the offline example
 
@@ -57,7 +67,10 @@ tool groups and a description. `participant.SystemPromptSection` renders the
 peers' descriptors for an agent's system prompt, with a line inviting a
 handover through `transfer`. For a participant whose `PrepareOptions.Tools`
 leave `transfer` out, render it with the same options' `SystemPromptSection`
-method, which drops that line.
+method, which drops that line. That line is Experimental, like
+the schemas of `transfer`, `assign_task` and `report` and their place in the
+default tools: a host that must not depend on the default names its tools in
+`PrepareOptions.Tools`.
 
 **One owner at a time.** Exactly one participant owns the foreground. Only the
 owner's foreground activation reaches the user. Every owner change increments
@@ -123,6 +136,15 @@ instead of being told them at length. The new owner also takes the inputs
 that steered the failed run. Without a new owner the request ends with
 `no_owner`, and its steering with it. A failed wake does not fail over (its
 report was already answered); the inputs that steered it are queued again.
+
+A response that stops at its output limit can cause a failover too. With model
+streaming, which is the default, it ends the reply with an error, so the
+request moves to the other side. The opt-in
+[`WithLengthContinuation`](streaming.md#one-time-text-continuation) can
+complete a text-only answer of an OpenAI Chat Completions model, but not a cut
+tool call. Without streaming, a response that holds only a cut tool call ends
+the reply with an error as well. The live evaluations ran without streaming and
+let such a call fail without ending the reply, so they do not cover this.
 
 ## Routing modes and the classifier layer
 
@@ -333,11 +355,14 @@ Before each activation the Coordinator decides what the participant imports.
 The cloud participants in `thread/participant` implement `thread.Forker`. A
 fork is the cloud's last request plus one appended instruction, with the
 same system prompt, tools and options and an output cap, so a provider with
-prefix caching can reuse the cached prefix. Whether it does, and what that
-saves, has not been measured for this runtime. The fork sends tool choice
-none by default; some providers (Anthropic) invalidate cached message blocks
-when the tool choice changes, so the `KeepForkToolChoice` option keeps the
-main request's tool choice and asks the model to rewrite if it calls a tool.
+prefix caching can reuse the cached prefix (a live run on the OpenAI
+Responses API measured 97.1% cached input on peer forks; see
+[Evidence](design/main-thread.md#17-evidence)). The fork sends tool choice
+none by default; some providers (Anthropic, and Chat Completions endpoints
+whose template strips tools when `tool_choice` is `"none"`) invalidate cached
+blocks when the tool choice changes, so the `KeepForkToolChoice` option keeps
+the main request's tool choice and asks the model to rewrite if it calls a
+tool.
 A fork never touches the agent's main context (`agent.WithForkCapture`,
 `ForkSnapshot`, `ForkSummary`). A fork does not pass through the reply loop,
 so the `ForkGuard` option runs the host's guardrail rules on every summary
@@ -586,9 +611,10 @@ instead of leaving it for recovery.
 ## Limits
 
 * Repository tests are offline, with scripted participants and scripted
-  models. These packages'
-  only live runs were in a withdrawn benchmark comparison; only its routing
-  observation behind the `hybrid` default is used.
+  models. The live evaluations cover planned switches with one local 8K model
+  (`Qwen3.5-4B`) and two cloud models, called without streaming. With the
+  transfer, assign and report tools on, no lead over a summary handoff has
+  been shown; see [Evidence](design/main-thread.md#17-evidence).
 * One Coordinator process per log; `FileStore` takes no file lock and keeps the
   whole log in memory.
 * Some state grows with the session: settled tasks stay in the Coordinator's

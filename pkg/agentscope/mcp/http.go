@@ -112,19 +112,20 @@ func (c *HttpClient) call(ctx context.Context, method string, params any) (json.
 	return resp.Result, nil
 }
 
-// ListTools queries the MCP server for available tools.
+// ListTools queries the MCP server for available tools, following pagination
+// cursors to exhaustion.
 func (c *HttpClient) ListTools(ctx context.Context) ([]model.ToolSchema, error) {
-	result, err := c.call(ctx, "tools/list", nil)
+	tools, err := listAllPages(ctx, c.call, "tools/list", func(raw json.RawMessage) ([]mcpTool, string, error) {
+		var page toolListResult
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, "", fmt.Errorf("mcp http: parse tools: %w", err)
+		}
+		return page.Tools, page.NextCursor, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	var toolList toolListResult
-	if err := json.Unmarshal(result, &toolList); err != nil {
-		return nil, fmt.Errorf("mcp http: parse tools: %w", err)
-	}
-
-	return convertToolSchemas(toolList.Tools), nil
+	return convertToolSchemas(tools), nil
 }
 
 // CallTool invokes a tool on the MCP server.

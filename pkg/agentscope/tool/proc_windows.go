@@ -2,18 +2,18 @@
 
 package tool
 
-import "os/exec"
+import (
+	"os/exec"
 
-// configureProcIsolation is a no-op on Windows. exec.CommandContext's
-// default Cancel (Process.Kill) terminates the process tree on Windows.
-func configureProcIsolation(_ *exec.Cmd) {}
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/procgroup"
+)
+
+// configureProcIsolation delegates to the shared helper (a no-op on Windows:
+// exec.CommandContext's default Cancel terminates the process).
+func configureProcIsolation(cmd *exec.Cmd) { procgroup.Configure(cmd) }
 
 // configureProcGroup is a no-op on Windows (no process groups).
-func configureProcGroup(_ *exec.Cmd) {}
+func configureProcGroup(cmd *exec.Cmd) { procgroup.SetGroup(cmd) }
 
 // killProcessGroup terminates the process (Windows has no process groups).
-func killProcessGroup(cmd *exec.Cmd) {
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-}
+func killProcessGroup(cmd *exec.Cmd) { procgroup.Kill(cmd) }
