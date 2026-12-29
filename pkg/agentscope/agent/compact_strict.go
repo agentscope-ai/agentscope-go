@@ -13,7 +13,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 )
 
-// CompactStrictOptions (EXPERIMENTAL) configures CompactStrict.
+// CompactStrictOptions configures CompactStrict.
 type CompactStrictOptions struct {
 	Prompt string // replaces ContextConfig.CompressionPrompt for this call when non-empty
 }
@@ -22,7 +22,7 @@ type CompactStrictOptions struct {
 // generated its summary.
 var errStrictStale = errors.New("agent: strict compaction: the context changed during summary generation")
 
-// CompactStrict (EXPERIMENTAL) compresses the conversation now, like Compact,
+// CompactStrict compresses the conversation now, like Compact,
 // but never degrades: any failure (generation error, cancellation, an
 // unusable, unformattable or empty summary, or a context changed meanwhile)
 // returns the error and leaves the state exactly as before. There is no
