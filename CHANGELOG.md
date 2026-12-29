@@ -45,6 +45,13 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   reports `hub: stat extension path` (still wrapping `fs.ErrNotExist`).
 - `skill.HeuristicSummarizer` truncates descriptions at a UTF-8 rune boundary
   instead of splitting a multibyte rune at byte 200.
+- Extension uninstall and update (`hub.ExtensionInstaller.Remove`/`Update`)
+  no longer delete a skill directory that was reused for a different skill:
+  cleanup removes a recorded directory only while its current frontmatter
+  name still matches the installation's registration, and fails closed when
+  the partition cannot be listed. A personal skill added via
+  `skill.Store.AddDir` under a removed bundled skill's basename survives
+  uninstall (#332).
 
 ### Added — Plan mode, goal lifecycle, classifier-assisted permission, and working memory
 

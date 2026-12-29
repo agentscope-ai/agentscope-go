@@ -435,9 +435,12 @@ func (in *ExtensionInstaller) registerSkills(bundleDir string, manifest *Extensi
 }
 
 // unregisterSkills removes recorded skill directories, but only from the store
-// partition they were registered into. A non-empty partition that differs from
-// the currently attached store/partition is left untouched; an empty partition
-// (legacy record) falls back to the current store.
+// partition they were registered into and only while the directory still holds
+// the registered skill. A non-empty partition that differs from the currently
+// attached store/partition is left untouched; an empty partition (legacy
+// record) falls back to the current store. A directory that is gone, no longer
+// parses, or now holds a different skill because its basename was reused is
+// skipped, so uninstall never deletes an unrelated user skill.
 func (in *ExtensionInstaller) unregisterSkills(recorded []InstalledSkill, partition string) error {
 	if len(recorded) == 0 || in.Skills == nil {
 		return nil
@@ -445,8 +448,19 @@ func (in *ExtensionInstaller) unregisterSkills(recorded []InstalledSkill, partit
 	if partition != "" && partition != skillPartitionKey(in.Skills, in.AgentID) {
 		return nil
 	}
+	current, err := in.Skills.List(in.AgentID)
+	if err != nil {
+		return fmt.Errorf("hub: list skills before cleanup: %w", err)
+	}
+	names := make(map[string]string, len(current))
+	for _, sk := range current {
+		names[filepath.Base(sk.Dir)] = sk.Name
+	}
 	var errs []error
 	for _, item := range recorded {
+		if name, ok := names[item.Dir]; !ok || name != item.Name {
+			continue
+		}
 		if err := in.Skills.RemoveDir(in.AgentID, item.Dir); err != nil && !errors.Is(err, skill.ErrNotFound) {
 			errs = append(errs, err)
 		}

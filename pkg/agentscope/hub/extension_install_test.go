@@ -769,6 +769,114 @@ func TestExtensionRemove_PartitionChangeKeepsUserSkill(t *testing.T) {
 	}
 }
 
+func TestExtensionRemove_ReusedSkillDirKeepsPersonalSkill(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	record, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// iluv7's repro on PR #332: remove the bundled skill, then reuse its
+	// directory basename for a personal skill in the same partition.
+	if err := store.Remove("agent-1", "checklist-skill"); err != nil {
+		t.Fatal(err)
+	}
+	personalSrc := filepath.Join(t.TempDir(), "checklist")
+	if err := os.MkdirAll(personalSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	personal := "---\nname: personal-checklist\ndescription: personal\n---\n\nMy own checklist.\n"
+	if err := os.WriteFile(filepath.Join(personalSrc, "SKILL.md"), []byte(personal), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddDir("agent-1", personalSrc); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := installer.Remove(context.Background(), "test-ext"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(record.Dir); !os.IsNotExist(err) {
+		t.Fatal("bundle should be removed")
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Name != "personal-checklist" {
+		t.Fatalf("uninstall must not delete a personal skill that reused the directory: %+v", skills)
+	}
+	if !strings.Contains(skills[0].Markdown, "My own checklist.") {
+		t.Fatalf("personal skill content must survive: %+v", skills[0])
+	}
+}
+
+func TestExtensionRemove_UnreadablePartitionFailsClosed(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	record, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Replace the partition with a regular file so cleanup cannot list it
+	// and verify which skill the recorded directory currently holds.
+	partition := store.PartitionPath("agent-1")
+	if err := os.RemoveAll(partition); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partition, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := installer.Remove(context.Background(), "test-ext"); err == nil {
+		t.Fatal("unverifiable skill cleanup must fail closed")
+	}
+	if _, err := os.Stat(filepath.Join(record.Dir, "install.json")); err != nil {
+		t.Fatalf("bundle must stay when skill cleanup fails: %v", err)
+	}
+}
+
+func TestExtensionRemove_CleanupErrorKeepsBundle(t *testing.T) {
+	requireGit(t)
+	installer, store := newTestInstaller(t, true)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	record, err := installer.Install(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Point the record at a matching skill in a directory whose basename
+	// RemoveDir rejects (dot-prefixed), so cleanup fails after the ownership
+	// check passes.
+	hidden := filepath.Join(store.PartitionPath("agent-1"), ".hidden")
+	if err := os.MkdirAll(hidden, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hiddenSkill := "---\nname: hidden-skill\ndescription: hidden\n---\n\nHidden.\n"
+	if err := os.WriteFile(filepath.Join(hidden, "SKILL.md"), []byte(hiddenSkill), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	record.Skills = []InstalledSkill{{Name: "hidden-skill", Dir: ".hidden"}}
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(record.Dir, "install.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := installer.Remove(context.Background(), "test-ext"); err == nil {
+		t.Fatal("a RemoveDir failure should fail the uninstall")
+	}
+	if _, err := os.Stat(filepath.Join(record.Dir, "install.json")); err != nil {
+		t.Fatalf("bundle must stay when skill cleanup fails: %v", err)
+	}
+}
+
 func TestExtensionUpdate_SwapFailurePreservesBackup(t *testing.T) {
 	requireGit(t)
 	installer, store := newTestInstaller(t, true)
