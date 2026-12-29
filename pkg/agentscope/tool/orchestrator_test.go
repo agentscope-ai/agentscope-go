@@ -3,6 +3,8 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -223,7 +225,11 @@ func TestOrchestratorAsToolExecutor(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestOrchestratorPolicy_ReadOnlyBlocksWrite(t *testing.T) {
-	tk := NewToolkit(makeEchoTool("Write"), makeEchoTool("Read"))
+	readable := filepath.Join(t.TempDir(), "readable.txt")
+	if err := os.WriteFile(readable, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tk := NewToolkit(WriteTool(), ReadTool())
 	o := NewOrchestrator(OrchestratorConfig{
 		Toolkit: tk,
 		Policy: &sandbox.Policy{
@@ -246,7 +252,13 @@ func TestOrchestratorPolicy_ReadOnlyBlocksWrite(t *testing.T) {
 	}
 
 	// Read should still work.
-	resp, err = o.Execute(context.Background(), makeToolCall("Read", `{}`))
+	// Marshal the input so Windows path separators are JSON-escaped; raw
+	// concatenation of a Windows path produces invalid JSON escape sequences.
+	readInput, err := json.Marshal(map[string]any{"file_path": readable})
+	if err != nil {
+		t.Fatalf("marshal Read input: %v", err)
+	}
+	resp, err = o.Execute(context.Background(), makeToolCall("Read", string(readInput)))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -256,7 +268,11 @@ func TestOrchestratorPolicy_ReadOnlyBlocksWrite(t *testing.T) {
 }
 
 func TestOrchestratorPolicy_AllowExecFalseBlocksBash(t *testing.T) {
-	tk := NewToolkit(makeEchoTool("Bash"), makeEchoTool("Read"))
+	readable := filepath.Join(t.TempDir(), "readable.txt")
+	if err := os.WriteFile(readable, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tk := NewToolkit(BashTool(), ReadTool())
 	o := NewOrchestrator(OrchestratorConfig{
 		Toolkit: tk,
 		Policy: &sandbox.Policy{
@@ -278,7 +294,13 @@ func TestOrchestratorPolicy_AllowExecFalseBlocksBash(t *testing.T) {
 	}
 
 	// Read should still work.
-	resp, err = o.Execute(context.Background(), makeToolCall("Read", `{}`))
+	// Marshal the input so Windows path separators are JSON-escaped; raw
+	// concatenation of a Windows path produces invalid JSON escape sequences.
+	readInput, err := json.Marshal(map[string]any{"file_path": readable})
+	if err != nil {
+		t.Fatalf("marshal Read input: %v", err)
+	}
+	resp, err = o.Execute(context.Background(), makeToolCall("Read", string(readInput)))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -288,7 +310,7 @@ func TestOrchestratorPolicy_AllowExecFalseBlocksBash(t *testing.T) {
 }
 
 func TestOrchestratorPolicy_NetDisabledBlocksWebFetch(t *testing.T) {
-	tk := NewToolkit(makeEchoTool("WebFetch"), makeEchoTool("Read"))
+	tk := NewToolkit(WebFetchTool(), ReadTool())
 	o := NewOrchestrator(OrchestratorConfig{
 		Toolkit: tk,
 		Policy: &sandbox.Policy{

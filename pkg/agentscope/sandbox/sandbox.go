@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -64,9 +65,19 @@ const (
 type NetMode int
 
 const (
-	// NetDisabled blocks all network access from the sandbox.
-	NetDisabled NetMode = iota
+	// NetUnspecified is the zero value: no network restriction is requested.
+	// Backends apply no network confinement and the call-level policy check
+	// does not deny network-capable tools. It exists so a policy that never
+	// sets Network.Mode does not accidentally demand network confinement a
+	// kernel may not support.
+	NetUnspecified NetMode = iota
+	// NetDisabled blocks all network access from the sandbox. Backends that
+	// cannot honor it (e.g. Landlock below ABI 4) fail closed at Setup.
+	NetDisabled
 	// NetAllowList permits network access only to explicitly allowed hosts/ports.
+	// The light backends cannot filter by host: with only AllowedHosts (or no
+	// AllowedPorts) they apply NO network confinement, so this mode is fail-open
+	// there. Use NetDisabled or an egress proxy for real network control.
 	NetAllowList
 	// NetFullAccess allows unrestricted network access.
 	NetFullAccess
@@ -76,7 +87,17 @@ const (
 type FileSystemPolicy struct {
 	Mode          FSMode
 	WritableRoots []string
-	DenyPaths     []string
+	// DenyPaths denies a tool call when any path extracted from its input
+	// (path-bearing schema keys, plus heuristic shell parsing) equals or
+	// falls under a listed path; comparisons are absolutized and
+	// symlink-resolved. This is best-effort, not a complete isolation
+	// boundary: a Grep over a parent directory can still return a denied
+	// file's content because search results are not path-checked, and a
+	// shell can reference paths the extractor cannot parse. Kernel
+	// confinement through a Sandbox backend (e.g. Seatbelt, which denies
+	// these paths for read and write) is the real enforcement boundary for
+	// search and exec tools.
+	DenyPaths []string
 }
 
 // NetworkPolicy configures network restrictions for a sandbox.
@@ -88,7 +109,13 @@ type NetworkPolicy struct {
 
 // ProcessPolicy configures process execution restrictions for a sandbox.
 type ProcessPolicy struct {
-	AllowExec    bool
+	// AllowExec permits tools that may spawn OS processes. The zero value
+	// (false) is fail-closed: the call-level policy check denies exec-capable
+	// tools and tools that declare no capabilities.
+	AllowExec bool
+	// MaxProcesses is advisory only: neither light backend enforces it
+	// (RLIMIT_NPROC is per-UID rather than per-sandbox; Seatbelt has no
+	// equivalent limit).
 	MaxProcesses int
 }
 
@@ -138,7 +165,14 @@ func ListProviders() []SandboxProvider {
 }
 
 // AutoSelect picks the highest-priority available provider, creates a sandbox,
-// and sets it up with the given policy.
+// and sets it up with the given policy. Providers that report Available() ==
+// false are skipped. A provider that is available but fails Create or Setup
+// aborts selection with that error (fail-closed): silently falling through to
+// a weaker provider such as noop would drop the requested confinement. This is
+// stricter than AutoSelectStrict, which tries every explicitly named provider;
+// AutoSelect's registry includes auto-registered fallbacks the caller never
+// chose. After a failed Setup the instance is torn down with an independent
+// five-second context before the error is returned.
 func AutoSelect(policy Policy) (Sandbox, error) { //nolint:gocritic // public API
 	registryMu.RLock()
 	sorted := make([]SandboxProvider, len(providers))
@@ -150,16 +184,26 @@ func AutoSelect(policy Policy) (Sandbox, error) { //nolint:gocritic // public AP
 	})
 
 	for _, p := range sorted {
-		if p.Available() {
-			sb, err := p.Create(nil)
-			if err != nil {
-				continue
-			}
-			if err := sb.Setup(context.Background(), policy); err != nil {
-				continue
-			}
-			return sb, nil
+		if !p.Available() {
+			continue
 		}
+		sb, err := p.Create(nil)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox: provider %q create: %w", p.Name(), err)
+		}
+		if strictNil(sb) {
+			return nil, fmt.Errorf("sandbox: provider %q returned a nil sandbox", p.Name())
+		}
+		if err := sb.Setup(context.Background(), policy); err != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cleanupErr := sb.Teardown(cleanupCtx)
+			cancel()
+			if cleanupErr != nil {
+				return nil, fmt.Errorf("sandbox: provider %q setup: %w (teardown: %v)", p.Name(), err, cleanupErr)
+			}
+			return nil, fmt.Errorf("sandbox: provider %q setup: %w", p.Name(), err)
+		}
+		return sb, nil
 	}
 	return nil, &NoAvailableSandboxError{}
 }

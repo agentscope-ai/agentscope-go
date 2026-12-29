@@ -27,6 +27,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/protocol"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/sandbox"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/skill"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/types"
@@ -169,6 +170,11 @@ type UnifiedAgent struct {
 	lastCapture    *forkCapture // last captured model request; guarded by mu
 	handedOff      atomic.Bool
 	exclusiveTools map[string]bool
+
+	// sandboxPolicy, when non-nil (WithSandboxPolicy), is enforced on every
+	// default-path tool call before execution and injected into the tool
+	// execution context. Inert when nil.
+	sandboxPolicy *sandbox.Policy
 }
 
 // ReactConfig controls the ReAct reasoning-acting loop.
@@ -1576,6 +1582,11 @@ func (a *UnifiedAgent) executeToolCallWithPermission(
 		return a.emitToolResult(ctx, ch, replyID, tc, message.ToolResultError,
 			fmt.Sprintf("submitted tool %q is no longer an active external tool", tc.Name))
 	}
+	// Sandbox policy is enforced before permission prompting so a violating
+	// call is rejected outright rather than asking the user to approve it.
+	if reason := a.sandboxPolicyDenial(tc); reason != "" {
+		return a.emitToolResult(ctx, ch, replyID, tc, message.ToolResultError, reason)
+	}
 	if a.engine != nil && tc.State != message.ToolCallAllowed {
 		t := a.toolkit.Get(tc.Name)
 		if t == nil {
@@ -1636,6 +1647,9 @@ func (a *UnifiedAgent) executeToolCallWithPermission(
 		if dirs := a.engine.GrantedDirectories(); len(dirs) > 0 {
 			ctx = tool.WithWorkspaceGrants(ctx, dirs)
 		}
+	}
+	if a.sandboxPolicy != nil {
+		ctx = sandbox.WithPolicy(ctx, a.sandboxPolicy)
 	}
 	return a.executeTool(ctx, ch, replyID, tc, actingHandler)
 }
