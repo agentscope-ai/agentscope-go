@@ -70,7 +70,9 @@ leave `transfer` out, render it with the same options' `SystemPromptSection`
 method, which drops that line. That line is Experimental, like
 the schemas of `transfer`, `assign_task` and `report` and their place in the
 default tools: a host that must not depend on the default names its tools in
-`PrepareOptions.Tools`.
+`PrepareOptions.Tools`. A descriptor with `BackgroundOnly` set belongs to a
+participant that only runs tasks; see
+[A participant for background tasks only](#a-participant-for-background-tasks-only).
 
 **One owner at a time.** Exactly one participant owns the foreground. Only the
 owner's foreground activation reaches the user. Every owner change increments
@@ -102,7 +104,7 @@ The invariants the Coordinator keeps are listed in
    A change appends an owner change based on the input. Without a router the
    query stays with the owner when it may take it, else goes to the first
    available participant that may (a participant the query names comes
-   first).
+   first). A `BackgroundOnly` participant never may.
 4. The Coordinator imports what the owner has not seen (see "Context and
    summaries"), then starts its activation. Its events stream to the user.
 5. When the activation ends, the visible text and the tool digest are sealed
@@ -334,6 +336,46 @@ A projection shows only the newest progress of a run that is still going;
 once the run replied, transferred, reported, answered late or was
 interrupted, its progress drops out. A failed run keeps its last progress
 visible, which is what a failover or a recovery points at.
+
+### A participant for background tasks only
+
+A participant runs one activation at a time, so a task on the cloud
+participant makes the next query to the cloud wait. A second cloud
+participant takes the tasks instead. Set `BackgroundOnly` in its descriptor
+to keep it out of the foreground:
+
+```go
+workerDesc := thread.Descriptor{Name: "worker", Zone: thread.ZoneCloud, Window: 200000,
+    BackgroundOnly: true, Description: "Writes long reports; has the web and file tools."}
+```
+
+It runs what `Host.Assign` gives it, like any other participant. The
+Coordinator, not the router or a prompt, keeps the foreground from it:
+
+* The router does not see it. If a router names it anyway, the default rule
+  decides, and that rule skips it. A query that names it (`Query.Explicit`)
+  ends with a `no_owner` marker that quotes `thread.ErrNotAllowed`; the
+  router is not asked. As always, an input sent while a reply runs steers
+  that reply if the reply still takes it, whatever the input names.
+* A failover skips it. When nobody else is available, the request ends with
+  `no_owner`.
+* A `Transfer` to it returns an error before anything is written. The caller
+  keeps the foreground, and with the `transfer` tool its model sees the error.
+* A log written before the field was set may name it as the owner. It then
+  resumes no request, and no report wakes it. The open requests are routed
+  again, and the input of the participant that takes them names each one and
+  warns that earlier work on them may or may not have taken effect.
+* `NewCoordinator` refuses a configuration in which every participant has the
+  field set.
+
+Its peers read in their prompt that it only runs background tasks. They do not
+see tool groups, so the description should say what it can do. The field does
+not stop summaries: a cloud participant that implements `thread.Forker` may
+write a peer summary after a task, and an edge handover may wait for it. To
+prevent that, wrap the participant in a type that exposes only
+`thread.Participant` and `thread.Releaser`. The participant then also gets no
+notes of its own (see [Context and summaries](#context-and-summaries)), and its
+agent writes the summary itself when its context fills up.
 
 ## A cloud master with sub-agents
 
@@ -587,7 +629,10 @@ turn's routing never finished: its request is routed again behind a
 `restarted` marker whose dedup key starts with `requeue:` and counts the
 restart, the turn's other inputs that
 nothing is based on are queued again as Submit would queue them, and one
-that something is based on gets a `recovered` marker. An open request whose
+that something is based on gets a `recovered` marker. The same happens when
+the owner is `BackgroundOnly` now. That owner may have worked on the open
+requests, so the input of the next one names them and carries the warning
+above. An open request whose
 entries all precede the newest finished one gets a `recovered` marker and is
 not re-run. A run that ends normally always writes its reply, empty when it
 had no text and no recorded tool calls, so recovery sees the request

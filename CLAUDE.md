@@ -386,9 +386,11 @@ hardware or provide real-time/exactly-once physical guarantees. See
 log. The `Coordinator` is the only writer: it routes at query boundaries, guards
 reply and owner-change writes with `{owner, epoch}` and shows the user the
 foreground owner's events (others' confirmation requests pass marked
-`Foreground: false`). The log has no privacy classes: every participant reads
-every entry. The schemas, prompts and default installation of the `transfer`,
-`assign_task` and `report` tools are Experimental; their Go API is Stable.
+`Foreground: false`). A `Descriptor.BackgroundOnly` participant runs tasks and
+never owns the foreground, whatever a router, a model or an older log says.
+The log has no privacy classes: every participant reads every entry. The
+schemas, prompts and default installation of the `transfer`, `assign_task` and
+`report` tools are Experimental; their Go API is Stable.
 `thread/participant` adapts `UnifiedAgent` (and a TeamPipeline
 master) through the opt-in agent seams in `agent/thread_state.go`, `fork.go`,
 `compact_strict.go` and `handoff.go`; its writing tools are external tools

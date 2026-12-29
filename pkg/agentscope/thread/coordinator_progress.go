@@ -116,16 +116,51 @@ func restartNote(a *activation, hostNote string) string {
 		}
 		b.WriteString(" were being answered")
 	}
-	if line := truncateRunes(oneLine(hostNote), 200); line != "" {
-		fmt.Fprintf(&b, " (host: %s)", line)
-	}
-	b.WriteString(". Work done before the restart may or may not have taken effect: check the actual state before you redo anything")
-	if a.failSeq != 0 {
-		fmt.Fprintf(&b, ". A failure before it is recorded in #%d", a.failSeq)
-	}
-	if a.progress != 0 {
-		fmt.Fprintf(&b, ". The latest progress is #%d", a.progress)
-	}
+	writeRestartFacts(&b, hostNote, a.failSeq, a.progress)
 	b.WriteString(". Continue the request.]")
 	return b.String()
+}
+
+// rerouteNote goes ahead of the input that carries the requests of open, in
+// log order, when recovery routes them again because owner is BackgroundOnly
+// now. The log may not say which of them owner had started, so the note
+// names them all.
+func rerouteNote(open []*reqChain, owner, hostNote string) string {
+	what, was, it := "request", "was", "it"
+	if len(open) > 1 {
+		what, was, it = "messages", "were", "them"
+	}
+	var b strings.Builder
+	var failSeq, progress uint64
+	fmt.Fprintf(&b, "[The session restarted before the user's %s ", what)
+	for i, ch := range open {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "#%d %s", ch.root.Seq, quoteRequest(ch.root.Text()))
+		failSeq = max(failSeq, ch.lastFail)
+		if ch.progress != nil {
+			progress = max(progress, ch.progress.Seq)
+		}
+	}
+	fmt.Fprintf(&b, " %s answered, and %s may have worked on %s", was, owner, it)
+	writeRestartFacts(&b, hostNote, failSeq, progress)
+	fmt.Fprintf(&b, ". You answer %s now.]", it)
+	return b.String()
+}
+
+// writeRestartFacts adds what every note about a restart says: the host's
+// account of it, that earlier work may or may not have taken effect, and
+// where the log holds the last failure and progress (0 when there is none).
+func writeRestartFacts(b *strings.Builder, hostNote string, failSeq, progress uint64) {
+	if line := truncateRunes(oneLine(hostNote), 200); line != "" {
+		fmt.Fprintf(b, " (host: %s)", line)
+	}
+	b.WriteString(". Work done before the restart may or may not have taken effect: check the actual state before you redo anything")
+	if failSeq != 0 {
+		fmt.Fprintf(b, ". A failure before it is recorded in #%d", failSeq)
+	}
+	if progress != 0 {
+		fmt.Fprintf(b, ". The latest progress is #%d", progress)
+	}
 }

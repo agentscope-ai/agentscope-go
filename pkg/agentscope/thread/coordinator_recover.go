@@ -233,8 +233,13 @@ func (c *Coordinator) recover(ctx context.Context) error {
 		}
 		c.emitEntriesLocked(stored)
 	}
-	for _, ch := range plan.requeue {
-		c.queueInputLocked(&inputRec{entry: cloneEntry(ch.root), q: recoveredQuery(ch.root)})
+	for i, ch := range plan.requeue {
+		in := &inputRec{entry: cloneEntry(ch.root), q: recoveredQuery(ch.root)}
+		if i == len(plan.requeue)-1 && c.backgroundOnly(c.owner) {
+			// The newest is routed first, and its run takes the older ones.
+			in.note = rerouteNote(plan.requeue, c.owner, c.cfg.RecoveryNote)
+		}
+		c.queueInputLocked(in)
 	}
 	switch {
 	case plan.resume != nil:
@@ -287,7 +292,11 @@ const (
 // participant the log says was answering: a routed request's owner change
 // precedes its activation. When there is no registered owner (or no turn
 // request), the turn's routing never finished, so nothing ran: its request
-// is routed again behind a restarted marker that counts the restart.
+// is routed again behind a restarted marker that counts the restart. The
+// request is also routed again when the owner is BackgroundOnly now, for
+// example after a configuration change. That owner may have run, so the
+// input of the activation that takes the turn's requests says so
+// (rerouteNote).
 //
 // An open request outside the turn gets a recovered marker and is not
 // re-run when something is based on it, and is routed again as Submit would
@@ -309,7 +318,7 @@ func (c *Coordinator) planRecovery(order []*reqChain) recoveryPlan {
 		}
 	}
 	base := newestOf(turn)
-	resumable := base != nil && c.parts[c.owner] != nil
+	resumable := base != nil && c.parts[c.owner] != nil && !c.backgroundOnly(c.owner)
 	retry := base != nil && base.restarts < maxRestarts
 
 	fates := make(map[*reqChain]recoveryFate)
