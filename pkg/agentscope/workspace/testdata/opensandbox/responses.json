@@ -1,0 +1,22 @@
+{
+  "source": {
+    "job": "https://github.com/lilong555/fast-sandbox/actions/runs/52468951519/job/162315720698",
+    "revisions": {
+      "gowork": "5420d68bef85a46a5b3900fce547b95523f5a916",
+      "pywork": "6cb7888688c9f967cb3578f6517d986464b6d2c4",
+      "provider": "a40ba038c5385603d2f5a3ad5da99eacf4638225"
+    },
+    "images": [
+      "opensandbox/execd@sha256:773e18fdef801f446f084bda3ed38271731e79549abf27e505a3e8cc8915cda8",
+      "ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
+    ]
+  },
+  "media_type": "text/event-stream",
+  "exec0": "{\"type\":\"init\",\"timestamp\":1700000000001,\"text\":\"fixture-command-1\"}\n\n{\"type\":\"ping\",\"timestamp\":1700000000002}\n\n{\"type\":\"stdout\",\"timestamp\":1700000000003,\"text\":\"/tmp\"}\n\n{\"type\":\"execution_complete\",\"timestamp\":1700000000004,\"exit_code\":0}\n\n",
+  "exec7": {
+    "stdout_first": "{\"type\":\"init\",\"timestamp\":1700000000001,\"text\":\"fixture-command-2\"}\n\n{\"type\":\"ping\",\"timestamp\":1700000000002}\n\n{\"type\":\"stdout\",\"timestamp\":1700000000003,\"text\":\"sample\"}\n\n{\"type\":\"stderr\",\"timestamp\":1700000000004,\"text\":\"note\"}\n\n{\"type\":\"error\",\"timestamp\":1700000000005,\"error\":{\"ename\":\"CommandExecError\",\"evalue\":\"7\",\"exit_code\":7}}\n\n",
+    "stderr_first": "{\"type\":\"init\",\"timestamp\":1700000000001,\"text\":\"fixture-command-2\"}\n\n{\"type\":\"ping\",\"timestamp\":1700000000002}\n\n{\"type\":\"stderr\",\"timestamp\":1700000000003,\"text\":\"note\"}\n\n{\"type\":\"stdout\",\"timestamp\":1700000000004,\"text\":\"sample\"}\n\n{\"type\":\"error\",\"timestamp\":1700000000005,\"error\":{\"ename\":\"CommandExecError\",\"evalue\":\"7\",\"exit_code\":7}}\n\n"
+  },
+  "mkdir": "{\"type\":\"init\",\"timestamp\":1700000000001,\"text\":\"fixture-command-3\"}\n\n{\"type\":\"ping\",\"timestamp\":1700000000002}\n\n{\"type\":\"execution_complete\",\"timestamp\":1700000000003,\"exit_code\":0}\n\n",
+  "witness_base64": "QUI="
+}
