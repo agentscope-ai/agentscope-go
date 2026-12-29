@@ -53,6 +53,26 @@ and error sentinels are Experimental despite their placement in `model`. They
 add a strict single-attempt primitive for [managed text tasks](docs/managed-task.md);
 the existing required `ChatModel` interface and ordinary provider calls are unchanged.
 
+The opt-in sandbox policy additions are Experimental despite their placement in
+the Stable-tier `agent` and `tool` packages: `agent.WithSandboxPolicy`,
+`tool.CheckSandboxPolicy`, and the `tool.SandboxCapabilities` /
+`tool.SandboxCapabilityDeclarer` capability surface. The
+`tool.OrchestratorConfig.Policy`/`.Sandbox` fields pre-date this addition and
+keep their signatures; the orchestrator's policy decisions now follow the same
+capability-based rules (a behavior change for restrictive policies). The
+`sandbox` package's light
+command backends (`SeatbeltSandbox`, `LandlockSandbox` and the
+`agentscope-landlock-exec` helper) are Experimental as well. They add
+call-level policy enforcement and per-command kernel confinement without
+changing the required `Tool` interface or existing defaults: agents and
+orchestrators without a policy behave exactly as before. The policy check is
+fail-closed: tools that declare no capabilities (including host external/MCP
+tools) are denied under `AllowExec=false` or `NetDisabled`; hosts opt in by
+implementing `tool.SandboxCapabilityDeclarer`. `sandbox.NetUnspecified` is the
+network zero value (no restriction requested), and `sandbox.AutoSelect` now
+fails closed on a provider Create/Setup error instead of silently downgrading
+to noop.
+
 Stable means source-compatible for documented usage. It does not mean
 value-compatible. Two Stable-tier contracts changed behavior in the 2026-09 sync
 batch without changing a signature, so neither breaks compilation; both are
@@ -435,18 +455,25 @@ Landed:
   implementations; the orchestrator records every tool execution, permission
   denial, and sandbox policy decision.
 - **Process isolation:** on Unix, child processes run in a dedicated process group
-  (`Setpgid`); timeout kills that group, reducing orphaned children. This is not a
-  process-count limit, and Windows does not use this process-group mechanism.
+  (`Setpgid`); timeout kills that group, reducing orphaned children. The shared
+  `internal/procgroup` helper provides this for both tool execution and the
+  sandbox backends (noop/seatbelt/landlock). This is not a process-count limit,
+  and Windows does not use this process-group mechanism.
 - **Interpreter attack detection:** `CheckInterpreterAttack` detects dangerous
   API calls hidden inside `python -c`, `node -e`, `perl -e` and similar. Eight
   interpreter binary names cover six languages (`python`, `python2` and `python3`
   count once). There are 27 dangerous-API patterns; Lua and PHP match only the
   three language-agnostic ones.
-- **Sandbox policy checks:** the orchestrator applies selected name-based checks
-  for built-in tools. These checks are not a complete isolation boundary:
-  custom tools, alternate call-name casing, shell/network behavior, and resource
-  limits need separate enforcement. Policy configuration alone does not route
-  execution through `Sandbox.Execute`; use and validate a workspace backend.
+- **Sandbox policy checks:** the orchestrator and the UnifiedAgent default reply
+  path check every call against the configured `sandbox.Policy` using the
+  resolved tool instance: capability declarations (exec/network/write) with
+  fail-closed defaults for undeclared tools, content-aware read-only
+  classification, and DenyPaths/FSWorkspaceOnly path checks across file and
+  search tools. These checks are not a complete isolation boundary: shell path
+  extraction is heuristic, host-level egress allow-listing and resource limits
+  need separate enforcement, and policy configuration alone does not route
+  execution through `Sandbox.Execute`; use and validate a workspace backend or
+  the experimental light sandboxes.
 - **Write hardening:** the local Write tool has a 10 MB input-size cap, atomic
   replacement via `fsutil.WriteFileAtomic`, and executable-extension
   bypass-immune ASK (.sh/.py/.exe etc.). Other file tools and backend paths
@@ -819,7 +846,7 @@ work; revisit only with a concrete portability or contract argument.
 
 | Codex mechanism | Why agentscope-go does not adopt it |
 |---|---|
-| OS-level command sandbox (seatbelt/Landlock) | A library cannot confine its host process, and per-process syscall policy is a deployment concern. Isolation lives at the layers a library can own: the permission engine gates every tool call (conjunctive subcommand matching, persistent learned rules), `LocalWorkspace`/`BubblewrapWorkspace` provide path jails and container-grade isolation, and MCP subprocesses start with a minimal environment. Hosts needing kernel confinement should run the agent process itself inside a container or seatbelt wrapper. |
+| OS-level command sandbox (seatbelt/Landlock) as a default | Revisited as an opt-in Experimental addition: `sandbox.SeatbeltSandbox` (macOS) and `sandbox.LandlockSandbox` with the `agentscope-landlock-exec` helper (Linux) confine individual commands, and `agent.WithSandboxPolicy` / `tool.CheckSandboxPolicy` enforce call-level policy. A library still cannot confine its own host process, and built-in tool execution is not yet routed through `Sandbox.Execute` (follow-up wiring), so whole-process syscall policy remains a deployment concern. The always-on layers are unchanged: the permission engine gates every tool call (conjunctive subcommand matching, persistent learned rules), `LocalWorkspace`/`BubblewrapWorkspace` provide path jails and container-grade isolation, and MCP subprocesses start with a minimal environment. Hosts needing whole-process kernel confinement should still run the agent inside a container or seatbelt wrapper. |
 | Guardian (secondary-model action review) | A fixed guardian policy would hard-code model, prompt and UX choices that hosts legitimately differ on. Host policy remains optional. `OnActing` wraps execution; `OnCheckPermission` is wired only for fresh sequential non-external `ReplyStream`/Conversation calls with an engine. Buffered Reply, resume/recovery, external tools, concurrent-dispatch batches and loop/orchestrator permission paths are not covered. See [middleware coverage](docs/middleware.md#oncheckpermission). This hook wiring supplies no classifier policy or automatic approvals. |
 | Blocking config-time hooks | Constructors are pure and panic only on programmer error (see "Construction contract"); `LoadProjectConfig` reads project instruction and settings files without executing anything. Running host commands at construction or config load would invert that contract and put unobservable side effects outside the permission engine. Lifecycle interception belongs to middleware, which runs inside the reply loop with event visibility. |
 
@@ -833,8 +860,9 @@ work; revisit only with a concrete portability or contract argument.
   the two cost middlewares cannot share one map and `docs/middleware.md` has to
   warn readers about it. Pick one and alias or migrate the other.
 
-- Complete sandbox enforcement across custom tools, call-name aliases, shell
-  execution, network allowlists, and resource limits.
+- Complete sandbox enforcement: route built-in tool execution through
+  `Sandbox.Execute` (backend wiring), propagate policies into spawned
+  subagents, and add network host allowlists and resource limits.
 - Isolate nested session-state objects and provide an explicit restore lifecycle.
 - Extend atomic persistence to the remaining direct-write paths.
 - Define cost reservation/accounting if a strict monetary ceiling is required.

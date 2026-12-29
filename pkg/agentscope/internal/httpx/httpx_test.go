@@ -13,6 +13,28 @@ type testResp struct {
 	OK bool `json:"ok"`
 }
 
+func TestDoSSERequestIgnoresBareJSONByDefault(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("{\"ignored\":true}\n\ndata: first\ndata: second\n\n"))
+	}))
+	defer srv.Close()
+	events, err := DoSSERequest(t.Context(), srv.Client(), http.MethodGet, srv.URL, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for event := range events {
+		if event.Err != nil {
+			t.Fatal(event.Err)
+		}
+		got = append(got, event.Data)
+	}
+	if len(got) != 1 || got[0] != "first\nsecond" {
+		t.Fatalf("unexpected events: %q", got)
+	}
+}
+
 func TestDoJSONRequestSuccess(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
