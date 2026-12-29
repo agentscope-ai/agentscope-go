@@ -26,13 +26,25 @@ type Server struct {
 	conn    *Conn
 	mu      sync.Mutex
 	started bool
-	opened  map[string]int
+	opened  map[string]*openDocument
+	// syncNone is true when the server explicitly advertised
+	// TextDocumentSyncKind.None; such servers read files from disk themselves
+	// and must not receive didChange.
+	syncNone bool
+}
+
+// openDocument tracks the last content sent to the server for one URI, so
+// EnsureOpen can detect on-disk drift and resync with a higher version.
+type openDocument struct {
+	path    string
+	version int
+	text    string
 }
 
 func NewServer(cfg ServerConfig) *Server {
 	return &Server{
 		cfg:    cfg,
-		opened: make(map[string]int),
+		opened: make(map[string]*openDocument),
 	}
 }
 
@@ -75,6 +87,7 @@ func (s *Server) Start(ctx context.Context) error {
 		_ = cmd.Process.Kill()
 		return fmt.Errorf("initialize: %w", err)
 	}
+	s.syncNone = syncKindNone(result.Capabilities.TextDocumentSync)
 
 	if err := s.conn.Notify("initialized", struct{}{}); err != nil {
 		_ = s.conn.Close()
@@ -86,32 +99,101 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
+// EnsureOpen makes the server's view of filePath match its on-disk content.
+// The first touch sends textDocument/didOpen (version 1); later calls re-read
+// the file and send textDocument/didChange with the next version when the
+// content differs, so requests never run against a stale buffer. Every
+// previously opened document is resynced the same way, covering the cross-file
+// case (fixing util.go on disk, then touching only main.go). Files deleted or
+// unreadable after being opened keep their last known content; an unreadable
+// filePath itself is an error and is not marked opened, so a later call can
+// retry. Files never opened through this client are not watched (no
+// workspace/didChangeWatchedFiles); the server sees them only as its own
+// disk reads allow.
 func (s *Server) EnsureOpen(ctx context.Context, filePath string) error {
-	uri := fileURI(filePath)
 	s.mu.Lock()
-	_, already := s.opened[uri]
-	if already {
-		s.mu.Unlock()
-		return nil
+	defer s.mu.Unlock()
+
+	if err := s.syncOpenedLocked(); err != nil {
+		return err
 	}
-	s.opened[uri] = 1
-	s.mu.Unlock()
 
 	content, err := os.ReadFile(filePath)
 	if err != nil {
 		return fmt.Errorf("read file for didOpen: %w", err)
 	}
-
-	langID := detectLanguageID(filePath)
-	params := DidOpenTextDocumentParams{
-		TextDocument: TextDocumentItem{
-			URI:        uri,
-			LanguageID: langID,
-			Version:    1,
-			Text:       string(content),
-		},
+	text := string(content)
+	uri := fileURI(filePath)
+	doc, already := s.opened[uri]
+	if !already {
+		params := DidOpenTextDocumentParams{
+			TextDocument: TextDocumentItem{
+				URI:        uri,
+				LanguageID: detectLanguageID(filePath),
+				Version:    1,
+				Text:       text,
+			},
+		}
+		if err := s.conn.Notify("textDocument/didOpen", params); err != nil {
+			return err
+		}
+		s.opened[uri] = &openDocument{path: filePath, version: 1, text: text}
+		return nil
 	}
-	return s.conn.Notify("textDocument/didOpen", params)
+	if doc.text == text {
+		return nil
+	}
+	return s.changeLocked(doc, text)
+}
+
+// syncOpenedLocked re-reads every opened document and sends didChange for any
+// whose on-disk content drifted. Read errors are skipped: the document keeps
+// its last known content. Callers hold s.mu, which orders versions per document
+// across concurrent operations.
+func (s *Server) syncOpenedLocked() error {
+	for _, doc := range s.opened {
+		content, err := os.ReadFile(doc.path)
+		if err != nil || string(content) == doc.text {
+			continue
+		}
+		if err := s.changeLocked(doc, string(content)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// changeLocked sends a full-text didChange at the next version and records the
+// new content only after the notification succeeds. Callers hold s.mu.
+func (s *Server) changeLocked(doc *openDocument, text string) error {
+	version := doc.version + 1
+	if !s.syncNone {
+		params := DidChangeTextDocumentParams{
+			TextDocument:   VersionedTextDocumentIdentifier{URI: fileURI(doc.path), Version: version},
+			ContentChanges: []TextDocumentContentChangeEvent{{Text: text}},
+		}
+		if err := s.conn.Notify("textDocument/didChange", params); err != nil {
+			return err
+		}
+	}
+	doc.version = version
+	doc.text = text
+	return nil
+}
+
+// syncKindNone reports whether a textDocumentSync capability explicitly
+// declares TextDocumentSyncKind.None (0), either as a bare kind number or as
+// the change field of a TextDocumentSyncOptions object. Absent or unknown
+// values keep syncing enabled.
+func syncKindNone(value any) bool {
+	switch v := value.(type) {
+	case float64:
+		return v == 0
+	case map[string]any:
+		change, ok := v["change"].(float64)
+		return ok && change == 0
+	}
+	return false
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
@@ -143,11 +225,46 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 func fileURI(path string) string {
+	if isWindowsAbsPath(path) {
+		return absPathURI(path)
+	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
 	}
-	u := &url.URL{Scheme: "file", Path: abs}
+	return absPathURI(abs)
+}
+
+// isWindowsAbsPath detects drive-absolute (C:\x, C:/x) and UNC (\\srv\share)
+// paths on any platform. Drive-relative paths like C:x are not absolute and
+// stay on the filepath.Abs path.
+func isWindowsAbsPath(path string) bool {
+	if strings.HasPrefix(path, `\\`) {
+		return true
+	}
+	return len(path) >= 3 && path[1] == ':' &&
+		(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z') &&
+		(path[2] == '\\' || path[2] == '/')
+}
+
+// absPathURI converts an absolute OS path to a file URI. Windows paths are
+// handled on every platform: drive paths become file:///C:/... (three slashes,
+// forward slashes) and UNC paths become file://server/share/... . Backslashes
+// in POSIX paths are legal filename characters and stay escaped. Verbatim
+// \\?\ paths are not supported.
+func absPathURI(abs string) string {
+	u := &url.URL{Scheme: "file"}
+	switch {
+	case strings.HasPrefix(abs, `\\`):
+		unc := strings.ReplaceAll(abs[2:], `\`, "/")
+		host, rest, _ := strings.Cut(unc, "/")
+		u.Host = host
+		u.Path = "/" + rest
+	case isWindowsAbsPath(abs):
+		u.Path = "/" + strings.ReplaceAll(abs, `\`, "/")
+	default:
+		u.Path = abs
+	}
 	return u.String()
 }
 
@@ -156,7 +273,18 @@ func uriToFile(uri string) string {
 	if err != nil {
 		return uri
 	}
-	return u.Path
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return `\\` + u.Host + strings.ReplaceAll(u.Path, "/", `\`)
+	}
+	path := u.Path
+	// A leading slash before a drive letter is the file-URI form of C:/... .
+	// A POSIX directory literally named like "c:" is ambiguous here; the drive
+	// interpretation wins, matching common editor behavior.
+	if strings.HasPrefix(path, "/") && len(path) >= 3 && path[2] == ':' &&
+		(path[1] >= 'a' && path[1] <= 'z' || path[1] >= 'A' && path[1] <= 'Z') {
+		path = path[1:]
+	}
+	return path
 }
 
 func detectLanguageID(path string) string {

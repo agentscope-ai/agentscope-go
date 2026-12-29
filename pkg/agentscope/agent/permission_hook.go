@@ -17,7 +17,11 @@ import (
 // permission hooks on restored, resumed or parallel work.
 func (a *UnifiedAgent) checkToolPermission(ctx context.Context, t tool.Tool, tc *message.ToolCallBlock, input map[string]any, hooks bool) (permission.Decision, error) {
 	engine := func() (permission.Decision, error) {
-		if pctx := tool.BackendPermissionContext(ctx, a.engine.Context); pctx != nil {
+		// Snapshot under the engine lock: SetMode may switch the mode
+		// concurrently, and BackendPermissionContext copies the context
+		// without the lock. The snapshot is the consistent point-in-time
+		// view the shadow engine evaluates.
+		if pctx := tool.BackendPermissionContext(ctx, a.engine.SnapshotContext()); pctx != nil {
 			return a.engine.CheckPermissionInContext(t, input, pctx)
 		}
 		return a.engine.CheckPermission(t, input)

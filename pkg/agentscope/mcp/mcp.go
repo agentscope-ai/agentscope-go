@@ -71,6 +71,21 @@ type ElicitResponse struct {
 // is reported to the server as a JSON-RPC internal error.
 type ElicitationHandler func(ctx context.Context, req ElicitRequest) (ElicitResponse, error)
 
+// Root is an MCP workspace root advertised to the server via roots/list.
+// URI is typically a file:// URI identifying a workspace directory; Name is
+// an optional human-readable label.
+type Root struct {
+	URI  string `json:"uri"`
+	Name string `json:"name,omitempty"`
+}
+
+// RootsHandler resolves the client's current workspace roots for a
+// server-initiated roots/list request. Like ElicitationHandler it runs
+// synchronously on the client's wire read loop, so it must return promptly
+// and must not call back into the same client. A handler error is reported
+// to the server as a JSON-RPC internal error.
+type RootsHandler func(ctx context.Context) ([]Root, error)
+
 // StdioConfig configures a subprocess-based (stdio) MCP connection.
 type StdioConfig struct {
 	Command string
@@ -87,6 +102,26 @@ type StdioConfig struct {
 	// still sends elicitation/create receives a -32601 (method not found)
 	// error.
 	ElicitationHandler ElicitationHandler
+
+	// Roots, when non-empty, enables the MCP roots capability: the client
+	// declares roots during initialize and answers server-initiated roots/list
+	// requests with this static list. For roots that change at runtime, set
+	// RootsHandler instead (it takes precedence). Roots are only served over
+	// stdio; the bare HTTP transport has no inbound channel.
+	Roots []Root
+
+	// RootsHandler, when non-nil, enables the roots capability and resolves
+	// roots/list dynamically, taking precedence over Roots. It runs on the wire
+	// read loop (see RootsHandler). Nil with empty Roots disables roots; a
+	// server that still sends roots/list receives -32601 (method not found).
+	RootsHandler RootsHandler
+
+	// WatchToolsListChanged, when true, makes the client observe
+	// notifications/tools/list_changed and expose a signal via
+	// StdioClient.ToolsListChanged for opt-in hot refresh (see ToolkitRefresher).
+	// It does not refresh anything by itself; detection only happens while a
+	// call is in flight, since the stdio client has no background reader.
+	WatchToolsListChanged bool
 
 	// Stateful currently has no implementation (no reader): the subprocess
 	// stays alive across calls until Close regardless of this field.
@@ -173,7 +208,8 @@ type clientInfo struct {
 }
 
 type toolListResult struct {
-	Tools []mcpTool `json:"tools"`
+	Tools      []mcpTool `json:"tools"`
+	NextCursor string    `json:"nextCursor,omitempty"`
 }
 
 type mcpTool struct {
@@ -208,4 +244,61 @@ type mcpContent struct {
 		Blob     *string `json:"blob,omitempty"`
 		MimeType string  `json:"mimeType,omitempty"`
 	} `json:"resource,omitempty"`
+}
+
+// Resource is an MCP resource exposed by a server (resources/list).
+type Resource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+}
+
+// ResourceContents is one content item returned by resources/read. Text is set
+// for textual resources; Blob (base64) for binary ones.
+type ResourceContents struct {
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Blob     string `json:"blob,omitempty"`
+}
+
+// PromptArgument describes a parameter of an MCP prompt.
+type PromptArgument struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
+
+// Prompt is an MCP prompt template exposed by a server (prompts/list).
+type Prompt struct {
+	Name        string           `json:"name"`
+	Description string           `json:"description,omitempty"`
+	Arguments   []PromptArgument `json:"arguments,omitempty"`
+}
+
+// PromptMessage is one message in a rendered prompt (prompts/get).
+type PromptMessage struct {
+	Role    string     `json:"role"`
+	Content mcpContent `json:"content"`
+}
+
+// PromptResult is a rendered prompt returned by prompts/get.
+type PromptResult struct {
+	Description string          `json:"description,omitempty"`
+	Messages    []PromptMessage `json:"messages"`
+}
+
+type resourceListResult struct {
+	Resources  []Resource `json:"resources"`
+	NextCursor string     `json:"nextCursor,omitempty"`
+}
+
+type resourceReadResult struct {
+	Contents []ResourceContents `json:"contents"`
+}
+
+type promptListResult struct {
+	Prompts    []Prompt `json:"prompts"`
+	NextCursor string   `json:"nextCursor,omitempty"`
 }

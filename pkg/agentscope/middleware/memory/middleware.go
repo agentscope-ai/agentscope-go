@@ -19,9 +19,9 @@ const (
 	// The agent has no direct tool access to memories.
 	ModeStaticControl Mode = "static_control"
 
-	// ModeAgentControl provides search_memory and add_memory tools to the
-	// agent, and appends usage instructions to the system prompt. No automatic
-	// search or write-back.
+	// ModeAgentControl provides the search_memory, add_memory, delete_memory,
+	// edit_memory and list_memory tools to the agent, and appends usage
+	// instructions to the system prompt. No automatic search or write-back.
 	ModeAgentControl Mode = "agent_control"
 
 	// ModeBoth combines static_control and agent_control: automatic memory
@@ -41,8 +41,11 @@ const (
 	DefaultToolInstructions = "## Long-term memory\n\n" +
 		"You have `search_memory` and `add_memory` tools available. Use them " +
 		"whenever the conversation depends on (search) or contributes (add) a " +
-		"durable fact about the user -- see each tool's own description for " +
-		"the exact input shape and usage guidance."
+		"durable fact about the user. You can also curate what is stored: " +
+		"`list_memory` browses your memories with their IDs, `edit_memory` " +
+		"corrects one by ID, and `delete_memory` removes wrong or outdated " +
+		"ones. See each tool's own description for the exact input shape and " +
+		"usage guidance."
 )
 
 // Config configures the LongTermMemoryMiddleware.
@@ -108,9 +111,12 @@ func New(cfg *Config) (*LongTermMemoryMiddleware, error) {
 	return m, nil
 }
 
-// Tools returns the memory tools (search_memory, add_memory) provided by this
-// middleware. Add these to the agent's toolkit for agent_control or both modes.
-// Returns nil for static_control mode.
+// Tools returns the memory tools (search_memory, add_memory, delete_memory,
+// edit_memory, list_memory) provided by this middleware. Add these to the
+// agent's toolkit for agent_control or both modes. Returns nil for
+// static_control mode. All tools are bound to Config.UserID; delete/edit
+// verify ownership against the user's memory list, and edit additionally
+// needs the backend to implement MemoryUpdater.
 func (m *LongTermMemoryMiddleware) Tools() []tool.Tool {
 	return m.tools
 }

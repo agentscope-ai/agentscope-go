@@ -209,3 +209,68 @@ func TestCollectStreamDataPlaceholderPayloads(t *testing.T) {
 		t.Fatalf("payload = %q", payload)
 	}
 }
+
+func TestCollectStreamPointerFragments(t *testing.T) {
+	first := &message.TextBlock{ID: "x", Text: "a"}
+	source := &message.Base64Source{MediaType: "image/png", Data: "YQ=="}
+	image := &message.DataBlock{ID: "x", Source: source}
+	originalText, originalImage, originalSource := *first, *image, *source
+	next := message.TextBlock{Type: "text", ID: "x", Text: "b"}
+	data := message.DataBlock{Type: "data", ID: "x", Source: message.Base64Source{Type: "base64", MediaType: "image/png", Data: "YmM="}}
+
+	for _, tc := range []struct {
+		name          string
+		first, second []message.ContentBlock
+		text, encoded string
+	}{
+		{"pointer first", []message.ContentBlock{first, image}, []message.ContentBlock{next, data}, "ab", "YWJj"},
+		{"pointer last", []message.ContentBlock{next, data}, []message.ContentBlock{first, image}, "ba", "YmNh"},
+		{"both pointers", []message.ContentBlock{first, image}, []message.ContentBlock{first, image}, "aa", "YWE="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := make(chan ToolChunk, 2)
+			ch <- ToolChunk{Content: tc.first}
+			ch <- ToolChunk{Content: tc.second, IsFinal: true}
+			close(ch)
+			got := CollectStream(ch)
+			want := []message.ContentBlock{
+				message.TextBlock{Type: "text", ID: "x", Text: tc.text},
+				message.DataBlock{Type: "data", ID: "x", Source: message.Base64Source{Type: "base64", MediaType: "image/png", Data: tc.encoded}},
+			}
+			if !reflect.DeepEqual(got.Content, want) {
+				t.Fatalf("content = %#v, want %#v", got.Content, want)
+			}
+			result := message.ToolResultBlock{Output: got.Content}
+			if text := result.GetOutputText(); text != tc.text {
+				t.Errorf("output text = %q, want %q", text, tc.text)
+			}
+			if *first != originalText || *image != originalImage || *source != originalSource {
+				t.Error("input blocks changed")
+			}
+		})
+	}
+}
+
+func TestCollectStreamKeepsUnmergedPointers(t *testing.T) {
+	text := &message.TextBlock{Text: "anonymous"}
+	url := &message.DataBlock{ID: "x", Source: &message.URLSource{URL: "https://example.com/image"}}
+	image := &message.DataBlock{ID: "x", Source: &message.Base64Source{Data: "YQ=="}}
+	var missing *message.TextBlock
+	var absent *message.DataBlock
+	blocks := []message.ContentBlock{
+		text, text, missing, absent, url, image, url,
+		&message.DataBlock{ID: "x", Source: (*message.Base64Source)(nil)},
+	}
+	ch := make(chan ToolChunk, 1)
+	ch <- ToolChunk{Content: blocks, IsFinal: true}
+	close(ch)
+	got := CollectStream(ch)
+	if len(got.Content) != len(blocks) {
+		t.Fatalf("got %d blocks, want %d", len(got.Content), len(blocks))
+	}
+	for i, b := range blocks {
+		if got.Content[i] != b {
+			t.Errorf("block %d was replaced", i)
+		}
+	}
+}

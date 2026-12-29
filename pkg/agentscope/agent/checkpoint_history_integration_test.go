@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +339,117 @@ func TestCheckpointHistoryOnlyFreshInvocationUsesCurrentPolicy(t *testing.T) {
 			}
 			if behavior == permission.BehaviorAsk && (!asked || fake.executions != 1) {
 				t.Fatalf("fresh current approval not enforced: asked=%v, executions=%d", asked, fake.executions)
+			}
+		})
+	}
+}
+
+// historyPolicyTool decides in its own permission check and records the input of
+// every check and every execution.
+type historyPolicyTool struct {
+	tool.BaseTool
+	behavior permission.PermissionBehavior
+	checked  []map[string]any
+	ran      []map[string]any
+}
+
+func (f *historyPolicyTool) CheckPermissions(input map[string]any, _ *permission.Context) permission.Decision {
+	f.checked = append(f.checked, input)
+	return permission.Decision{Behavior: f.behavior, Message: "destination decision"}
+}
+
+func (f *historyPolicyTool) Execute(_ context.Context, input map[string]any) (*tool.ToolResponse, error) {
+	f.ran = append(f.ran, input)
+	return tool.NewTextResponse("fake result"), nil
+}
+
+// historyActingIDs records which call ID each execution belongs to.
+type historyActingIDs struct {
+	middleware.BaseMiddleware
+	ids []string
+}
+
+func (m *historyActingIDs) OnActing(ctx context.Context, input *middleware.ActingInput, next middleware.ActingHandler) (*tool.ToolResponse, error) {
+	m.ids = append(m.ids, input.ToolCall.ID)
+	return next(ctx, input)
+}
+
+// A fork keeps an unfinished call for display. When the next reply produces a
+// new call with the same tool and the same arguments, the permission check must
+// run again and decide it.
+func TestCheckpointHistoryIdenticalCallIsCheckedAgain(t *testing.T) {
+	const input = `{"account":"a-1","amount":5}`
+	want := map[string]any{"account": "a-1", "amount": float64(5)}
+	old := agent.HistoricalToolCall{ID: "old", Name: "transfer", Input: input, Status: agent.HistoricalToolPending}
+	ctx := context.Background()
+	h := newHistoryStore(t, 3)
+	data := agent.CheckpointConversation{Format: 1, SourceSchema: 1, Tools: []agent.HistoricalToolCall{old}}
+	if _, err := h.SaveHistoryCheckpoint(ctx, "src", 0, &agent.AgentState{SessionID: "src"}, &data); err != nil {
+		t.Fatal(err)
+	}
+	revs, err := h.ListCheckpointRevisions(ctx, "src")
+	if err != nil || len(revs) != 1 {
+		t.Fatalf("source revisions = %+v, %v", revs, err)
+	}
+
+	for _, c := range []struct {
+		behavior permission.PermissionBehavior
+		ids      []string
+		ran      []map[string]any
+	}{
+		{permission.BehaviorDeny, nil, nil},
+		{permission.BehaviorAllow, []string{"new"}, []map[string]any{want}},
+	} {
+		t.Run(string(c.behavior), func(t *testing.T) {
+			dst := "dst-" + string(c.behavior)
+			if err := agent.ForkCheckpointRevision(ctx, h, "src", revs[0], dst); err != nil {
+				t.Fatal(err)
+			}
+			state, err := agent.LoadHistoryForkCheckpoint(ctx, h, dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(state.HistoryFork.Tools, []agent.HistoricalToolCall{old}) ||
+				state.ReplyRecovery != nil || state.PermissionCtx != nil {
+				t.Fatalf("fork before input = %+v", state)
+			}
+			fake := &historyPolicyTool{behavior: c.behavior, BaseTool: tool.BaseTool{
+				ToolName: "transfer", ToolDescription: "offline test only",
+				ToolSchema: json.RawMessage(`{"type":"object","properties":{"account":{"type":"string"},"amount":{"type":"number"}}}`),
+			}}
+			acting := &historyActingIDs{BaseMiddleware: middleware.BaseMiddleware{MiddlewareKey: "acting-ids"}}
+			fresh := message.ToolCallBlock{Type: "tool_call", ID: "new", Name: "transfer", Input: input, State: message.ToolCallPending}
+			a := agent.NewUnifiedAgent("bot", "helpful", &historyModel{responses: []model.ChatResponse{
+				{Content: []message.ContentBlock{fresh}, IsLast: true}, historyText("finished"),
+			}}, agent.WithState(state), agent.WithStateSaver(h), agent.WithToolkit(tool.NewToolkit(fake)),
+				agent.WithMiddlewares(acting), agent.WithPermissionContext(permission.NewContext(permission.ModeDefault)))
+			if _, err := a.Reply(ctx, "explicit fresh input"); err != nil {
+				t.Fatal(err)
+			}
+
+			if len(fake.checked) == 0 {
+				t.Error("the permission check did not run")
+			}
+			for _, got := range fake.checked {
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the permission check got %v, want %v", got, want)
+				}
+			}
+			if !reflect.DeepEqual(acting.ids, c.ids) || !reflect.DeepEqual(fake.ran, c.ran) {
+				t.Errorf("executed calls = %v with %v, want %v with %v", acting.ids, fake.ran, c.ids, c.ran)
+			}
+			saved, err := agent.LoadHistoryForkCheckpoint(ctx, h, dst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closed := old
+			closed.Status = agent.HistoricalToolClosed
+			if !reflect.DeepEqual(saved.HistoryFork.Tools, []agent.HistoricalToolCall{closed}) {
+				t.Errorf("historical calls after the reply = %+v", saved.HistoryFork.Tools)
+			}
+			source, _, err := h.ReadCheckpointRevision(ctx, "src", revs[0])
+			if err != nil || !reflect.DeepEqual(source.Tools, []agent.HistoricalToolCall{old}) {
+				t.Errorf("source revision changed: %+v, %v", source.Tools, err)
 			}
 		})
 	}
