@@ -10,12 +10,18 @@
 // ask) is numbered in call order. A checkpoint stores the step number, the
 // function, its arguments and its result; on resume a checkpoint matching the
 // current call is replayed without re-invoking agents, while a step without a
-// checkpoint (never reached, or failed before) runs again. Only successful
-// calls are checkpointed: a failed call is retried on resume, and run
-// cancellation is never checkpointed. A checkpoint whose function or arguments
-// differ from the current call fails the run, so scripts must issue these
-// calls deterministically; non-deterministic control flow around them is not
-// supported yet. Budget counters are per-execution and are not replayed.
+// checkpoint (never reached, or failed before) runs again. Agent-level errors
+// are returned to the script as error values (ask's error field, a fanout
+// entry's error) and checkpointed like successes. On resume the last saved
+// checkpoint is re-invoked when it carries such an error, so a transient agent
+// failure (for example a 503) can recover; re-invoking a fanout step calls all
+// of its agents again. Earlier checkpoints, including error values the script
+// handled and moved past, replay unchanged. Host-level failures and run
+// cancellation are never checkpointed, so those steps run again on resume. A
+// checkpoint whose function or arguments differ from the current call fails
+// the run, so scripts must issue these calls deterministically;
+// non-deterministic control flow around them is not supported yet. Budget
+// counters are per-execution and are not replayed.
 //
 // Host functions available to scripts:
 //
@@ -137,7 +143,9 @@ func (e *Engine) Run(ctx context.Context, script string) (*Run, error) {
 
 // Resume reloads a persisted run and continues it. A completed run is returned
 // as-is; an interrupted or failed run replays its checkpointed steps and then
-// executes any remaining steps. This is how a workflow survives a restart.
+// executes any remaining steps. If the last saved checkpoint carries an agent
+// error, that step is re-invoked instead of replayed so a transient failure can
+// recover. This is how a workflow survives a restart.
 func (e *Engine) Resume(ctx context.Context, id string) (*Run, error) {
 	if e.store == nil {
 		return nil, fmt.Errorf("workflow: nil store")
@@ -157,6 +165,7 @@ func (e *Engine) execute(ctx context.Context, run *Run, cached []StepCheckpoint)
 		return e.finish(ctx, run, nil, err)
 	}
 	checkpoints := make(map[int]StepCheckpoint, len(cached))
+	lastStep := -1
 	for _, cp := range cached {
 		if cp.Step < 0 || (cp.Func != "ask" && cp.Func != "fanout") || len(cp.Result) == 0 {
 			return nil, fmt.Errorf("workflow: invalid checkpoint for step %d (func %q, %d result bytes)",
@@ -166,8 +175,17 @@ func (e *Engine) execute(ctx context.Context, run *Run, cached []StepCheckpoint)
 			return nil, fmt.Errorf("workflow: duplicate checkpoint for step %d", cp.Step)
 		}
 		checkpoints[cp.Step] = cp
+		if cp.Step > lastStep {
+			lastStep = cp.Step
+		}
 	}
-	ex := &execution{engine: e, run: run, checkpoints: checkpoints, ctx: ctx, vm: goja.New()}
+	ex := &execution{engine: e, run: run, checkpoints: checkpoints, ctx: ctx, vm: goja.New(), retryStep: -1}
+	// A transient agent error frozen as the last saved step would make every
+	// resume replay the same failure. Re-invoke that one step so the agent gets
+	// another chance; earlier checkpoints (including handled errors) replay.
+	if lastStep >= 0 && checkpointHasError(checkpoints[lastStep]) {
+		ex.retryStep = lastStep
+	}
 	if e.hasBudget {
 		ex.tracker = runtime.NewBudgetTracker(e.budget)
 		if e.budget.MaxConcurrency > 0 {
@@ -257,6 +275,10 @@ type execution struct {
 	tracker     *runtime.BudgetTracker
 	sem         chan struct{}
 	cursor      int
+	// retryStep is the index of the last saved checkpoint when it carries an
+	// agent error; that step is re-invoked on resume instead of replayed. -1
+	// means no step is retried.
+	retryStep int
 }
 
 func (ex *execution) install() {
@@ -268,10 +290,12 @@ func (ex *execution) install() {
 
 // step memoizes a side-effecting call by step number (call index). On resume,
 // a checkpoint for the same step, function and arguments is replayed without
-// running work; a step without a checkpoint runs now. Only successful work is
-// checkpointed, and never under cancellation, so failed or canceled calls are
-// retried on the next resume. Checkpoints that have not been replayed are kept
-// untouched in run.Steps.
+// running work; a step without a checkpoint runs now. The exception is the
+// last saved checkpoint when it carries an agent error (retryStep): it is
+// re-invoked so a transient failure can recover. Agent errors are checkpointed
+// as error values; host-level failures and cancellation are never checkpointed,
+// so those steps run again on the next resume. Checkpoints that have not been
+// replayed are kept untouched in run.Steps.
 func (ex *execution) step(fn string, args any, work func() (any, error)) (goja.Value, error) {
 	idx := ex.cursor
 	ex.cursor++
@@ -284,11 +308,15 @@ func (ex *execution) step(fn string, args any, work func() (any, error)) (goja.V
 			return nil, fmt.Errorf("workflow: non-deterministic script: step %d checkpointed %s(%s) but now calls %s(%s)",
 				idx, cp.Func, cp.Args, fn, argsJSON)
 		}
-		var replay any
-		if err := json.Unmarshal(cp.Result, &replay); err != nil {
-			return nil, fmt.Errorf("workflow: decode cached step %d: %w", idx, err)
+		if idx != ex.retryStep {
+			var replay any
+			if err := json.Unmarshal(cp.Result, &replay); err != nil {
+				return nil, fmt.Errorf("workflow: decode cached step %d: %w", idx, err)
+			}
+			return ex.vm.ToValue(replay), nil
 		}
-		return ex.vm.ToValue(replay), nil
+		// Last saved checkpoint with an agent error: fall through to re-invoke
+		// the step instead of replaying the frozen error.
 	}
 	result, err := work()
 	if err != nil {
@@ -309,6 +337,39 @@ func (ex *execution) step(fn string, args any, work func() (any, error)) (goja.V
 		return nil, err
 	}
 	return ex.vm.ToValue(result), nil
+}
+
+// errorField is the error value carried by an ask result or a fanout entry.
+type errorField struct {
+	Error *string `json:"error"`
+}
+
+// checkpointHasError reports whether a checkpoint's result carries an agent
+// error value: ask's top-level error field, or any fanout entry's error. A
+// result that cannot be decoded is treated as error-free so the normal replay
+// path surfaces the decode failure.
+func checkpointHasError(cp StepCheckpoint) bool {
+	switch cp.Func {
+	case "ask":
+		var entry errorField
+		if err := json.Unmarshal(cp.Result, &entry); err != nil {
+			return false
+		}
+		return entry.Error != nil
+	case "fanout":
+		var entries []errorField
+		if err := json.Unmarshal(cp.Result, &entries); err != nil {
+			return false
+		}
+		for _, e := range entries {
+			if e.Error != nil {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 // sortedCheckpoints renders the checkpoint map as a step-ordered slice.

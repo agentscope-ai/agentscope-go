@@ -31,8 +31,10 @@ const (
 // step number, including calls that fail. Func ("ask" or "fanout") and Args
 // (the JSON-encoded call arguments) identify the call so a resume can detect a
 // script that took a different path. Result is the JSON value returned to the
-// script. Only successful calls are checkpointed: failed or canceled calls
-// are re-invoked on resume.
+// script, including agent error values. On resume the last saved checkpoint is
+// re-invoked when it carries an agent error, so a transient failure can
+// recover; earlier checkpoints replay unchanged. Host-level failures and
+// cancellation are never checkpointed and run again on resume.
 type StepCheckpoint struct {
 	Step   int             `json:"step"`
 	Func   string          `json:"func"`
@@ -42,8 +44,9 @@ type StepCheckpoint struct {
 
 // Run is the durable state of one workflow execution. Steps memoizes the
 // results of side-effecting host calls (fanout/ask) keyed by step number, so a
-// resume replays completed steps instead of re-invoking agents, retries steps
-// that failed, and never drops checkpoints it has not replayed yet.
+// resume replays completed steps instead of re-invoking agents, re-invokes the
+// last saved step when it carries an agent error, and never drops checkpoints
+// it has not replayed yet.
 type Run struct {
 	ID        string           `json:"id"`
 	Script    string           `json:"script"`

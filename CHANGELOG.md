@@ -24,8 +24,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 - `workflow` resume now uses step-numbered checkpoints
   (`StepCheckpoint{Step, Func, Args, Result}`): replay matches step number and
-  verifies function+args, failed or cancelled calls are never checkpointed and
-  retry on resume, cancellation cannot be swallowed by script `try/catch`, and
+  verifies function+args, host-level failures and cancellation are never
+  checkpointed and retry on resume, an agent error is saved as an error value
+  and the last saved errored step is re-invoked on resume so a transient failure
+  can recover (earlier handled errors replay deterministically), cancellation
+  cannot be swallowed by script `try/catch`, and
   runs persisted in the old raw-array format are rejected (PR-new package; no
   released format). Fan-out results are keyed by registered name in request
   order; `Budget.MaxConcurrency` waits for a free slot (cancellable);

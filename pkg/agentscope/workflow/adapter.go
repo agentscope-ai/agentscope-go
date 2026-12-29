@@ -30,6 +30,10 @@ var _ agent.Agent = (*UnifiedAgentAdapter)(nil)
 // NewUnifiedAgentAdapter wraps a for registration via Engine.Register. The
 // wrapper gets a fresh, stable ID. A nil a yields an adapter whose Reply and
 // Observe return an error instead of panicking.
+//
+// The same *UnifiedAgent must not be used by two concurrent runs: they share
+// its conversation state and would mix their answers. Use a separate agent
+// (and adapter) per concurrent run.
 func NewUnifiedAgentAdapter(a *agent.UnifiedAgent) *UnifiedAgentAdapter {
 	return &UnifiedAgentAdapter{inner: a, id: agentscope.GenerateID()}
 }
