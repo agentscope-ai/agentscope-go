@@ -14,6 +14,9 @@ type OpenAIFormatter struct {
 	SupportedInputMediaTypes []string
 	// ToolNameInResult includes the tool name in tool result messages (Ollama requires this).
 	ToolNameInResult bool
+	// SupportsImageDetail forwards DataBlock.Detail on image inputs. It is
+	// off by default because other providers share this formatter.
+	SupportsImageDetail bool
 }
 
 // Format expands each internal message into ordered provider messages. A merged
@@ -100,7 +103,7 @@ func (f *OpenAIFormatter) formatMsg(msg *message.Msg) (map[string]any, error) {
 			// Use the checked internal variant so invalid audio subtypes
 			// surface as Format errors instead of being sent to the API
 			// (upstream #2301).
-			formatted, err := formatDataBlock(blk, f.SupportedInputMediaTypes, f.audioAsDataURL)
+			formatted, err := f.formatDataBlock(&blk)
 			if err != nil {
 				return nil, err
 			}
@@ -319,13 +322,13 @@ func (f *AnthropicFormatter) formatMsg(msg *message.Msg) map[string]any {
 				case message.TextBlock:
 					content = append(content, map[string]any{"type": "text", "text": h.Text})
 				case message.DataBlock:
-					if formatted := f.formatAnthropicDataBlock(h); formatted != nil {
+					if formatted := f.formatAnthropicDataBlock(&h); formatted != nil {
 						content = append(content, formatted)
 					}
 				}
 			}
 		case message.DataBlock:
-			if formatted := f.formatAnthropicDataBlock(blk); formatted != nil {
+			if formatted := f.formatAnthropicDataBlock(&blk); formatted != nil {
 				content = append(content, formatted)
 			}
 		}
@@ -341,7 +344,7 @@ func (f *AnthropicFormatter) formatMsg(msg *message.Msg) map[string]any {
 	}
 }
 
-func (f *AnthropicFormatter) formatAnthropicDataBlock(blk message.DataBlock) map[string]any {
+func (f *AnthropicFormatter) formatAnthropicDataBlock(blk *message.DataBlock) map[string]any {
 	mt := blk.GetMediaType()
 	if !SupportsMediaType(f.SupportedInputMediaTypes, mt) {
 		return nil

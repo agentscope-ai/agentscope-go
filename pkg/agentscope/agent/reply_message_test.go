@@ -33,7 +33,7 @@ func (m *typedReplyModel) ChatStream(_ context.Context, messages []*message.Msg,
 }
 
 func TestReplyStreamMessage(t *testing.T) {
-	image := message.DataBlock{Type: "data", ID: "image", Source: message.Base64Source{Type: "base64", Data: "aW1hZ2U=", MediaType: "image/png"}}
+	image := message.DataBlock{Type: "data", ID: "image", Detail: "high", Source: message.Base64Source{Type: "base64", Data: "aW1hZ2U=", MediaType: "image/png"}}
 	urlImage := message.DataBlock{Type: "data", ID: "linked-image", Source: message.URLSource{Type: "url", URL: "https://example.com/image.png", MediaType: "image/png"}}
 	for _, tt := range []struct {
 		name   string
@@ -60,7 +60,7 @@ func TestReplyStreamMessage(t *testing.T) {
 			if tt.name == "attachment_only" {
 				source := image.Source.(message.Base64Source)
 				source.Type = ""
-				inputBlocks = []message.ContentBlock{&message.DataBlock{ID: image.ID, Source: &source}}
+				inputBlocks = []message.ContentBlock{&message.DataBlock{ID: image.ID, Detail: image.Detail, Source: &source}}
 			} else {
 				caption := tt.blocks[0].(message.TextBlock)
 				source := urlImage.Source.(message.URLSource)
@@ -75,6 +75,11 @@ func TestReplyStreamMessage(t *testing.T) {
 			}
 			replyID := checkTypedReplyStream(t, stream)
 			checkTypedReplyInput(t, provider.inputs, input.ID, tt.blocks)
+			if block, ok := inputBlocks[0].(*message.DataBlock); ok {
+				if _, pointer := block.Source.(*message.Base64Source); !pointer || block.Type != "" {
+					t.Fatal("normalizing the image modified the caller's block")
+				}
+			}
 			input.Usage.InputTokens = 99
 			input.Metadata["request"] = "updated"
 			if provider.inputs[0].Metadata["request"] != "original" {

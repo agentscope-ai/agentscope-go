@@ -11,6 +11,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Per-image detail in OpenAI Chat Completions
+
+- `message.DataBlock.Detail` survives message JSON round trips. The default
+  `OpenAIChatModel` formatter sends it as `image_url.detail` for URL and base64
+  images when set. Shared formatters leave it off by default (#334).
+- **BREAKING (source)** — Positional `message.DataBlock` literals need updating.
+  Use keyed fields such as `message.DataBlock{Type: "data", Source: src}`.
+  Existing keyed literals and messages without `detail` need no changes.
+
 ### Added — Plan mode, goal lifecycle, classifier-assisted permission, and working memory
 
 - `permission` mode switching (`Engine.Mode`/`SetMode`/`CompareAndSwapMode`) and a
