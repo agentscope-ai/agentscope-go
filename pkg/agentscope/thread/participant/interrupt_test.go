@@ -227,6 +227,45 @@ func TestInputEstimates(t *testing.T) {
 	}
 }
 
+func TestTeamInputEstimateCountsAllToolResultText(t *testing.T) {
+	result := message.ToolResultBlock{
+		Type: "tool_result", ID: "lookup", State: message.ToolResultSuccess,
+		Output: []message.ContentBlock{
+			message.TextBlock{Type: "text", Text: "head"},
+			message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", MediaType: "image/png", Data: "YWJj"}},
+			message.TextBlock{Type: "text", Text: "一二三四五六七八"},
+		},
+	}
+	msg := message.NewMsg("a", message.RoleUser, []message.ContentBlock{result})
+	load := func(context.Context) (*agent.AgentState, error) {
+		return &agent.AgentState{Context: []*message.Msg{msg}}, nil
+	}
+	f := newTeamFixture(t, teamOptions{cfg: TeamConfig{Load: load}, master: queued(textResp("unused"))})
+	// Twelve text runes at four per token. The image does not count as text.
+	if got := f.tp.State().InputTokens; got != 3 {
+		t.Fatalf("loaded tool result estimate = %d, want 3", got)
+	}
+}
+
+func TestQueuedToolResultTextEstimate(t *testing.T) {
+	msg := projected(1, "")
+	msg.Content = []message.ContentBlock{message.ToolResultBlock{
+		Type: "tool_result", ID: "lookup", State: message.ToolResultSuccess,
+		Output: []message.ContentBlock{
+			message.TextBlock{Type: "text", Text: "head"},
+			(*message.TextBlock)(nil),
+			&message.TextBlock{Type: "text", Text: "tail"},
+		},
+	}}
+	f := newTeamFixture(t, teamOptions{master: queued(textResp("unused"))})
+	if err := f.tp.Sync(context.Background(), thread.Sync{Messages: []*message.Msg{msg}, Cursor: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.tp.State().InputTokens; got != 2 {
+		t.Fatalf("queued tool result estimate = %d, want 2", got)
+	}
+}
+
 // gateSaver is a memSaver whose saves block, once armed, until open.
 type gateSaver struct {
 	*memSaver
