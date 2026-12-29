@@ -3,8 +3,6 @@ package tool
 import (
 	"context"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/audit"
@@ -30,15 +28,26 @@ type Orchestrator struct {
 
 // OrchestratorConfig holds the configuration for creating an Orchestrator.
 type OrchestratorConfig struct {
-	Toolkit            *Toolkit
-	PermEngine         *permission.Engine
-	Sandbox            sandbox.Sandbox
+	Toolkit    *Toolkit
+	PermEngine *permission.Engine
+
+	// Sandbox is recorded for host inspection (Orchestrator.Sandbox) but is
+	// NOT used to execute tool calls in this version: built-in tools run
+	// through the toolkit, not through Sandbox.Execute. Routing exec-capable
+	// tool execution through the backend is follow-up work; until then,
+	// confine commands by wiring a backend yourself or running the agent
+	// process under OS-level confinement.
+	// TODO(sandbox-wiring): execute commands via Sandbox.Execute.
+	Sandbox sandbox.Sandbox
+
 	OnPermissionDenied func(toolName string, decision permission.Decision)
 
 	// Policy configures sandbox restrictions enforced before every tool call.
 	// When set the orchestrator blocks tool calls that violate the policy
-	// (e.g. writes under FSReadOnly, bash under AllowExec=false) and injects
-	// the policy into the execution context so individual tools can read it.
+	// (e.g. writes under FSReadOnly, exec-capable tools under AllowExec=false)
+	// and injects the policy into the execution context so individual tools
+	// can read it. Decisions use the resolved tool instance; see
+	// CheckSandboxPolicy for the rules and honest limitations.
 	Policy *sandbox.Policy
 
 	// AuditLogger receives a structured [audit.Entry] for every tool
@@ -82,6 +91,12 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator { //nolint:gocritic /
 	}
 	return o
 }
+
+// Sandbox returns the sandbox backend recorded at construction, or nil. The
+// orchestrator does not execute tools through it yet (see
+// OrchestratorConfig.Sandbox); hosts can use it to wire their own confined
+// execution.
+func (o *Orchestrator) Sandbox() sandbox.Sandbox { return o.sandbox }
 
 // Execute runs a single tool call through the permission + execution pipeline.
 func (o *Orchestrator) Execute(ctx context.Context, call message.ToolCallBlock) (*ToolResponse, error) { //nolint:gocritic // public API
@@ -158,7 +173,7 @@ func (o *Orchestrator) Execute(ctx context.Context, call message.ToolCallBlock) 
 	// 4. Sandbox policy enforcement — reject calls that violate the policy
 	// before any execution happens.
 	if o.policy != nil {
-		if resp := o.enforceSandboxPolicy(call.Name, input); resp != nil {
+		if resp := o.enforceSandboxPolicy(t, input); resp != nil {
 			_ = o.auditLogger.Log(ctx, &audit.Entry{
 				Timestamp:  start,
 				ReplyID:    audit.ReplyIDFromCtx(ctx),
@@ -278,78 +293,12 @@ func truncateForAudit(resp *ToolResponse) string {
 // Sandbox policy enforcement
 // ---------------------------------------------------------------------------
 
-// writingTools lists tool names that mutate the filesystem.
-var writingTools = map[string]bool{
-	"Write": true, "Edit": true, "MultiEdit": true, "ApplyPatch": true,
-	"NotebookEdit": true,
-}
-
 // enforceSandboxPolicy checks the call against the configured sandbox.Policy
-// and returns a denied ToolResponse if the call violates the policy. Returns
-// nil when the call is acceptable.
-func (o *Orchestrator) enforceSandboxPolicy(toolName string, input map[string]any) *ToolResponse {
-	p := o.policy
-
-	// ---- Process policy ----
-	if !p.Process.AllowExec && toolName == "Bash" {
-		return policyDeniedResponse("sandbox policy denies command execution (AllowExec=false)")
-	}
-
-	// ---- Filesystem policy ----
-	switch p.FileSystem.Mode {
-	case sandbox.FSReadOnly:
-		if writingTools[toolName] {
-			return policyDeniedResponse("sandbox policy enforces read-only filesystem")
-		}
-		// Bash commands that are not read-only are blocked.
-		if toolName == "Bash" {
-			if cmdStr, _ := input["command"].(string); cmdStr != "" {
-				if !IsReadOnlyCommand(strings.TrimSpace(cmdStr)) {
-					return policyDeniedResponse("sandbox policy enforces read-only filesystem; command is not read-only")
-				}
-			}
-		}
-	case sandbox.FSWorkspaceOnly:
-		// workspace jail already enforces path confinement; additionally
-		// check explicit DenyPaths from the policy.
-	}
-
-	// Check deny-listed paths for tools that operate on files.
-	if len(p.FileSystem.DenyPaths) > 0 {
-		for _, fp := range extractToolFilePaths(toolName, input) {
-			clean := filepath.Clean(fp)
-			for _, deny := range p.FileSystem.DenyPaths {
-				denyClean := filepath.Clean(deny)
-				if clean == denyClean || strings.HasPrefix(clean, denyClean+string(filepath.Separator)) {
-					return policyDeniedResponse(fmt.Sprintf("path %q denied by sandbox policy", fp))
-				}
-			}
-		}
-	}
-
-	// ---- Network policy ----
-	if p.Network.Mode == sandbox.NetDisabled && toolName == "WebFetch" {
-		return policyDeniedResponse("sandbox policy denies network access (NetDisabled)")
-	}
-
-	return nil // no violation
-}
-
-// extractToolFilePaths returns file paths referenced by a tool call's input.
-func extractToolFilePaths(toolName string, input map[string]any) []string {
-	switch toolName {
-	case "Read", "Write", "Edit", "MultiEdit", "ApplyPatch":
-		if p, ok := input["file_path"].(string); ok && p != "" {
-			return []string{p}
-		}
-	case "Glob":
-		if p, ok := input["pattern"].(string); ok && p != "" {
-			return []string{p}
-		}
-	case "Bash":
-		if cmdStr, ok := input["command"].(string); ok {
-			return ExtractFilePaths(cmdStr)
-		}
+// using the resolved tool instance and returns a denied ToolResponse if the
+// call violates the policy. Returns nil when the call is acceptable.
+func (o *Orchestrator) enforceSandboxPolicy(t Tool, input map[string]any) *ToolResponse {
+	if reason := CheckSandboxPolicy(o.policy, t, input); reason != "" {
+		return policyDeniedResponse(reason)
 	}
 	return nil
 }

@@ -11,6 +11,38 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Sandbox policy wiring
+
+- Opt-in `agent.WithSandboxPolicy` enforces a `sandbox.Policy` on the default
+  reply path (shared `tool.CheckSandboxPolicy`), with macOS seatbelt and Linux
+  landlock light backends. Host-level egress allow-listing is documented as not
+  achievable by seatbelt/landlock alone (needs a proxy/netns) (RFC #315, A8).
+
+### Fixed — Sandbox policy enforcement and review fixes (PR #333)
+
+- **BREAKING (behavior)** `tool.CheckSandboxPolicy` now decides on the resolved
+  tool instance via a capability declaration (`SandboxCapabilities` /
+  `SandboxCapabilityDeclarer`) instead of matching tool names: undeclared tools
+  (including external/MCP tools) fail closed under active restrictions, writes
+  are detected from the call content (`CheckReadOnly`), `FSWorkspaceOnly`
+  contains write targets, and `DenyPaths` are canonicalized on both sides
+  (lexical + symlink-resolved). Orchestrator sandbox policy behavior changed
+  with it: name-spoofed or undeclared tools no longer pass. The
+  `CheckSandboxPolicy` signature changed (PR-new Experimental API; no released
+  callers).
+- **BREAKING (behavior)** `sandbox.NetMode` renumbered: `NetUnspecified = 0`
+  (zero value), `NetDisabled = 1`. Landlock `Setup` fails closed when network
+  confinement is requested below ABI 4, and `AutoSelect` is now fail-closed:
+  it aborts on backend Create/Setup errors (bounded teardown) instead of
+  falling back to the noop backend.
+- Landlock FS confinement grants writes to essential device nodes (`/dev/null`,
+  `/dev/zero`, `/dev/full`, `/dev/tty`); all light backends now kill the whole
+  process group on timeout (shared `internal/procgroup`); `MaxProcesses` is
+  documented as advisory (RLIMIT_NPROC is per-UID, not per-sandbox).
+- `OrchestratorConfig.Sandbox` is stored but not yet wired into built-in tool
+  execution — a documented follow-up, not shipped wiring; an additive
+  `Orchestrator.Sandbox()` getter supports host-side wiring.
+
 ### Fixed — OpenSandbox command results and file uploads
 
 - OpenSandbox workspaces now read unprefixed JSON command events from execd

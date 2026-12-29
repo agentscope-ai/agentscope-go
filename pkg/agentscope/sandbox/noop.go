@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/procgroup"
 )
 
 // NoopSandbox executes commands without any sandboxing restrictions.
@@ -28,6 +30,9 @@ func (NoopSandbox) Execute(ctx context.Context, req *ExecRequest) (*ExecResult, 
 
 	args := req.Args
 	cmd := exec.CommandContext(ctx, req.Command, args...)
+	// Even without confinement, a timeout must kill the whole process group
+	// so orphaned children (e.g. sleep under a shell) cannot hold pipes open.
+	procgroup.Configure(cmd)
 	if req.Dir != "" {
 		cmd.Dir = req.Dir
 	}
