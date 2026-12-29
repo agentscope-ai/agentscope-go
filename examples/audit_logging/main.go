@@ -39,7 +39,7 @@ func main() {
 			Mode: sandbox.NetDisabled,
 		},
 		Process: sandbox.ProcessPolicy{
-			AllowExec: true, // bash allowed, but only read-only commands
+			AllowExec: true, // exec allowed in principle; NetDisabled still rejects shells
 		},
 		Resources: sandbox.ResourcePolicy{
 			TimeoutSec: 30,
@@ -68,7 +68,7 @@ func main() {
 		{"Read", `{"file_path": "/etc/hostname"}`},
 		// This should be blocked (write under read-only policy).
 		{"Write", `{"file_path": "/workspace/output.txt", "content": "hello"}`},
-		// This should be blocked (non-read-only bash).
+		// This should be blocked (Bash is network-capable; NetDisabled rejects it).
 		{"Bash", `{"command": "echo 'hi' > /tmp/test.txt"}`},
 		// This would work without policy, but Read on denied path is blocked.
 		{"Read", `{"file_path": "/etc/secrets/api_key.txt"}`},
