@@ -36,6 +36,7 @@ func (r *UnifiedAgentRunner) LoopOptions() []loop.Option {
 		orchestrator: tool.NewOrchestrator(tool.OrchestratorConfig{
 			Toolkit:    r.agent.toolkit,
 			PermEngine: r.agent.engine,
+			Policy:     r.agent.sandboxPolicy,
 		}),
 	}
 	opts := []loop.Option{

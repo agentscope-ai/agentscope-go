@@ -63,8 +63,9 @@ func main() {
 		name  string
 		input string
 	}{
-		// This should succeed (read-only bash command).
-		{"Bash", `{"command": "ls -la /tmp"}`},
+		// This should succeed (read-only file access). A Bash call would be
+		// denied here: shells are network-capable and NetDisabled rejects them.
+		{"Read", `{"file_path": "/etc/hostname"}`},
 		// This should be blocked (write under read-only policy).
 		{"Write", `{"file_path": "/workspace/output.txt", "content": "hello"}`},
 		// This should be blocked (non-read-only bash).
