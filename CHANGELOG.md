@@ -139,7 +139,8 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 - `team.TaskBoard` (single-writer, snapshot reads) with leader/member task tools,
   a plan-approval gate, and leader/worker orchestration loops over the existing
-  team messaging (RFC #315, A4).
+  team messaging (RFC #315, A4). `team_task_list` shows each task's detail so
+  members working through tools can read the leader's instructions.
 - `skill.Distiller` (injectable summarizer) generates a skill from a session;
   `skill.Curator` audits/dedupes/prunes; `ImportClaudePlugin` imports claude
   skills/commands (RFC #315, A9).

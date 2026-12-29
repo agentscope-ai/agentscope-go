@@ -275,6 +275,9 @@ func (t *teamTaskListTool) Execute(ctx context.Context, _ map[string]any) (*tool
 		if task.Result != "" {
 			line += fmt.Sprintf(" result=%s", task.Result)
 		}
+		if task.Detail != "" {
+			line += fmt.Sprintf(" detail=%s", task.Detail)
+		}
 		lines = append(lines, line)
 	}
 	return tool.NewTextResponse(strings.Join(lines, "\n")), nil

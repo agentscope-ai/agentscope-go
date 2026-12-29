@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -146,6 +147,53 @@ func TestTeamTaskListTool(t *testing.T) {
 	resp, _ = tool.Execute(ctx, nil)
 	if !strings.Contains(getResponseText(resp), "listed task") {
 		t.Fatalf("task not listed: %s", getResponseText(resp))
+	}
+}
+
+func TestTeamTaskListToolShowsDetail(t *testing.T) {
+	tm := NewTeam("alpha", "desc", "leader")
+	if _, err := tm.AddMember("amy", "w"); err != nil {
+		t.Fatal(err)
+	}
+	detailed, err := tm.AddTask("leader", "Fix login", "Only touch auth.go; keep the API")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.AssignTask("leader", detailed.ID, "amy"); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := tm.AddTask("leader", "Bump deps", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := TeamTaskListTool("amy").Execute(boardToolContext(tm), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.State != message.ToolResultSuccess {
+		t.Fatalf("list failed: %s", getResponseText(resp))
+	}
+	text := getResponseText(resp)
+	wantLines := []string{
+		fmt.Sprintf("[%s] Fix login (assigned) assignee=amy detail=Only touch auth.go; keep the API", detailed.ID),
+		fmt.Sprintf("[%s] Bump deps (pending)", plain.ID),
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) != len(wantLines) {
+		t.Fatalf("want one line per task, got:\n%s", text)
+	}
+	for _, want := range wantLines {
+		found := false
+		for _, line := range lines {
+			if line == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing line %q in output:\n%s", want, text)
+		}
 	}
 }
 
