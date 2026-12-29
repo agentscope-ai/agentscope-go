@@ -87,7 +87,17 @@ const (
 type FileSystemPolicy struct {
 	Mode          FSMode
 	WritableRoots []string
-	DenyPaths     []string
+	// DenyPaths denies a tool call when any path extracted from its input
+	// (path-bearing schema keys, plus heuristic shell parsing) equals or
+	// falls under a listed path; comparisons are absolutized and
+	// symlink-resolved. This is best-effort, not a complete isolation
+	// boundary: a Grep over a parent directory can still return a denied
+	// file's content because search results are not path-checked, and a
+	// shell can reference paths the extractor cannot parse. Kernel
+	// confinement through a Sandbox backend (e.g. Seatbelt, which denies
+	// these paths for read and write) is the real enforcement boundary for
+	// search and exec tools.
+	DenyPaths []string
 }
 
 // NetworkPolicy configures network restrictions for a sandbox.
