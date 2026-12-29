@@ -11,6 +11,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — OpenSandbox command results and file uploads
+
+- OpenSandbox workspaces now read unprefixed JSON command events from execd
+  and send upload metadata as a JSON file part.
+
 ### Added — Per-image detail in OpenAI Chat Completions
 
 - `message.DataBlock.Detail` survives message JSON round trips. The default

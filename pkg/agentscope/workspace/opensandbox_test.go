@@ -216,6 +216,27 @@ func TestOpenSandboxFiles(t *testing.T) {
 	}
 }
 
+func TestOpenSandboxUploadMetadataFile(t *testing.T) {
+	ws := openSandboxFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Error(err)
+			return
+		}
+		// execd pairs multipart files by field name. A plain form value is invisible to it.
+		meta := r.MultipartForm.File["metadata"]
+		if len(meta) != 1 || len(r.MultipartForm.File["file"]) != 1 {
+			http.Error(w, "expected one metadata file and one content file", http.StatusBadRequest)
+			return
+		}
+		if got := meta[0].Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("metadata content type = %q", got)
+		}
+	})
+	if err := ws.WriteFile(t.Context(), "hello.bin", []byte{0, 255}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOpenSandboxExecute(t *testing.T) {
 	for _, tc := range []struct {
 		name, stream string
@@ -223,6 +244,11 @@ func TestOpenSandboxExecute(t *testing.T) {
 		wantErr      bool
 	}{
 		{"success", "data: {\"type\":\"stdout\",\"text\":\"hello\\n\"}\n\ndata: {\"type\":\"stderr\",\"text\":\"warn\"}\n\ndata: {\"type\":\"execution_complete\",\"exit_code\":0}\n\n", 0, false},
+		{"execd success", "{\"type\":\"init\"}\n\n{\"type\":\"stdout\",\"text\":\"hello\\n\"}\n\n{\"type\":\"stderr\",\"text\":\"warn\"}\n\n{\"type\":\"execution_complete\",\"exit_code\":0}\n\n", 0, false},
+		{"execd nonzero", "{\"type\":\"stdout\",\"text\":\"ok\"}\r\n\r\n{\"type\":\"error\",\"error\":{\"ename\":\"CommandExecError\",\"exit_code\":7}}", 7, false},
+		{"execd incomplete", "{\"type\":\"stdout\",\"text\":\"partial\"}\n\n", 0, true},
+		{"execd malformed", "{broken}\n\n{\"type\":\"execution_complete\"}\n\n", 0, true},
+		{"multiline SSE", "data: {\"type\":\r\ndata: \"execution_complete\"}\r\n\r\n", 0, false},
 		{"old server", "data: {\"type\":\"execution_complete\"}\n\n", 0, false},
 		{"nonzero", "data: {\"type\":\"error\",\"error\":{\"ename\":\"CommandExecError\",\"evalue\":\"exit\",\"exit_code\":7}}\n\ndata: {\"type\":\"execution_complete\"}\n\n", 7, false},
 		{"old nonzero", "data: {\"type\":\"error\",\"error\":{\"ename\":\"CommandExecError\",\"evalue\":\"3\"}}\n\n", 3, false},
@@ -264,7 +290,7 @@ func TestOpenSandboxExecute(t *testing.T) {
 			if result.ExitCode != tc.code {
 				t.Fatalf("exit = %d, want %d", result.ExitCode, tc.code)
 			}
-			if tc.name == "success" && (result.Stdout != "hello\n" || result.Stderr != "warn") {
+			if (tc.name == "success" || tc.name == "execd success") && (result.Stdout != "hello\n" || result.Stderr != "warn") {
 				t.Fatalf("wrong output: %+v", result)
 			}
 		})

@@ -1,7 +1,7 @@
 # OpenSandbox workspace
 
 `workspace.OpenSandboxWorkspace` uses the OpenSandbox lifecycle service and
-its discovered execd service. It requires no SDK dependency and supports Go 1.25.
+its discovered execd service. It requires no SDK dependency.
 
 ```go
 ws, err := workspace.NewOpenSandboxWorkspace(workspace.OpenSandboxConfig{
@@ -60,11 +60,13 @@ The lifecycle API receives `OPEN-SANDBOX-API-KEY`. Each operation discovers port
 44772 and forwards the returned endpoint headers to execd, without copying the
 lifecycle API key. Endpoint URLs without a scheme inherit the lifecycle URL's
 scheme. HTTP redirects are rejected to avoid forwarding credentials.
-File uploads use multipart metadata and binary content; downloads return raw
-bytes. Commands consume SSE output and require a terminal event. Nonzero
-process exits are returned in `ExecResult.ExitCode`; transport, malformed-stream,
-and process-start failures return errors. Older execd versions omit the success
-exit code and encode nonzero exit codes in `error.evalue`; these are supported.
+File uploads send a JSON file named `metadata` followed by the binary `file`
+part. Downloads return raw bytes. Command streams accept both SSE `data:`
+fields and execd's unprefixed JSON objects, one per line. A terminal event
+is required in either format. Nonzero process exits are returned in
+`ExecResult.ExitCode`. Transport failures, malformed command events and process
+startup failures return errors. The adapter also supports older execd versions
+that omit the success exit code and encode nonzero exit codes in `error.evalue`.
 
 Responses and accumulated command output are limited to 32 MiB. The shared SSE
 reader rejects individual event lines over 1 MiB. There is no automatic readiness
