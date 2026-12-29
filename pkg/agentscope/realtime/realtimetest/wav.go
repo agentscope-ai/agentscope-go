@@ -47,7 +47,9 @@ func DecodeWAV(data []byte) (pcm []byte, sampleRate int, err error) {
 	offset := 12
 	for offset+8 <= len(data) {
 		chunkID := string(data[offset : offset+4])
-		size := int(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+		// int64 holds the full uint32 range, so the 0xFFFFFFFF streaming
+		// sentinel below compiles and compares correctly on 32-bit platforms.
+		size := int64(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
 		body := offset + 8
 		switch chunkID {
 		case "fmt ":
@@ -69,19 +71,24 @@ func DecodeWAV(data []byte) (pcm []byte, sampleRate int, err error) {
 			if size == 0xFFFFFFFF {
 				return data[body:], sampleRate, nil
 			}
-			if size < 0 || body+size > len(data) {
+			if int64(body)+size > int64(len(data)) {
 				return nil, 0, errors.New("realtimetest: truncated data chunk")
 			}
-			return data[body : body+size], sampleRate, nil
+			return data[body : body+int(size)], sampleRate, nil
 		}
-		next := body + size
+		next := int64(body) + size
 		if size%2 == 1 {
 			next++
 		}
-		if next <= offset {
+		if next <= int64(offset) {
 			return nil, 0, errors.New("realtimetest: invalid chunk size")
 		}
-		offset = next
+		if next > int64(len(data)) {
+			// The chunk extends past EOF, so the scan is over; breaking here
+			// also keeps the int conversion below safe on 32-bit platforms.
+			break
+		}
+		offset = int(next)
 	}
 	return nil, 0, errors.New("realtimetest: no data chunk found")
 }
