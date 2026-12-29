@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -370,6 +371,16 @@ func TestImportClaudePlugin_MissingManifestFile(t *testing.T) {
 }
 
 func TestImportClaudePlugin_KindDirLstatError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The non-IsNotExist Lstat branch is POSIX-specific: walking through
+		// a regular-file parent fails with ENOTDIR on POSIX, while Windows
+		// reports ERROR_PATH_NOT_FOUND, which Go maps to ErrNotExist, so the
+		// helpers legitimately treat the kind dir as absent. Nothing can
+		// exist under a regular file, and ImportClaudePlugin still rejects
+		// the plugin at the manifest Lstat on both platforms (see
+		// TestImportClaudePlugin_RegularFilePluginDirRejected).
+		t.Skip("Lstat under a regular-file parent is ENOTDIR only on POSIX")
+	}
 	store := NewStore(t.TempDir())
 	fileAsPluginDir := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(fileAsPluginDir, []byte("file"), 0o644); err != nil {
@@ -390,5 +401,26 @@ func TestImportClaudePlugin_KindDirLstatError(t *testing.T) {
 		if len(report.Skipped) != 0 {
 			t.Fatalf("%s: a structural read error should not record skips: %+v", tc.kind, report)
 		}
+	}
+}
+
+func TestImportClaudePlugin_RegularFilePluginDirRejected(t *testing.T) {
+	store := NewStore(t.TempDir())
+	fileAsPluginDir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(fileAsPluginDir, []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The manifest-dir Lstat fails on both platforms: ENOTDIR on POSIX,
+	// ERROR_PATH_NOT_FOUND (ErrNotExist) on Windows. Either way the import
+	// must fail before any component is read.
+	if _, err := ImportClaudePlugin(store, "agent-1", fileAsPluginDir); err == nil || !strings.Contains(err.Error(), "read plugin manifest") {
+		t.Fatalf("regular-file plugin dir should be rejected, got %v", err)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 0 {
+		t.Fatalf("nothing should import from a regular-file plugin dir: %+v", skills)
 	}
 }
