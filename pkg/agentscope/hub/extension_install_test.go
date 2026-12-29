@@ -783,7 +783,18 @@ func TestExtensionUpdate_SwapFailurePreservesBackup(t *testing.T) {
 	original := extensionRename
 	extensionRename = func(src, dst string) error {
 		if dst == dest && filepath.Base(src) == "bundle" {
-			if err := os.WriteFile(dest, []byte("blocker"), 0o644); err != nil {
+			// The blocker must make both the swap rename and the restore
+			// rename fail. On POSIX, renaming a directory onto a regular
+			// file fails with ENOTDIR regardless of mode. On Windows,
+			// os.Rename uses MoveFileEx(MOVEFILE_REPLACE_EXISTING), which
+			// replaces a writable regular file with the directory: MS-FSA
+			// FileRenameInformation only rejects a target that is a
+			// directory, read-only, or has an open handle, so a writable
+			// blocker would let the swap succeed. The read-only mode sets
+			// FILE_ATTRIBUTE_READONLY, forcing the replace to fail with
+			// access denied on Windows too. os.Remove clears the attribute
+			// when deleting, so t.TempDir cleanup still removes the blocker.
+			if err := os.WriteFile(dest, []byte("blocker"), 0o444); err != nil {
 				return err
 			}
 		}
