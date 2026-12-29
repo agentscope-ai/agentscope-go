@@ -814,6 +814,15 @@ func TestExtensionRemove_ReusedSkillDirKeepsPersonalSkill(t *testing.T) {
 }
 
 func TestExtensionRemove_UnreadablePartitionFailsClosed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The non-IsNotExist ReadDir branch is POSIX-specific: ReadDir of a
+		// regular file fails with ENOTDIR on POSIX, while on Windows ENOTDIR
+		// is ERROR_PATH_NOT_FOUND (syscall/zerrors_windows.go), which Go maps
+		// to ErrNotExist, so List legitimately treats the partition as absent
+		// and cleanup skips the recorded skill. The fail-closed path stays
+		// covered on POSIX CI.
+		t.Skip("ReadDir of a regular file is a non-IsNotExist error only on POSIX")
+	}
 	requireGit(t)
 	installer, store := newTestInstaller(t, true)
 	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
