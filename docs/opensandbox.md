@@ -55,6 +55,11 @@ file paths resolve against it, and commands receive the same directory as
 `cwd`. Absolute paths remain absolute; this is not a filesystem jail.
 `CommandTimeout` defaults to 60 seconds and is sent to execd in milliseconds.
 The local command deadline includes endpoint discovery and response draining.
+If the caller cancels or its deadline expires after execd reports a command ID
+and before the terminal event, the workspace asks the same endpoint to
+interrupt that command. It waits up to two seconds for this best-effort
+request and returns the caller's context error. The command can continue
+until its own timeout if the ID is missing or the interrupt fails.
 
 The lifecycle API receives `OPEN-SANDBOX-API-KEY`. Each operation discovers port
 44772 and forwards the returned endpoint headers to execd, without copying the

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -158,13 +159,14 @@ func (w *OpenSandboxWorkspace) filePath(p string) string {
 }
 
 // Execute runs a foreground command and drains the execd SSE response.
-func (w *OpenSandboxWorkspace) Execute(ctx context.Context, command string) (*ExecResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, w.commandTimeout)
+func (w *OpenSandboxWorkspace) Execute(caller context.Context, command string) (*ExecResult, error) {
+	ctx, cancel := context.WithTimeout(caller, w.commandTimeout)
 	defer cancel()
-	endpoint, headers, err := w.execEndpoint(ctx)
+	endpoint, access, err := w.execEndpoint(ctx)
 	if err != nil {
 		return nil, err
 	}
+	headers := maps.Clone(access)
 	headers["Content-Type"] = "application/json"
 	headers["Accept"] = "text/event-stream"
 	// execd labels bare JSON frames as text/event-stream. Other providers send SSE data fields.
@@ -175,6 +177,7 @@ func (w *OpenSandboxWorkspace) Execute(ctx context.Context, command string) (*Ex
 		return nil, fmt.Errorf("opensandbox: execute: %w", err)
 	}
 	result := &ExecResult{}
+	var commandID string
 	var stdout, stderr strings.Builder
 	complete := false
 	failed := false
@@ -227,7 +230,11 @@ func (w *OpenSandboxWorkspace) Execute(ctx context.Context, command string) (*Ex
 			result.ExitCode = *code
 			failed = true
 			complete = true
-		case "init", "status", "ping", "execution_count", "result":
+		case "init":
+			if commandID == "" {
+				commandID = node.Text
+			}
+		case "status", "ping", "execution_count", "result":
 		default:
 			return nil, fmt.Errorf("opensandbox: unknown command event type %q", node.Type)
 		}
@@ -237,6 +244,13 @@ func (w *OpenSandboxWorkspace) Execute(ctx context.Context, command string) (*Ex
 	}
 	result.Stdout, result.Stderr = stdout.String(), stderr.String()
 	if err := ctx.Err(); err != nil {
+		// Closing the stream leaves execd running. Its own command timeout
+		// still applies when only the workspace deadline has elapsed.
+		if caller.Err() != nil && commandID != "" && !complete {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(caller), 2*time.Second)
+			defer stop()
+			_, _ = w.request(cleanup, http.MethodDelete, endpoint+"/command?id="+url.QueryEscape(commandID), nil, "", access)
+		}
 		return nil, err
 	}
 	if !complete {

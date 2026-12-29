@@ -43,6 +43,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   execution — a documented follow-up, not shipped wiring; an additive
   `Orchestrator.Sandbox()` getter supports host-side wiring.
 
+### Fixed — OpenSandbox command cancellation
+
+- Canceling a foreground command now requests an interrupt for its execution
+  ID when available. The workspace remains open for subsequent commands.
+
 ### Fixed — OpenSandbox command results and file uploads
 
 - OpenSandbox workspaces now read unprefixed JSON command events from execd

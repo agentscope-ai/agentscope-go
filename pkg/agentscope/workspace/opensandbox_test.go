@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
@@ -456,6 +457,103 @@ func TestOpenSandboxPreservesFilePathTraversal(t *testing.T) {
 			if _, err := ws.ReadFile(context.Background(), p); err != nil {
 				t.Fatal(err)
 			}
+		})
+	}
+}
+
+type commandTransport func(*http.Request) (*http.Response, error)
+
+func (f commandTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestOpenSandboxInterruptOnCancellation(t *testing.T) {
+	first := `{"type":"init","text":"a +&/b"}` + "\n\n"
+	for _, tc := range []struct {
+		name      string
+		stream    string
+		interrupt bool
+	}{
+		{"cancel", first, true},
+		{"deadline", "data: " + first, true},
+		{"repeated init", first + "{\"type\":\"init\",\"text\":\"other\"}\n\n", true},
+		{"interrupt failed", first, true},
+		{"interrupt stalled", first, true},
+		{"no id", "{\"type\":\"init\"}\n\n", false},
+		{"completed", first + "{\"type\":\"execution_complete\",\"exit_code\":0}\n\n", false},
+		{"exited", first + "{\"type\":\"error\",\"error\":{\"ename\":\"CommandExecError\",\"exit_code\":7}}\n\n", false},
+		{"command timeout", first, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ws, err := NewOpenSandboxWorkspace(OpenSandboxConfig{BaseURL: "https://api.test", SandboxID: "sb", APIKey: "key"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var requests []string
+				ws.client.Transport = commandTransport(func(r *http.Request) (*http.Response, error) {
+					requests = append(requests, r.Method)
+					reply := func(code int, body io.ReadCloser) (*http.Response, error) {
+						return &http.Response{StatusCode: code, Header: make(http.Header), Body: body}, nil
+					}
+					if r.Method == "GET" {
+						return reply(200, io.NopCloser(strings.NewReader(`{"endpoint":"https://exec.test/runtime","headers":{"X-Execd-Access-Token":"access"}}`)))
+					}
+					if r.URL.Host != "exec.test" || r.URL.Path != "/runtime/command" || r.Header.Get("X-Execd-Access-Token") != "access" || r.Header.Get("Open-Sandbox-API-Key") != "" {
+						t.Errorf("unexpected data plane request: %s", r.URL)
+					}
+					if r.Method == "POST" {
+						_ = r.Body.Close()
+						reader, writer := io.Pipe()
+						go func() {
+							defer writer.Close()
+							_, _ = io.WriteString(writer, tc.stream)
+							<-r.Context().Done()
+						}()
+						return reply(200, reader)
+					}
+					if r.Method != "DELETE" || len(r.URL.Query()) != 1 || r.URL.Query().Get("id") != "a +&/b" || r.Header.Get("Accept") != "" || r.Header.Get("Content-Type") != "" || r.Context().Err() != nil {
+						t.Errorf("invalid interrupt: %s %s", r.Method, r.URL)
+					}
+					switch tc.name {
+					case "interrupt failed":
+						return reply(500, io.NopCloser(strings.NewReader("server error")))
+					case "interrupt stalled":
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					return reply(200, http.NoBody)
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				if tc.name == "deadline" {
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, time.Second)
+					defer stop()
+				}
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := ws.Execute(ctx, "wait"); done <- err }()
+				synctest.Wait()
+				want := context.Canceled
+				if tc.name == "deadline" || tc.name == "command timeout" {
+					want = context.DeadlineExceeded
+				} else {
+					cancel()
+				}
+				start := time.Now()
+				err = <-done
+				if !errors.Is(err, want) {
+					t.Fatalf("got %v, want %v", err, want)
+				}
+				if tc.name == "interrupt stalled" && time.Since(start) != 2*time.Second {
+					t.Fatalf("interrupt wait = %v, want 2s", time.Since(start))
+				}
+				methods := "GET POST"
+				if tc.interrupt {
+					methods += " DELETE"
+				}
+				if strings.Join(requests, " ") != methods {
+					t.Fatalf("requests %v, want %s", requests, methods)
+				}
+			})
 		})
 	}
 }
