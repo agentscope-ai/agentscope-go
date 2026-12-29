@@ -198,6 +198,7 @@ type dataBlockJSON struct {
 	ID     string          `json:"id"`
 	Name   string          `json:"name,omitempty"`
 	Source json.RawMessage `json:"source"`
+	Detail string          `json:"detail,omitempty"`
 }
 
 func (b dataBlockJSON) toBlock() (DataBlock, error) {
@@ -231,6 +232,7 @@ func (b dataBlockJSON) toBlock() (DataBlock, error) {
 		ID:     b.ID,
 		Name:   b.Name,
 		Source: source,
+		Detail: b.Detail,
 	}, nil
 }
 

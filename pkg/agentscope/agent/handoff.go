@@ -8,7 +8,7 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
 
-// MarkHandedOff (EXPERIMENTAL) records that the foreground moved to another
+// MarkHandedOff records that the foreground moved to another
 // participant. A tool callback calls it once its handoff is committed. When
 // the current tool step finishes, the reply ends with
 // types.ReplyHandedOff instead of making another model call. The end cannot
@@ -26,7 +26,7 @@ func (a *UnifiedAgent) MarkHandedOff() {
 	a.handedOff.Store(true)
 }
 
-// WithExclusiveTools (EXPERIMENTAL) names tools that must be the only call in
+// WithExclusiveTools names tools that must be the only call in
 // a model response. When a listed tool appears together with any other call,
 // none of the calls runs: every call in that response is answered with an
 // error result "<name> must be called alone; call it again by itself", which

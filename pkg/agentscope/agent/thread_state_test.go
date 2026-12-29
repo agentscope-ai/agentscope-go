@@ -281,7 +281,7 @@ func TestThreadMessagesInjectedInOrder(t *testing.T) {
 }
 
 func TestCompressionAccountingCountsThreadMessages(t *testing.T) {
-	base := compressionBaseMsgs("a", "sys", "own", threadPromptMsgs("a", &PeerSummary{Text: "peer", Origin: "o", Through: 1}), []tool.PlanItem{{Step: "s", Status: tool.PlanStatusPending}})
+	base := compressionBaseMsgs("a", "sys", "own", threadPromptMsgs("a", &PeerSummary{Text: "peer", Origin: "o", Through: 1}), nil, []tool.PlanItem{{Step: "s", Status: tool.PlanStatusPending}})
 	var texts []string
 	for _, m := range base {
 		texts = append(texts, msgText(m))

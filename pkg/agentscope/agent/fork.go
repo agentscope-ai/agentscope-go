@@ -12,25 +12,27 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 )
 
-// Fork summaries (EXPERIMENTAL), modeled on forked agents: a summary request
+// Fork summaries, modeled on forked agents: a summary request
 // is the main thread's last model request plus one appended user message,
 // sent with the same system prompt, tools and options so the provider can
 // serve the shared prefix from its prompt cache. The main thread is never
 // touched: capture copies the request, ForkSnapshot copies the delta and
 // ForkSummary only reads the snapshot.
 
-// ErrNoForkSnapshot (EXPERIMENTAL) reports that no safe fork snapshot is
+// ErrNoForkSnapshot reports that no safe fork snapshot is
 // available.
 var ErrNoForkSnapshot = errors.New("agent: no fork snapshot available")
 
-// ErrStaleSnapshot (EXPERIMENTAL) reports that a snapshot no longer matches
+// ErrStaleSnapshot reports that a snapshot no longer matches
 // the agent state.
 var ErrStaleSnapshot = errors.New("agent: snapshot no longer matches the agent state")
 
-// WithForkCapture (EXPERIMENTAL) enables fork capture: the core model-call
-// handler (after middleware, on the buffered and streaming paths) records a
-// copy of every request it is about to send, replacing the previous one.
-// Without it nothing is captured and nothing is allocated.
+// WithForkCapture enables fork capture: the core model-call handler (after
+// middleware, on the buffered and streaming paths) records a copy of every
+// request it is about to send, replacing the previous one. The forced final
+// summary call at the iteration limit is not recorded; its answer is part of
+// the delta that ForkSnapshot adds. Without this option nothing is captured
+// and nothing is allocated.
 func WithForkCapture() AgentOption {
 	return func(a *UnifiedAgent) { a.forkCaptureOn = true }
 }
@@ -84,7 +86,7 @@ func (a *UnifiedAgent) captureForkRequest(input *middleware.ModelCallInput) {
 	a.lastCapture = c
 }
 
-// ForkSnapshot (EXPERIMENTAL) is a forkable copy of the agent's latest model
+// ForkSnapshot is a forkable copy of the agent's latest captured model
 // request plus everything appended to the context since.
 type ForkSnapshot struct {
 	// Messages is the captured request followed by the delta since capture.
@@ -108,7 +110,7 @@ type ForkSnapshot struct {
 	replyID    string
 }
 
-// ForkSnapshot (EXPERIMENTAL) returns the captured request plus the delta
+// ForkSnapshot returns the captured request plus the delta
 // since capture. It fails with ErrNoForkSnapshot (wrapped with the reason)
 // when nothing was captured, when the captured boundary message is no longer
 // at its index or a message before it was removed, inserted or replaced (a
@@ -236,7 +238,7 @@ func (s *ForkSnapshot) validLocked(state *AgentState) bool {
 	return contextDigest(state.Context[:s.contextLen]) == s.digest
 }
 
-// ForkRequest (EXPERIMENTAL) configures ForkSummary.
+// ForkRequest configures ForkSummary.
 type ForkRequest struct {
 	Prompt    string // the summary request, appended as a user message
 	Appendix  string // optional, appended after the prompt in the same message (e.g. the previous peer summary)
@@ -274,7 +276,7 @@ const forkNoToolsFeedback = "Do not call tools. Answer with the summary text onl
 // response made; the call is never executed.
 const forkToolNotRunResult = "Not executed: tools are not available while writing the summary."
 
-// ForkResult (EXPERIMENTAL) is the outcome of ForkSummary.
+// ForkResult is the outcome of ForkSummary.
 type ForkResult struct {
 	Text     string
 	Usage    *model.ChatUsage // summed over every call, cache fields included
@@ -287,7 +289,7 @@ type ForkResult struct {
 
 const defaultForkRewriteFeedback = "The summary did not pass validation. Rewrite it."
 
-// ForkSummary (EXPERIMENTAL) asks the agent's model for a summary of snap: the
+// ForkSummary asks the agent's model for a summary of snap: the
 // snapshot's messages plus one user message holding req.Prompt (and
 // req.Appendix), sent with the snapshot's tool schemas, a tool choice of
 // "none" (or the captured one with req.KeepToolChoice) and
@@ -512,7 +514,7 @@ func addForkUsage(total, u *model.ChatUsage) *model.ChatUsage {
 	return total
 }
 
-// SummaryApplyOptions (EXPERIMENTAL) bounds the raw tail ApplySummary keeps
+// SummaryApplyOptions bounds the raw tail ApplySummary keeps
 // next to the new summary. Zero fields take the defaults. The token defaults
 // are capped by the agent's context window when it is known, so a small window
 // keeps a tail it can afford instead of its whole context.
@@ -542,7 +544,7 @@ func (o SummaryApplyOptions) withDefaults(window int) SummaryApplyOptions {
 	return o
 }
 
-// ApplySummary (EXPERIMENTAL) installs text, a summary of the agent's own
+// ApplySummary installs text, a summary of the agent's own
 // context built from snap (ForkSummary), between replies. Like
 // ApplyThreadUpdate it fails, changing nothing, while a reply is in flight
 // (including a reply core still running after its stream closed) or a
@@ -634,7 +636,7 @@ func (a *UnifiedAgent) ApplySummary(ctx context.Context, snap *ForkSnapshot, tex
 	return a.persistBetweenReplies(ctx)
 }
 
-// SummaryOffer (EXPERIMENTAL) is an offered summary (OfferSummary) as
+// SummaryOffer is an offered summary (OfferSummary) as
 // AgentState keeps it.
 type SummaryOffer struct {
 	Text string `json:"text"`
@@ -655,7 +657,7 @@ type SummaryOffer struct {
 
 // OfferSummary hands the agent text, a summary of its own context built from
 // snap (ForkSummary), to install when its context next reaches the
-// compression trigger (EXPERIMENTAL). The trigger then applies it without a
+// compression trigger. The trigger then applies it without a
 // model call, the way it applies a background pre-compression result
 // (ContextConfig.PrecompressRatio), and falls back to the synchronous path
 // when the offer no longer matches the context or the context is still at

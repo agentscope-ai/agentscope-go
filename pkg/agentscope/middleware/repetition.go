@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"sync"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/audit"
@@ -23,8 +24,11 @@ import (
 // the typed ErrToolRepetition becomes the tool result the model sees on
 // the next turn.
 //
-// Known limitation: spins whose inputs vary by timestamps/random values are
-// not detected (hash-based matching).
+// Spins whose inputs vary only by timestamps/random values are caught by
+// installing a normalizer (WithRepetitionNormalizer) that masks the variable
+// parts before hashing; NormalizeCommonVariables is a ready-made normalizer
+// for ISO-8601 timestamps, UUIDs, and long digit runs. Without a normalizer,
+// matching is exact (hash-based).
 //
 // Streak state lives on the middleware instance guarded by a mutex because
 // OnActing runs concurrently for parallel tool batches — MiddleContext is
@@ -43,6 +47,28 @@ type RepetitionBreakerMiddleware struct {
 	errThreshold int
 	errHint      string
 	errStreak    map[string]repetitionStreak
+
+	// normalizer, when set, rewrites the call input before hashing so a spin
+	// that varies only in timestamps/random values still matches. nil keeps
+	// exact matching. Immutable after construction; invoked outside m.mu —
+	// see WithRepetitionNormalizer for the concurrency contract.
+	normalizer func(name, input string) string
+
+	// Model-aware thresholds (RFC #315 A17): per-model overrides of the
+	// success/error thresholds. The model name comes from the context
+	// (WithRepetitionModelName) or, when the host populates it, from
+	// ModelCallInput.ModelName observed in OnModelCall. Empty maps keep the
+	// global thresholds for every model.
+	modelThresholds    map[string]int
+	modelErrThresholds map[string]int
+	modelNames         map[string]string // per agent name + reply ID
+
+	// Cross-reply pattern streak (RFC #315 A17): keyed by agent name only,
+	// it survives reply boundaries and catches the same call repeating
+	// across replies. crossThreshold <= 0 disables the dimension.
+	crossThreshold int
+	crossHint      string
+	crossStreak    map[string]repetitionStreak
 
 	mu     sync.Mutex
 	streak map[string]repetitionStreak // per agent name + reply ID
@@ -109,17 +135,38 @@ func WithRepetitionErrorHint(hint string) RepetitionBreakerOption {
 	}
 }
 
+// WithRepetitionNormalizer installs a function that rewrites the call input
+// before the repetition signature is hashed, so spins that vary only in
+// timestamps, UUIDs, or random numbers are detected. The function receives the
+// tool name and raw input and returns the normalized input. nil restores exact
+// matching. NormalizeCommonVariables is a ready-made normalizer.
+//
+// Concurrency contract: fn runs outside the streak lock and may run
+// concurrently for parallel tool calls and for different agents sharing the
+// middleware, so it must be safe for concurrent use. Treat it as a pure
+// function of (name, input): it must not call back into this middleware
+// synchronously (re-entering OnActing would recurse), and a slow fn delays
+// its own agent's acting hook.
+func WithRepetitionNormalizer(fn func(name, input string) string) RepetitionBreakerOption {
+	return func(m *RepetitionBreakerMiddleware) { m.normalizer = fn }
+}
+
 // NewRepetitionBreaker creates the middleware with defaults (threshold 3).
 func NewRepetitionBreaker(opts ...RepetitionBreakerOption) *RepetitionBreakerMiddleware {
 	m := &RepetitionBreakerMiddleware{
-		BaseMiddleware: BaseMiddleware{MiddlewareKey: "repetition-breaker"},
-		threshold:      3,
-		hint:           defaultRepetitionHint,
-		errThreshold:   3,
-		errHint:        defaultRepetitionErrorHint,
-		allowlist:      map[string]bool{},
-		streak:         map[string]repetitionStreak{},
-		errStreak:      map[string]repetitionStreak{},
+		BaseMiddleware:     BaseMiddleware{MiddlewareKey: "repetition-breaker"},
+		threshold:          3,
+		hint:               defaultRepetitionHint,
+		errThreshold:       3,
+		errHint:            defaultRepetitionErrorHint,
+		allowlist:          map[string]bool{},
+		streak:             map[string]repetitionStreak{},
+		errStreak:          map[string]repetitionStreak{},
+		modelThresholds:    map[string]int{},
+		modelErrThresholds: map[string]int{},
+		modelNames:         map[string]string{},
+		crossHint:          defaultRepetitionCrossReplyHint,
+		crossStreak:        map[string]repetitionStreak{},
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -144,9 +191,12 @@ func (m *RepetitionBreakerMiddleware) OnReply(ctx context.Context, input ReplyIn
 	if len(m.streak) >= streakMapLimit {
 		m.streak = map[string]repetitionStreak{}
 		m.errStreak = map[string]repetitionStreak{}
+		m.crossStreak = map[string]repetitionStreak{}
+		m.modelNames = map[string]string{}
 	}
 	m.streak[key] = repetitionStreak{}
 	m.errStreak[key] = repetitionStreak{}
+	delete(m.modelNames, key)
 	m.mu.Unlock()
 	return next(ctx, input)
 }
@@ -159,10 +209,16 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 		return resp, err
 	}
 
+	callInput := input.ToolCall.Input
+	if m.normalizer != nil {
+		callInput = m.normalizer(input.ToolCall.Name, callInput)
+	}
+	key := repetitionKey(input.ToolCall.Name, callInput)
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	streakKey := repetitionStreakKey(ctx, input.AgentName)
-	key := repetitionKey(input.ToolCall.Name, input.ToolCall.Input)
+	successThreshold, errThreshold := m.effectiveThresholds(ctx, streakKey)
 
 	// Upstream #1816: a failed result (handler error OR error-state tool
 	// response) feeds the error streak and resets the success streak — the
@@ -171,6 +227,9 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 	failed := err != nil || (resp != nil && resp.State == message.ToolResultError)
 	if failed {
 		m.streak[streakKey] = repetitionStreak{}
+		if m.crossThreshold > 0 {
+			m.crossStreak[input.AgentName] = repetitionStreak{}
+		}
 		es := m.errStreak[streakKey]
 		if es.lastKey == key {
 			es.count++
@@ -178,7 +237,7 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 			es = repetitionStreak{lastKey: key, count: 1}
 		}
 		m.errStreak[streakKey] = es
-		if es.count > m.errThreshold {
+		if es.count > errThreshold {
 			return nil, agenterrors.ErrToolRepetition
 		}
 		return resp, err
@@ -193,7 +252,21 @@ func (m *RepetitionBreakerMiddleware) OnActing(ctx context.Context, input *Actin
 	}
 	m.streak[streakKey] = st
 
-	if st.count > m.threshold {
+	var cross repetitionStreak
+	if m.crossThreshold > 0 {
+		cross = m.crossStreak[input.AgentName]
+		if cross.lastKey == key {
+			cross.count++
+		} else {
+			cross = repetitionStreak{lastKey: key, count: 1}
+		}
+		m.crossStreak[input.AgentName] = cross
+	}
+
+	if st.count > successThreshold {
+		return nil, agenterrors.ErrToolRepetition
+	}
+	if m.crossThreshold > 0 && cross.count > m.crossThreshold {
 		return nil, agenterrors.ErrToolRepetition
 	}
 	return resp, nil
@@ -205,12 +278,18 @@ func (m *RepetitionBreakerMiddleware) OnSystemPrompt(ctx context.Context, agentN
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := repetitionStreakKey(ctx, agentName)
-	if st, ok := m.streak[key]; ok && st.count >= m.threshold {
+	successThreshold, errThreshold := m.effectiveThresholds(ctx, key)
+	if st, ok := m.streak[key]; ok && st.count >= successThreshold {
 		return currentPrompt + "\n\n" + m.hint
 	}
 	// Upstream #1816: the error-streak hint is an independent dimension.
-	if es, ok := m.errStreak[key]; ok && es.count >= m.errThreshold {
+	if es, ok := m.errStreak[key]; ok && es.count >= errThreshold {
 		return currentPrompt + "\n\n" + m.errHint
+	}
+	if m.crossThreshold > 0 {
+		if cross, ok := m.crossStreak[agentName]; ok && cross.count >= m.crossThreshold {
+			return currentPrompt + "\n\n" + m.crossHint
+		}
 	}
 	return currentPrompt
 }
@@ -228,4 +307,35 @@ func repetitionStreakKey(ctx context.Context, agentName string) string {
 func repetitionKey(name, input string) string {
 	sum := sha256.Sum256([]byte(name + "\x00" + input))
 	return hex.EncodeToString(sum[:16])
+}
+
+// Normalizer patterns for NormalizeCommonVariables.
+var (
+	isoTimestampRe = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?`)
+	uuidRe         = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	longDigitsRe   = regexp.MustCompile(`\d{6,}`)
+)
+
+// NormalizeCommonVariables masks ISO-8601 timestamps, UUIDs, and long digit
+// runs (epoch millis, random IDs) in a tool-call input so a spin that varies
+// only in those values hashes identically. It is a ready-made normalizer for
+// WithRepetitionNormalizer; hosts with other variable shapes can supply their
+// own. The tool name is returned unchanged in the signature (only the input is
+// normalized).
+//
+// Masking is a heuristic and can over-mask meaningful values, not just noise:
+// long digit runs may be significant IDs or constants, and a timestamp or UUID
+// may be the very target of the call (the record to read, update, or delete).
+// Prefer opting in per tool — the normalizer receives the tool name — only
+// where those values are genuinely noise, especially for state-changing tools;
+// hosts needing finer control should supply a custom normalizer.
+//
+// Detecting or breaking a repetition does not roll back already-executed
+// effects: the tool call runs before the streak is checked, so a repetition
+// result is not evidence of rollback.
+func NormalizeCommonVariables(_, input string) string {
+	s := isoTimestampRe.ReplaceAllString(input, "<ts>")
+	s = uuidRe.ReplaceAllString(s, "<uuid>")
+	s = longDigitsRe.ReplaceAllString(s, "<num>")
+	return s
 }

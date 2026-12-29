@@ -9,6 +9,7 @@ ws, err := workspace.NewDaytonaWorkspace(workspace.DaytonaConfig{
     BaseURL:      "https://app.daytona.io/api",
     SecretAPIKey: model.NewSecretStr(os.Getenv("DAYTONA_API_KEY")),
     WorkspaceID:  "my-sandbox", // Sandbox ID or name.
+    Lease:        30 * time.Minute, // Optional; zero leaves lifetime unmanaged.
 })
 if err != nil {
     return err
@@ -24,9 +25,9 @@ _, err = os.Stdout.WriteString(result.Stdout)
 return err
 ```
 
-This fragment assumes imports for `fmt`, `os`, and the module's `model` and
-`workspace` packages, a caller-owned `ctx`, and an enclosing function returning
-an error.
+This fragment assumes imports for `fmt`, `os`, `time`, and the module's `model`
+and `workspace` packages, a caller-owned `ctx`, and an enclosing function
+returning an error.
 
 `BaseURL` is the lifecycle API base URL; Daytona Cloud uses
 `https://app.daytona.io/api`. `WorkspaceID` may be a sandbox ID or name. The
@@ -55,10 +56,32 @@ absolute. This is not a filesystem jail. Non-successful responses are returned
 as errors, and response bodies are limited to 32 MiB.
 
 This adapter attaches to an existing sandbox. It does not create or delete
-sandboxes, expose a `Close` method, or manage auto-stop, auto-pause or TTL
-lifetime settings. Sandbox lifetime remains provider-managed.
+sandboxes or expose a `Close` method.
 
-References inspected on 2026-12-24:
+`Lease` is opt-in for attached sandboxes: `0` or `-1` leaves provider lifetime
+unmanaged. A positive lease must be whole minutes and at least two minutes;
+`RenewInterval` defaults to `Lease/2` and must be at least one minute and less
+than the lease. On construction, a managed workspace reads `autoStopInterval`,
+`autoPauseInterval` and `autoDestroyAt` from the sandbox. If auto-pause is
+disabled and the current auto-stop interval is finite and shorter than the
+lease, it is raised once to the lease in minutes. A disabled auto-stop (`0`,
+meaning infinite), an auto-pause workspace, and an interval already at or above
+the lease are left alone. The previous auto-stop value is not restored.
+
+If `autoDestroyAt` is present, workspace operations renew when due through
+`POST /sandbox/{sandboxId}/ttl/{ttlMinutes}` using the lease length, but only
+when `now + Lease` would extend the stored deadline. If no TTL exists, nothing
+is renewed. There is no TTL write during construction. Renewal 404/410 returns
+`workspace.ErrLeaseLost` and stops operations; 400/401/403 remain terminal
+errors; transient failures schedule an earlier retry while allowing the current
+operation. Cancellation does not mark the lease lost, and file-operation 404s
+remain ordinary file errors. There is no background heartbeat or mid-command
+renewal: an idle gap or command longer than the lease can still outlive the
+sandbox, and whether raw toolbox activity resets the provider's idle auto-stop
+timer was not verified live. The previous auto-stop and TTL values are never
+restored.
+
+References inspected on 2026-12-25:
 
 - [Daytona API OpenAPI](https://www.daytona.io/docs/openapi.json)
 - [Daytona Toolbox OpenAPI](https://www.daytona.io/docs/toolbox-openapi.json)

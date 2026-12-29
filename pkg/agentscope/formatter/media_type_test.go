@@ -36,7 +36,7 @@ func TestSupportsMediaTypeCustomUppercasePattern(t *testing.T) {
 
 func TestFormatDataBlockAudioCaseConsistent(t *testing.T) {
 	blk := message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", MediaType: "Audio/WAV", Data: "AA=="}}
-	out, err := formatDataBlock(blk, []string{"audio/*"}, true)
+	out, err := NewDashScopeFormatter().formatDataBlock(&blk)
 	if err != nil {
 		t.Fatalf("uppercase Audio/WAV should resolve subtype wav, got err %v", err)
 	}
@@ -48,7 +48,7 @@ func TestFormatDataBlockAudioCaseConsistent(t *testing.T) {
 func TestGeminiWireMimeTypeStaysRaw(t *testing.T) {
 	raw := "Image/PNG; charset=binary"
 	blk := message.DataBlock{Type: "data", Source: message.Base64Source{Type: "base64", MediaType: raw, Data: "AA=="}}
-	out := formatGeminiDataBlock(blk)
+	out := formatGeminiDataBlock(&blk)
 	inline := out["inlineData"].(map[string]any)
 	if inline["mimeType"] != raw {
 		t.Fatalf("gemini mimeType = %v, want raw %q", inline["mimeType"], raw)

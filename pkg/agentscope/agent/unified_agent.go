@@ -119,8 +119,16 @@ type UnifiedAgent struct {
 	planToolEnabled         bool
 	planAfterInput          bool // WithPlanAfterLatestInput
 	contextRemainingEnabled bool
-	modelStreaming          bool
-	continuation            lengthContinuation
+	// planModeEnabled registers the enter_plan_mode / exit_plan_mode tools
+	// (WithPlanModeTools); planMode is their controller, created after all
+	// options ran so it binds the final permission engine.
+	planModeEnabled bool
+	planMode        *permission.PlanMode
+	// workingMemory, when set (WithWorkingMemory), extracts salient facts
+	// from messages compaction discards and retains them in the state.
+	workingMemory  *WorkingMemoryConfig
+	modelStreaming bool
+	continuation   lengthContinuation
 
 	// activeConv, when non-nil, is the Conversation owning this agent:
 	// direct Reply/ReplyStream/ResumeReplyStream calls are rejected for the
@@ -154,8 +162,8 @@ type UnifiedAgent struct {
 
 	toolConcurrencyLimit int
 
-	// Thread seams (EXPERIMENTAL, all opt-in and inert when unset; see
-	// thread_state.go, fork.go and handoff.go).
+	// Thread seams (opt-in and inert when unset; see thread_state.go,
+	// fork.go and handoff.go).
 	boundaryInput  BoundaryInput
 	forkCaptureOn  bool
 	lastCapture    *forkCapture // last captured model request; guarded by mu
@@ -211,14 +219,19 @@ type AgentState struct {
 	// Plan is the current update_plan tracker state (see WithPlanTool). It
 	// lives outside Context so compression and crash-resume preserve it.
 	Plan []tool.PlanItem `json:"plan,omitempty"`
-	// SummaryOffer (EXPERIMENTAL) is a summary of the agent's own context
+	// WorkingFacts (EXPERIMENTAL) holds salient facts extracted before
+	// compaction discards messages (WithWorkingMemory). Like SummaryOffer it
+	// does not raise the schema version: a loader that predates the field
+	// drops the facts and the agent continues without them.
+	WorkingFacts []WorkingFact `json:"working_facts,omitempty"`
+	// SummaryOffer is a summary of the agent's own context
 	// waiting for the compression trigger (OfferSummary). It is checkpointed
 	// so an agent rebuilt from its checkpoint still holds it; a loader that
 	// predates the field drops it, and the trigger then compresses
 	// synchronously. It does not raise the schema version.
 	SummaryOffer *SummaryOffer `json:"summary_offer,omitempty"`
 
-	// Thread state (EXPERIMENTAL, see ThreadUpdate). Any of these set makes
+	// Thread state (see ThreadUpdate). Any of these set makes
 	// checkpoints carry at least schema version 3.
 
 	// PeerSummary is a summary another participant's model wrote for this
@@ -441,6 +454,19 @@ func NewUnifiedAgent(name, systemPrompt string, m model.ChatModel, opts ...Agent
 	}
 	if a.contextRemainingEnabled && a.toolkit != nil {
 		a.toolkit.AddGroup("context_budget", tool.NewContextRemainingTool(a.contextRemainingForTool))
+	}
+	// Plan mode needs the permission engine its tools switch; without
+	// WithPermissionContext there is nothing to gate, so the tools are not
+	// registered (see WithPlanModeTools).
+	if a.planModeEnabled && a.toolkit != nil && a.engine != nil {
+		pm, err := permission.NewPlanMode(a.engine)
+		if err != nil {
+			panic(err)
+		}
+		a.planMode = pm
+		a.toolkit.AddGroup("plan_mode",
+			tool.NewEnterPlanModeTool(pm),
+			tool.NewExitPlanModeTool(pm))
 	}
 	return a
 }
@@ -799,8 +825,8 @@ func (a *UnifiedAgent) SubmitExternalResult(result *event.ExternalExecutionResul
 	}
 }
 
-// SubmitUserConfirmContext is SubmitUserConfirm with a context
-// (EXPERIMENTAL). The confirmation channel holds one value. While a reply
+// SubmitUserConfirmContext is SubmitUserConfirm with a context.
+// The confirmation channel holds one value. While a reply
 // core is running the call waits for room, and returns ctx.Err() instead of
 // blocking once ctx ends. While no reply core is running nothing can be
 // waiting for the value, so a value still in the channel (one a reply that
@@ -818,8 +844,8 @@ func (a *UnifiedAgent) SubmitUserConfirmContext(ctx context.Context, result *eve
 	return submitHandshake(ctx, a, a.confirmCh, *result, "confirmation")
 }
 
-// SubmitExternalResultContext is SubmitExternalResult with a context
-// (EXPERIMENTAL), with the waiting and stale-value rules of
+// SubmitExternalResultContext is SubmitExternalResult with a context,
+// with the waiting and stale-value rules of
 // SubmitUserConfirmContext. Submission transfers ownership of the result
 // objects and their nested maps and slices to the agent.
 func (a *UnifiedAgent) SubmitExternalResultContext(ctx context.Context, result *event.ExternalExecutionResultEvent) error {
@@ -2148,6 +2174,11 @@ func (a *UnifiedAgent) modelInputLocked(prompt string) []*message.Msg {
 	// The peer summary follows the agent's own summary; nothing is added
 	// while none is held.
 	msgs = append(msgs, threadPromptMsgs(a.name, a.state.PeerSummary)...)
+	// Retained facts follow the summaries: they survive compaction outside
+	// Context, so re-inject them on every call (see WithWorkingMemory).
+	if len(a.state.WorkingFacts) > 0 {
+		msgs = append(msgs, workingFactsMsg(a.name, a.state.WorkingFacts))
+	}
 	// The plan lives outside Context precisely so it survives compression;
 	// re-inject it on every call or the model loses its tracker after one.
 	return a.withPlan(msgs, a.state.Context)

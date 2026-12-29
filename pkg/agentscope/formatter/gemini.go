@@ -108,13 +108,13 @@ func (f *GeminiFormatter) formatMsg(msg *message.Msg) map[string]any {
 				case message.TextBlock:
 					parts = append(parts, map[string]any{"text": h.Text})
 				case message.DataBlock:
-					if formatted := formatGeminiDataBlock(h); formatted != nil {
+					if formatted := formatGeminiDataBlock(&h); formatted != nil {
 						parts = append(parts, formatted)
 					}
 				}
 			}
 		case message.DataBlock:
-			if formatted := formatGeminiDataBlock(blk); formatted != nil {
+			if formatted := formatGeminiDataBlock(&blk); formatted != nil {
 				parts = append(parts, formatted)
 			}
 		}
@@ -130,7 +130,7 @@ func (f *GeminiFormatter) formatMsg(msg *message.Msg) map[string]any {
 	}
 }
 
-func formatGeminiDataBlock(blk message.DataBlock) map[string]any {
+func formatGeminiDataBlock(blk *message.DataBlock) map[string]any {
 	mt := blk.GetMediaType()
 	switch src := blk.Source.(type) {
 	case message.Base64Source:

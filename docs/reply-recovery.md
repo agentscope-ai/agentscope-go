@@ -30,7 +30,7 @@ exposes persistence failures directly; legacy `Checkpoint` still logs them.
 ## Schema versions
 
 Legacy checkpoints keep schema 1. Checkpoints carrying recovery state use schema
-2; older readers reject them. Checkpoints of an agent holding experimental thread
+2; older readers reject them. Checkpoints of an agent holding thread
 state (`AgentState.PeerSummary` or `ThreadCursor`) use schema 3, with or without
 recovery state; readers from before schema 3 reject them.
 `agent.StateSchemaVersion` is the newest schema `LoadCheckpoint` accepts, not the

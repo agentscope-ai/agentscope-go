@@ -66,16 +66,17 @@ func copyReplyBlock(block message.ContentBlock) (message.ContentBlock, error) {
 			return copyReplyBlock(*b)
 		}
 	case message.DataBlock:
-		return copyReplyDataBlock(b)
+		return copyReplyDataBlock(&b)
 	case *message.DataBlock:
 		if b != nil {
-			return copyReplyDataBlock(*b)
+			return copyReplyDataBlock(b)
 		}
 	}
 	return nil, fmt.Errorf("expected a text or data block, got %T", block)
 }
 
-func copyReplyDataBlock(block message.DataBlock) (message.ContentBlock, error) {
+func copyReplyDataBlock(input *message.DataBlock) (message.ContentBlock, error) {
+	block := *input
 	block.Type = string(message.ContentBlockData)
 	switch source := block.Source.(type) {
 	case message.Base64Source:
@@ -89,12 +90,12 @@ func copyReplyDataBlock(block message.DataBlock) (message.ContentBlock, error) {
 	case *message.Base64Source:
 		if source != nil {
 			block.Source = *source
-			return copyReplyDataBlock(block)
+			return copyReplyDataBlock(&block)
 		}
 	case *message.URLSource:
 		if source != nil {
 			block.Source = *source
-			return copyReplyDataBlock(block)
+			return copyReplyDataBlock(&block)
 		}
 	}
 	return nil, fmt.Errorf("expected a base64 or URL source, got %T", block.Source)

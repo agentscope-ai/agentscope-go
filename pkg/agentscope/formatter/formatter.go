@@ -114,44 +114,44 @@ var audioFormatMap = map[string]string{
 // FormatDataBlockForOpenAI converts a DataBlock to OpenAI image_url format.
 // Returns nil when the block is unsupported or carries an invalid audio
 // subtype; use OpenAIFormatter.Format to surface the latter as an error.
-func FormatDataBlockForOpenAI(blk message.DataBlock, supported []string) map[string]any {
-	formatted, _ := formatDataBlock(blk, supported, false)
+func FormatDataBlockForOpenAI(blk message.DataBlock, supported []string) map[string]any { //nolint:gocritic // stable API takes DataBlock by value
+	f := OpenAIFormatter{SupportedInputMediaTypes: supported}
+	formatted, _ := f.formatDataBlock(&blk)
 	return formatted
 }
 
 // FormatDataBlockForDashScope converts a DataBlock for DashScope's compatible
 // API: like OpenAI, but base64 audio is wrapped in a data URL and the mpeg
 // format suffix maps to mp3 (upstream fix #2315).
-func FormatDataBlockForDashScope(blk message.DataBlock, supported []string) map[string]any {
-	formatted, _ := formatDataBlock(blk, supported, true)
+func FormatDataBlockForDashScope(blk message.DataBlock, supported []string) map[string]any { //nolint:gocritic // stable API takes DataBlock by value
+	f := OpenAIFormatter{SupportedInputMediaTypes: supported, audioAsDataURL: true}
+	formatted, _ := f.formatDataBlock(&blk)
 	return formatted
 }
 
 // formatDataBlock converts a DataBlock for OpenAI-style APIs. It returns
 // (nil, nil) for unsupported media, but an error for malformed input the
 // API would reject (upstream #2301: unknown audio subtypes).
-func formatDataBlock(blk message.DataBlock, supported []string, audioDataURL bool) (map[string]any, error) {
+func (f *OpenAIFormatter) formatDataBlock(blk *message.DataBlock) (map[string]any, error) {
 	mt := message.NormalizeMediaType(blk.GetMediaType())
-	if !SupportsMediaType(supported, mt) {
+	if !SupportsMediaType(f.SupportedInputMediaTypes, mt) {
 		return nil, nil
 	}
 	if strings.HasPrefix(mt, "image/") {
+		var url string
 		switch src := blk.Source.(type) {
 		case message.Base64Source:
-			return map[string]any{
-				"type": "image_url",
-				"image_url": map[string]any{
-					"url": fmt.Sprintf("data:%s;base64,%s", src.MediaType, src.Data),
-				},
-			}, nil
+			url = fmt.Sprintf("data:%s;base64,%s", src.MediaType, src.Data)
 		case message.URLSource:
-			return map[string]any{
-				"type": "image_url",
-				"image_url": map[string]any{
-					"url": src.URL,
-				},
-			}, nil
+			url = src.URL
+		default:
+			return nil, nil
 		}
+		image := map[string]any{"url": url}
+		if f.SupportsImageDetail && blk.Detail != "" {
+			image["detail"] = blk.Detail
+		}
+		return map[string]any{"type": "image_url", "image_url": image}, nil
 	}
 	if strings.HasPrefix(mt, "audio/") {
 		if src, ok := blk.Source.(message.Base64Source); ok {
@@ -163,7 +163,7 @@ func formatDataBlock(blk message.DataBlock, supported []string, audioDataURL boo
 					src.MediaType)
 			}
 			data := src.Data
-			if audioDataURL {
+			if f.audioAsDataURL {
 				// DashScope requires base64 audio wrapped in a data URL.
 				data = "data:;base64," + src.Data
 			}

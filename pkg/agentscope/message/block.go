@@ -100,6 +100,9 @@ type DataBlock struct {
 	ID     string `json:"id"`
 	Name   string `json:"name,omitempty"`
 	Source any    `json:"source"` // Base64Source or URLSource
+	// Detail selects the image detail level for OpenAI Chat Completions.
+	// Leave it empty to use the provider default.
+	Detail string `json:"detail,omitempty"`
 }
 
 func (b DataBlock) GetType() ContentBlockType { return ContentBlockData }
