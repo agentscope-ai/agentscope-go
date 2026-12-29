@@ -547,6 +547,8 @@ func (a *UnifiedAgent) compressContextImpl(ctx context.Context, cfg *ContextConf
 		cleanReadCacheForReserved(a.readCache, msgsToReserve)
 	}
 
+	a.extractWorkingFacts(ctx, msgsToCompress)
+
 	logrus.WithField("agent", a.name).Info("context compression finished")
 	return nil
 }
@@ -683,6 +685,7 @@ func (a *UnifiedAgent) fallbackTruncateKeepSummary(ctx context.Context, msgsToCo
 	if a.readCache != nil {
 		cleanReadCacheForReserved(a.readCache, msgsToReserve)
 	}
+	a.extractWorkingFacts(ctx, msgsToCompress)
 	return nil
 }
 
@@ -725,10 +728,11 @@ func (a *UnifiedAgent) splitContextForCompression(reserveTokenBudget int, freshW
 	systemPrompt := a.systemPrompt
 	summary := a.state.Summary
 	plan := a.state.Plan
+	facts := a.state.WorkingFacts
 	thread := threadPromptMsgs(a.name, a.state.PeerSummary)
 	a.mu.Unlock()
 
-	baseMsgs := compressionBaseMsgs(a.name, systemPrompt, summary, thread, plan)
+	baseMsgs := compressionBaseMsgs(a.name, systemPrompt, summary, thread, facts, plan)
 	if a.contentBlockCompaction {
 		return a.splitContentBlocksForCompression(ctxMsgs, baseMsgs, reserveTokenBudget, tools)
 	}
@@ -742,12 +746,15 @@ func (a *UnifiedAgent) splitContextForCompression(reserveTokenBudget int, freshW
 // them is what keeps the reserve fit and the trigger estimate honest. The
 // plan is counted here even when WithPlanAfterLatestInput sends it later:
 // only its size matters to the accounting.
-func compressionBaseMsgs(agentName, systemPrompt, summary string, thread []*message.Msg, plan []tool.PlanItem) []*message.Msg {
+func compressionBaseMsgs(agentName, systemPrompt, summary string, thread []*message.Msg, facts []WorkingFact, plan []tool.PlanItem) []*message.Msg {
 	baseMsgs := []*message.Msg{message.SystemMsg(agentName, systemPrompt)}
 	if summary != "" {
 		baseMsgs = append(baseMsgs, message.UserMsg(agentName, "[Previous context summary]: "+summary))
 	}
 	baseMsgs = append(baseMsgs, thread...)
+	if len(facts) > 0 {
+		baseMsgs = append(baseMsgs, workingFactsMsg(agentName, facts))
+	}
 	if len(plan) > 0 {
 		baseMsgs = append(baseMsgs, planPromptMsg(agentName, plan))
 	}
