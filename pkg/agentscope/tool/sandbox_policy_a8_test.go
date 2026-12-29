@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -37,15 +38,32 @@ func a8Text(t *testing.T, resp *ToolResponse) string {
 	return tb.Text
 }
 
-// TestA8ShellWriteBypass: Shell runs the same command Bash would, so a
-// name-only AllowExec/FSReadOnly check that rejects Bash but passes Shell is a
-// bypass. The write must be denied and the file must not exist.
-func TestA8ShellWriteBypass(t *testing.T) {
+// a8PolicyShellManager returns a ShellManager for sandbox-policy tests.
+// Persistent shell sessions require a POSIX shell, so NewShellManager fails on
+// Windows (cmd/PowerShell). These policy tests reject the Shell call BEFORE it
+// executes (or only inspect its capability declaration), so the manager is
+// never used on Windows and a nil one is safe there: if a bypass regression let
+// the call reach Execute, the nil manager would panic and fail the test loudly
+// rather than silently writing the file. POSIX keeps a real manager so the full
+// execute-and-stat-the-file regression signal is preserved.
+func a8PolicyShellManager(t *testing.T) *ShellManager {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	mgr, err := NewShellManager()
 	if err != nil {
 		t.Fatalf("shell manager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
+	return mgr
+}
+
+// TestA8ShellWriteBypass: Shell runs the same command Bash would, so a
+// name-only AllowExec/FSReadOnly check that rejects Bash but passes Shell is a
+// bypass. The write must be denied and the file must not exist.
+func TestA8ShellWriteBypass(t *testing.T) {
+	mgr := a8PolicyShellManager(t)
 	target := filepath.Join(t.TempDir(), "shell-pwned.txt")
 	o := NewOrchestrator(OrchestratorConfig{
 		Toolkit: NewToolkit(ShellTool(mgr)),
@@ -237,6 +255,11 @@ func TestA8ZeroNetworkModeAllowsWebFetch(t *testing.T) {
 // provably read-only Shell command stays allowed under FSReadOnly when exec is
 // permitted and no network restriction is configured.
 func TestA8ShellReadOnlyAllowedWhenExecPermitted(t *testing.T) {
+	// This test executes the command and asserts success, which needs a real
+	// POSIX shell; skip on Windows (cmd). The over-denial signal (read-only
+	// shell commands stay allowed) is still covered portably by
+	// TestCheckSandboxPolicyReadOnly and windows_readonly_regression_test.go.
+	skipShellOnWindows(t)
 	mgr, err := NewShellManager()
 	if err != nil {
 		t.Fatalf("shell manager: %v", err)

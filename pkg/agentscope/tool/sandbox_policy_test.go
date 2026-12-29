@@ -114,11 +114,9 @@ func TestCheckSandboxPolicyNetDisabled(t *testing.T) {
 // TestCheckSandboxPolicyBuiltinCapabilities pins the built-in capability table
 // against the intended declarations (keep in sync with implementations).
 func TestCheckSandboxPolicyBuiltinCapabilities(t *testing.T) {
-	mgr, err := NewShellManager()
-	if err != nil {
-		t.Fatalf("shell manager: %v", err)
-	}
-	t.Cleanup(func() { _ = mgr.Close() })
+	// Capability declarations are keyed by concrete type and never execute the
+	// tool, so a nil manager on Windows is safe (see a8PolicyShellManager).
+	mgr := a8PolicyShellManager(t)
 	cases := []struct {
 		tool Tool
 		want SandboxCapabilities

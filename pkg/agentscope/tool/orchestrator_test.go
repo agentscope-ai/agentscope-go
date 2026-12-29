@@ -252,7 +252,13 @@ func TestOrchestratorPolicy_ReadOnlyBlocksWrite(t *testing.T) {
 	}
 
 	// Read should still work.
-	resp, err = o.Execute(context.Background(), makeToolCall("Read", `{"file_path":"`+readable+`"}`))
+	// Marshal the input so Windows path separators are JSON-escaped; raw
+	// concatenation of a Windows path produces invalid JSON escape sequences.
+	readInput, err := json.Marshal(map[string]any{"file_path": readable})
+	if err != nil {
+		t.Fatalf("marshal Read input: %v", err)
+	}
+	resp, err = o.Execute(context.Background(), makeToolCall("Read", string(readInput)))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -288,7 +294,13 @@ func TestOrchestratorPolicy_AllowExecFalseBlocksBash(t *testing.T) {
 	}
 
 	// Read should still work.
-	resp, err = o.Execute(context.Background(), makeToolCall("Read", `{"file_path":"`+readable+`"}`))
+	// Marshal the input so Windows path separators are JSON-escaped; raw
+	// concatenation of a Windows path produces invalid JSON escape sequences.
+	readInput, err := json.Marshal(map[string]any{"file_path": readable})
+	if err != nil {
+		t.Fatalf("marshal Read input: %v", err)
+	}
+	resp, err = o.Execute(context.Background(), makeToolCall("Read", string(readInput)))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

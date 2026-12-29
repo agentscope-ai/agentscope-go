@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,11 +18,20 @@ import (
 // path: WithSandboxPolicy must reject a Shell write exactly like a Bash write,
 // and the file must never be created.
 func TestA8DefaultPathShellWriteDenied(t *testing.T) {
-	mgr, err := tool.NewShellManager()
-	if err != nil {
-		t.Fatalf("shell manager: %v", err)
+	// Persistent shell sessions require a POSIX shell; NewShellManager fails on
+	// Windows (cmd). The sandbox policy denies this Shell write BEFORE the tool
+	// executes, so the manager is never used on Windows and a nil one is safe
+	// there (a bypass regression would reach Execute and panic loudly). POSIX
+	// keeps a real manager so the execute-and-stat regression signal is kept.
+	var mgr *tool.ShellManager
+	if runtime.GOOS != "windows" {
+		var err error
+		mgr, err = tool.NewShellManager()
+		if err != nil {
+			t.Fatalf("shell manager: %v", err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
 	}
-	t.Cleanup(func() { _ = mgr.Close() })
 	target := filepath.Join(t.TempDir(), "shell-pwned.txt")
 	input, err := json.Marshal(map[string]any{"command": "echo pwned > " + target})
 	if err != nil {
