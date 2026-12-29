@@ -2,10 +2,12 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
 	agentscope "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/config"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/loop"
 )
@@ -15,6 +17,14 @@ type SessionEngineConfig struct {
 	LoopOptions []loop.Option
 	Budget      Budget
 	Store       SessionStore
+	// Hooks optionally wires settings hooks (event name -> commands, e.g.
+	// ProjectConfig.Hooks) into the engine's SessionHookManager at
+	// construction, so a host does not have to call RegisterCommandHooks
+	// manually. pre_turn/post_turn fire around each turn; pre_tool_use and
+	// post_tool_use fire around every tool call executed by the engine's loop
+	// (a failing pre_tool_use command blocks the call). Commands run with host
+	// privileges; only pass trusted settings.
+	Hooks map[string][]config.HookConfig
 }
 
 // AgentPersistenceConfig configures managed-agent persistence for a
@@ -46,7 +56,11 @@ type SessionEngine struct {
 
 // NewSessionEngine creates a new SessionEngine with a unique ID and the given
 // configuration. If no Store is provided, an InMemorySessionStore is used.
-func NewSessionEngine(cfg SessionEngineConfig) *SessionEngine {
+// If cfg.Hooks is set, its command hooks are registered automatically; per the
+// construction contract an invalid hook configuration (unknown event name or
+// empty command) panics — hosts that need an error return should validate with
+// NewCommandHooks and register via Hooks() themselves.
+func NewSessionEngine(cfg SessionEngineConfig) *SessionEngine { //nolint:gocritic // preserve the existing value-config API
 	id := agentscope.GenerateID()
 	var store SessionStore
 	if cfg.Store != nil {
@@ -57,16 +71,29 @@ func NewSessionEngine(cfg SessionEngineConfig) *SessionEngine {
 
 	bt := NewBudgetTracker(cfg.Budget)
 	hooks := NewSessionHookManager()
+	if len(cfg.Hooks) > 0 {
+		if err := RegisterCommandHooks(hooks, cfg.Hooks); err != nil {
+			panic(fmt.Sprintf("runtime: invalid session hook configuration: %v", err))
+		}
+	}
 	// Resolve options once and retain the configured manager across turns.
 	// In particular, preserve restored history and custom compression managers.
 	var contextManager loop.ContextManager
 	loopOpts := append([]loop.Option(nil), cfg.LoopOptions...)
-	loopOpts = append(loopOpts, func(c *loop.Config) {
-		if c.ContextManager == nil {
-			c.ContextManager = loop.NewDefaultContextManager()
-		}
-		contextManager = c.ContextManager
-	})
+	loopOpts = append(loopOpts,
+		func(c *loop.Config) {
+			if c.ContextManager == nil {
+				c.ContextManager = loop.NewDefaultContextManager()
+			}
+			contextManager = c.ContextManager
+		},
+		// Wrap the host-configured executor last so tool hooks fire around the
+		// real execution path regardless of which executor the options installed.
+		func(c *loop.Config) {
+			if c.ToolExecutor != nil {
+				c.ToolExecutor = &hookToolExecutor{inner: c.ToolExecutor, hooks: hooks, sessionID: id}
+			}
+		})
 	sessionLoop := loop.New(loopOpts...)
 
 	se := &SessionEngine{
@@ -90,7 +117,7 @@ func NewSessionEngine(cfg SessionEngineConfig) *SessionEngine {
 // NewSessionEngineWithAgentPersistence creates a SessionEngine whose managed
 // agents persist to persistence.Store under UserID and can be restored with
 // RecoverAgents (B12). It is additive to NewSessionEngine, which is unchanged.
-func NewSessionEngineWithAgentPersistence(cfg SessionEngineConfig, persistence AgentPersistenceConfig) *SessionEngine {
+func NewSessionEngineWithAgentPersistence(cfg SessionEngineConfig, persistence AgentPersistenceConfig) *SessionEngine { //nolint:gocritic // preserve the value-config API shared with NewSessionEngine
 	se := NewSessionEngine(cfg)
 	se.agents = NewPersistentAgentManager(se.budget, se.hooks, persistence.Store, persistence.UserID)
 	se.agentResolver = persistence.Resolver
@@ -102,6 +129,17 @@ func (se *SessionEngine) ID() string { return se.id }
 
 // Hooks returns the session hook manager for registering lifecycle hooks.
 func (se *SessionEngine) Hooks() *SessionHookManager { return se.hooks }
+
+// FireFileChange fires HookFileChange with the changed workspace paths. The
+// payload is {"session_id": <engine id>, "paths": <paths>}. The event is
+// advisory: a hook error is returned to the caller but does not interrupt the
+// session. paths is copied, so the caller may reuse the slice afterwards.
+func (se *SessionEngine) FireFileChange(paths []string) error {
+	return se.hooks.Fire(HookFileChange, map[string]any{
+		"session_id": se.id,
+		"paths":      append([]string(nil), paths...),
+	})
+}
 
 // Budget returns the budget tracker for this session.
 func (se *SessionEngine) Budget() *BudgetTracker { return se.budget }

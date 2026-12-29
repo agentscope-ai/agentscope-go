@@ -62,6 +62,9 @@ type CreateScheduleRequest struct {
 	CronExpr  string `json:"cron_expr,omitempty"`
 	Input     string `json:"input"`
 	RunOnce   bool   `json:"run_once,omitempty"`
+	// UserID owns the schedule. The HTTP handler fills it from the X-User-ID
+	// header when the body omits it; persistence and Restore preserve it.
+	UserID string `json:"user_id,omitempty"`
 }
 
 // ScheduleResponse describes a scheduled task.

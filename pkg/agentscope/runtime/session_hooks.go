@@ -14,16 +14,27 @@ const (
 	HookPreTurn
 	// HookPostTurn fires after each conversation turn completes.
 	HookPostTurn
-	// HookPreToolUse fires before a tool is executed.
+	// HookPreToolUse fires before a tool call executed by a SessionEngine's
+	// loop reaches its ToolExecutor. A hook error blocks the call: it never
+	// executes and the block surfaces to the model as an error tool result.
 	HookPreToolUse
-	// HookPostToolUse fires after a tool execution completes.
+	// HookPostToolUse fires after a tool call executed by a SessionEngine's
+	// loop completes. It is advisory: the tool already ran, so hook errors do
+	// not change the tool result.
 	HookPostToolUse
-	// HookBudgetWarning fires when resource consumption approaches the budget limit.
+	// HookBudgetWarning is reserved for resource consumption approaching the
+	// budget limit. Nothing fires it automatically yet; a host may fire it
+	// manually via SessionHookManager.Fire. NewCommandHook/NewCommandHooks
+	// reject it so a configured command hook cannot silently never run.
 	HookBudgetWarning
 	// HookSubagentStart fires when a sub-agent is spawned.
 	HookSubagentStart
 	// HookSubagentEnd fires when a sub-agent finishes.
 	HookSubagentEnd
+	// HookFileChange fires when files in the session workspace change. It is
+	// advisory (non-blocking): hosts fire it via SessionEngine.FireFileChange
+	// after observing a change, e.g. from a file watcher or a tool result.
+	HookFileChange
 )
 
 var sessionHookEventNames = [...]string{
@@ -36,6 +47,7 @@ var sessionHookEventNames = [...]string{
 	"budget_warning",
 	"subagent_start",
 	"subagent_end",
+	"file_change",
 }
 
 // String returns the snake_case name of the event.

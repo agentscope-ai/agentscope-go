@@ -9,6 +9,7 @@ import (
 
 	agentscope "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/schedule"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/storage"
 	"github.com/sirupsen/logrus"
 )
 
@@ -20,11 +21,22 @@ import (
 // scheduler invokes the task callback on another goroutine and that callback
 // re-arms the chain (writing TaskID/Status) while HTTP handlers read and
 // Cancel writes. Get/List hand out copies, never the live record.
+// ScheduleStore is the optional persistence backend for scheduled tasks.
+// storage.FullStorage satisfies it. When set, Create persists each schedule,
+// Cancel removes it, and Restore re-arms the active ones after a restart.
+type ScheduleStore interface {
+	SaveSchedule(ctx context.Context, r *storage.ScheduleRecord) error
+	DeleteSchedule(ctx context.Context, id string) error
+	ListAllSchedules(ctx context.Context) ([]*storage.ScheduleRecord, error)
+}
+
 type SchedulerManager struct {
 	mu        sync.RWMutex
 	scheduler schedule.Scheduler
 	chatSvc   *ChatService
 	records   map[string]*scheduleEntry
+	store     ScheduleStore
+	missedRun MissedRunPolicy
 
 	// chatFn is a test seam: when set it replaces chatSvc.Chat for scheduled
 	// runs. It is an atomic pointer because the callback goroutine reads it
@@ -59,12 +71,16 @@ func (m *SchedulerManager) runChat(ctx context.Context, sessionID, input string)
 // ScheduleRecord tracks a managed schedule.
 type ScheduleRecord struct {
 	ID        string    `json:"id"`
+	UserID    string    `json:"user_id,omitempty"`
 	SessionID string    `json:"session_id"`
 	CronExpr  string    `json:"cron_expr,omitempty"`
 	Input     string    `json:"input"`
 	TaskID    string    `json:"task_id"` // from scheduler
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
+	// LastFireAt is when the schedule last fired (zero if never). It is
+	// persisted so Restore can detect triggers missed during downtime.
+	LastFireAt time.Time `json:"last_fire_at,omitempty"`
 }
 
 // scheduleEntry is the internal, mutable half of a record. rec is stored by
@@ -80,7 +96,10 @@ type scheduleEntry struct {
 	// OLDEST task id would win and Cancel would target a task that already
 	// fired. Only the commit matching the latest attempt is applied.
 	armSeq int
-	rec    ScheduleRecord
+	// runOnce records whether this schedule fires a single time, so persistence
+	// and Restore can reproduce it (the storage record carries it too).
+	runOnce bool
+	rec     ScheduleRecord
 }
 
 // snapshot copies the record under the entry lock.
@@ -99,16 +118,33 @@ func NewSchedulerManager(scheduler schedule.Scheduler, chatSvc *ChatService) *Sc
 	}
 }
 
+// SetStore installs the optional persistence backend. With a store set, Create
+// persists schedules, Cancel removes them, and Restore re-arms active ones.
+func (m *SchedulerManager) SetStore(s ScheduleStore) {
+	m.mu.Lock()
+	m.store = s
+	m.mu.Unlock()
+}
+
 // Create creates a new scheduled task.
 func (m *SchedulerManager) Create(ctx context.Context, req CreateScheduleRequest) (*ScheduleRecord, error) {
-	id := agentscope.GenerateID()
-	entry := &scheduleEntry{rec: ScheduleRecord{
-		ID:        id,
-		SessionID: req.SessionID,
-		CronExpr:  req.CronExpr,
-		Input:     req.Input,
-		Status:    "active",
-		CreatedAt: time.Now(),
+	return m.create(ctx, req, agentscope.GenerateID(), time.Now(), time.Time{}, false)
+}
+
+// create is Create with an explicit ID and creation time, so Restore can
+// re-arm a persisted schedule under its original identity. lastFireAt carries
+// the persisted fire history forward; immediate arms the first fire at once
+// (the fire-once missed-run policy) instead of at the next future slot.
+func (m *SchedulerManager) create(ctx context.Context, req CreateScheduleRequest, id string, createdAt, lastFireAt time.Time, immediate bool) (*ScheduleRecord, error) {
+	entry := &scheduleEntry{runOnce: req.RunOnce, rec: ScheduleRecord{
+		ID:         id,
+		UserID:     req.UserID,
+		SessionID:  req.SessionID,
+		CronExpr:   req.CronExpr,
+		Input:      req.Input,
+		Status:     "active",
+		CreatedAt:  createdAt,
+		LastFireAt: lastFireAt,
 	}}
 
 	task := &schedule.Task{
@@ -144,6 +180,9 @@ func (m *SchedulerManager) Create(ctx context.Context, req CreateScheduleRequest
 	} else {
 		task.RunAt = time.Now().Add(time.Second)
 	}
+	if immediate {
+		task.RunAt = time.Now()
+	}
 
 	// Publish the record BEFORE handing the task to the scheduler. A
 	// scheduler is free to run the callback synchronously (or fire
@@ -158,6 +197,17 @@ func (m *SchedulerManager) Create(ctx context.Context, req CreateScheduleRequest
 	sessionID := req.SessionID
 	var fn schedule.TaskFunc
 	fn = schedule.TaskFunc(func(ctx context.Context, t *schedule.Task) error {
+		// Persist the post-fire record on every exit path. Saving under
+		// entry.mu orders this write against Cancel's delete (also under
+		// entry.mu), so a canceled schedule cannot be resurrected in the store.
+		defer func() {
+			entry.mu.Lock()
+			if !entry.canceled {
+				snap := entry.rec
+				m.persist(context.Background(), &snap, entry.runOnce)
+			}
+			entry.mu.Unlock()
+		}()
 		// A cancel that landed before this fire started must stop the run,
 		// not just the re-arm.
 		entry.mu.Lock()
@@ -169,6 +219,9 @@ func (m *SchedulerManager) Create(ctx context.Context, req CreateScheduleRequest
 		}
 
 		chatErr := m.runChat(ctx, sessionID, t.Input)
+		entry.mu.Lock()
+		entry.rec.LastFireAt = time.Now()
+		entry.mu.Unlock()
 		if chatErr != nil {
 			logrus.WithError(chatErr).WithField("schedule", id).
 				Warn("scheduled chat failed")
@@ -269,8 +322,85 @@ func (m *SchedulerManager) Create(ctx context.Context, req CreateScheduleRequest
 		entry.rec.TaskID = taskID
 	}
 	snap := entry.rec
+	if !entry.canceled {
+		m.persist(ctx, &snap, req.RunOnce)
+	}
 	entry.mu.Unlock()
 	return &snap, nil
+}
+
+// persist saves a schedule when a store is configured. A persistence failure is
+// logged, not fatal: the in-memory schedule still runs, matching the advisory
+// nature of the optional store.
+func (m *SchedulerManager) persist(ctx context.Context, rec *ScheduleRecord, runOnce bool) {
+	m.mu.RLock()
+	store := m.store
+	m.mu.RUnlock()
+	if store == nil {
+		return
+	}
+	sr := &storage.ScheduleRecord{
+		ID:         rec.ID,
+		UserID:     rec.UserID,
+		SessionID:  rec.SessionID,
+		CronExpr:   rec.CronExpr,
+		Input:      rec.Input,
+		RunOnce:    runOnce,
+		Status:     rec.Status,
+		CreatedAt:  rec.CreatedAt,
+		LastFireAt: rec.LastFireAt,
+	}
+	if err := store.SaveSchedule(ctx, sr); err != nil {
+		logrus.WithError(err).WithField("schedule", rec.ID).Warn("failed to persist schedule")
+	}
+}
+
+// Restore re-arms active schedules from the store after a restart. Schedules
+// already present in memory are skipped. Triggers that came due during
+// downtime are handled per the configured MissedRunPolicy: by default
+// (MissedRunSkip) they are not replayed — repeating schedules resume at their
+// next future slot and missed one-shots are marked completed without firing;
+// MissedRunFireOnce fires each schedule with a missed trigger exactly once,
+// immediately. It returns the number re-armed (retired one-shots do not
+// count). With no store configured it is a no-op. Restore is a single startup
+// operation: call it once before serving, not concurrently.
+func (m *SchedulerManager) Restore(ctx context.Context) (int, error) {
+	m.mu.RLock()
+	store := m.store
+	m.mu.RUnlock()
+	if store == nil {
+		return 0, nil
+	}
+	recs, err := store.ListAllSchedules(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list schedules: %w", err)
+	}
+	policy := m.missedRunPolicy()
+	now := time.Now()
+	restored := 0
+	for _, r := range recs {
+		if r.Status != "active" {
+			continue
+		}
+		m.mu.RLock()
+		_, exists := m.records[r.ID]
+		m.mu.RUnlock()
+		if exists {
+			continue
+		}
+		missed := missedTrigger(r, now)
+		if missed && policy == MissedRunSkip && (r.RunOnce || r.CronExpr == "") {
+			m.retireMissed(ctx, r)
+			continue
+		}
+		req := CreateScheduleRequest{UserID: r.UserID, SessionID: r.SessionID, CronExpr: r.CronExpr, Input: r.Input, RunOnce: r.RunOnce}
+		if _, err := m.create(ctx, req, r.ID, r.CreatedAt, r.LastFireAt, missed && policy == MissedRunFireOnce); err != nil {
+			logrus.WithError(err).WithField("schedule", r.ID).Warn("failed to restore schedule")
+			continue
+		}
+		restored++
+	}
+	return restored, nil
 }
 
 // mustNextFire returns the next fire time for an expression already verified
@@ -294,25 +424,66 @@ func (m *SchedulerManager) forgetTask(taskID string) {
 	}
 }
 
-// Cancel cancels a scheduled task.
+// ScheduleDeleteError reports that Cancel could not remove a schedule's
+// persisted row. The cancellation is not durable: the store may still hold an
+// active row that a later Restore would re-arm, so callers must surface the
+// failure (e.g. HTTP 500, not 204) and retry.
+type ScheduleDeleteError struct {
+	ID  string
+	Err error
+}
+
+func (e *ScheduleDeleteError) Error() string {
+	return fmt.Sprintf("schedule %s canceled in memory, but deleting the persisted schedule failed: %v", e.ID, e.Err)
+}
+
+// Unwrap exposes the underlying store error.
+func (e *ScheduleDeleteError) Unwrap() error { return e.Err }
+
+// Cancel cancels a scheduled task and removes its persisted row.
+//
+// The store delete runs under the entry lock, ordered against the fire
+// callback's persist, so a fire completing concurrently cannot re-save a
+// record this Cancel already removed. A failed delete is returned as a
+// *ScheduleDeleteError: the in-memory chain is still torn down, but the
+// cancellation is not durable and the caller must not report success.
+//
+// An ID with no in-memory record is not an error: Restore only re-arms active
+// schedules, so a paused (or otherwise non-active) persisted row has no entry
+// here. The stored row is still deleted — nothing is armed, so nothing needs
+// re-arming or tearing down — and a truly unknown ID stays an idempotent no-op.
 func (m *SchedulerManager) Cancel(ctx context.Context, id string) error {
 	m.mu.RLock()
 	entry, ok := m.records[id]
+	store := m.store
 	m.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("schedule %s not found", id)
+		if store != nil {
+			if err := store.DeleteSchedule(ctx, id); err != nil {
+				logrus.WithError(err).WithField("schedule", id).Warn("failed to delete persisted schedule")
+				return &ScheduleDeleteError{ID: id, Err: err}
+			}
+		}
+		return nil
 	}
 
 	entry.mu.Lock()
 	entry.canceled = true
 	entry.rec.Status = "canceled"
 	taskID := entry.rec.TaskID
+	var deleteErr error
+	if store != nil {
+		if err := store.DeleteSchedule(ctx, id); err != nil {
+			logrus.WithError(err).WithField("schedule", id).Warn("failed to delete persisted schedule")
+			deleteErr = &ScheduleDeleteError{ID: id, Err: err}
+		}
+	}
 	entry.mu.Unlock()
 
 	if taskID == "" {
 		// Never armed (Schedule is still in flight) or already dropped after
 		// its final fire. The canceled flag above stops the chain either way.
-		return nil
+		return deleteErr
 	}
 	if err := m.scheduler.Cancel(ctx, taskID); err != nil {
 		// The task may have fired and been removed between the record read
@@ -321,11 +492,13 @@ func (m *SchedulerManager) Cancel(ctx context.Context, id string) error {
 		logrus.WithError(err).WithField("schedule", id).
 			Debug("scheduler cancel reported an error; record already marked canceled")
 	}
-	return nil
+	return deleteErr
 }
 
 // Update applies mutate to a schedule record under the entry lock and returns
-// the updated copy.
+// the updated copy. An accepted update is persisted under the same lock (a
+// canceled record is not re-saved: Cancel already removed its row), so a
+// pause survives a restart instead of Restore re-arming an "active" row.
 //
 // Get and List hand out copies, so a handler that patched the returned pointer
 // wrote to a throwaway value and answered 200 with a body that never reached
@@ -374,6 +547,9 @@ func (m *SchedulerManager) Update(id string, mutate func(*ScheduleRecord)) (*Sch
 		entry.rec.Status = prevStatus
 	}
 	snap := entry.rec
+	if !entry.canceled {
+		m.persist(context.Background(), &snap, entry.runOnce)
+	}
 	entry.mu.Unlock()
 	return &snap, true
 }
