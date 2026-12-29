@@ -391,8 +391,9 @@ func (am *AgentManager) startQueuedLocked(waiter *queuedAgent) {
 	go am.runQueued(waiter, subCtx, cancel)
 }
 
-// runQueued fires the start hook and executes an admitted waiter. Running in
-// its own goroutine keeps Start ahead of End without firing hooks under am.mu.
+// runQueued fires the start hook and executes an admitted waiter, honoring
+// cfg.Steerable exactly like the immediate-start Spawn path. Running in its
+// own goroutine keeps Start ahead of End without firing hooks under am.mu.
 func (am *AgentManager) runQueued(waiter *queuedAgent, subCtx context.Context, cancel context.CancelFunc) {
 	if am.hooks != nil {
 		_ = am.hooks.Fire(HookSubagentStart, map[string]any{
@@ -400,6 +401,10 @@ func (am *AgentManager) runQueued(waiter *queuedAgent, subCtx context.Context, c
 			"agent_name": waiter.ma.Name,
 			"task":       waiter.task,
 		})
+	}
+	if waiter.cfg.Steerable {
+		am.executeSteerableAgent(subCtx, cancel, waiter.ma, waiter.model, waiter.cfg, waiter.task)
+		return
 	}
 	am.executeAgent(subCtx, cancel, waiter.ma, waiter.model, waiter.cfg, waiter.task)
 }

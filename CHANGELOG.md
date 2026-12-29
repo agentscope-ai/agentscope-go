@@ -70,6 +70,11 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   still requires thinking budget < per-call `max_tokens`: a fork with
   `ForkRequest.MaxTokens` at or below the budget fails with the adapter's
   error; raise `MaxTokens` or leave it zero.
+- Priority-queue admission honors `Steerable`: an admitted background waiter
+  with `AgentConfig.Steerable` runs through the steerable executor, so
+  `Steer`/`Interrupt` work and the agent keeps running after its first answer,
+  and a finishing steerable agent admits queued waiters just like a one-shot
+  agent (PR #321 review).
 ### Added — Per-image detail in OpenAI Chat Completions
 
 - `message.DataBlock.Detail` survives message JSON round trips. The default

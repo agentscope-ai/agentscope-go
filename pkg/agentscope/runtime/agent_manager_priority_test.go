@@ -584,3 +584,72 @@ func TestPriorityQueueConcurrentSpawns(t *testing.T) {
 		}
 	}
 }
+
+// TestPriorityManagerSteerableSteerAndAdmitsWaiter reproduces the PR #321
+// merge finding: on a priority-enabled manager, a steerable background agent
+// must run through the steerable executor (it stays running after its first
+// answer and Steer reaches the model), and when it ends, its freed slot must
+// admit queued waiters just like a one-shot agent's does.
+func TestPriorityManagerSteerableSteerAndAdmitsWaiter(t *testing.T) {
+	bt := NewBudgetTracker(Budget{MaxConcurrency: 1})
+	am := NewPriorityAgentManager(bt, nil, 4)
+	defer am.StopAll()
+	mock := &recordingModel{}
+
+	steerable, err := am.Spawn(context.Background(), mock, &AgentConfig{
+		Name: "steerable", Background: true, Steerable: true, Timeout: 10 * time.Second,
+	}, "task1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The steerable agent holds the only concurrency slot, so a plain
+	// background agent must wait in the priority queue.
+	waiter, err := am.Spawn(context.Background(), mock, &AgentConfig{
+		Name: "waiter", Background: true, Timeout: 10 * time.Second,
+	}, "waiter-task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waiter.Info().Status; got != AgentStatusQueued {
+		t.Fatalf("waiter status = %v, want queued", got)
+	}
+	if got := am.QueuedCount(); got != 1 {
+		t.Fatalf("QueuedCount = %d, want 1", got)
+	}
+
+	// After its first answer the steerable agent keeps running, and steered
+	// input drives a second turn.
+	steerWaitFor(t, func() bool { return mock.saw("task1") })
+	if got := steerable.Info().Status; got != AgentStatusRunning {
+		t.Fatalf("steerable status after first answer = %v, want running", got)
+	}
+	if err := am.Steer(steerable.ID, "task2"); err != nil {
+		t.Fatalf("Steer on priority manager: %v", err)
+	}
+	steerWaitFor(t, func() bool { return mock.saw("task2") })
+
+	// Stopping the steerable agent frees the slot; the queued waiter must be
+	// admitted and run to completion.
+	if err := am.Stop(steerable.ID); err != nil {
+		t.Fatalf("Stop steerable: %v", err)
+	}
+	if got := steerable.Info().Status; got != AgentStatusStopped {
+		t.Fatalf("steerable status after Stop = %v, want stopped", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := waiter.Wait(ctx); err != nil {
+		t.Fatalf("queued waiter not admitted after steerable agent ended: %v", err)
+	}
+	info := waiter.Info()
+	if info.Status != AgentStatusDone {
+		t.Fatalf("waiter status = %v, want done (err=%v)", info.Status, info.Err)
+	}
+	if got := am.QueuedCount(); got != 0 {
+		t.Fatalf("QueuedCount after admission = %d, want 0", got)
+	}
+	if !mock.saw("waiter-task") {
+		t.Fatal("waiter task never reached the model")
+	}
+}
