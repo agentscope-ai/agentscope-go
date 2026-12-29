@@ -339,7 +339,7 @@ func humanSize(n int) string {
 	return fmt.Sprintf("%.1fGB", size)
 }
 
-func dataPlaceholder(b message.DataBlock) string {
+func dataPlaceholder(b *message.DataBlock) string {
 	switch s := b.Source.(type) {
 	case message.Base64Source:
 		return fmt.Sprintf("[data: %s, ~%s]", s.MediaType, humanSize(len(s.Data)*3/4))
@@ -365,7 +365,7 @@ func (r *Renderer) flattenResultOutput(output any) string {
 			case message.TextBlock:
 				parts = append(parts, sb.Text)
 			case message.DataBlock:
-				parts = append(parts, dataPlaceholder(sb))
+				parts = append(parts, dataPlaceholder(&sb))
 			default:
 				parts = append(parts, fmt.Sprint(sub))
 			}
@@ -430,7 +430,7 @@ func (r *Renderer) renderDataBlock(blockID string) {
 		return
 	}
 	r.breakLine(false)
-	r.printStyled(ansiMagenta, dataPlaceholder(db))
+	r.printStyled(ansiMagenta, dataPlaceholder(&db))
 	r.printRaw("\n")
 }
 
@@ -458,7 +458,7 @@ func flattenHint(hint any) string {
 			case message.TextBlock:
 				parts = append(parts, sb.Text)
 			case message.DataBlock:
-				parts = append(parts, dataPlaceholder(sb))
+				parts = append(parts, dataPlaceholder(&sb))
 			default:
 				parts = append(parts, fmt.Sprint(sub))
 			}

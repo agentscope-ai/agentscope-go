@@ -1,8 +1,8 @@
 // Package thread lets a cloud participant and an edge participant share one
 // continuous session through an append-only Main Thread log.
 //
-// EXPERIMENTAL: every exported identifier in this package may change without
-// notice. See docs/main-thread.md for the design and its limits.
+// See docs/main-thread.md for the design, live evaluation evidence and limits,
+// and STABILITY.md for the Stable-tier API contract.
 //
 // Each participant keeps its own agent context, tools and summaries. The log
 // holds only published content: user input, the text the user actually saw,

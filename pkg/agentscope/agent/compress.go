@@ -126,7 +126,7 @@ type ContextConfig struct {
 	// near the tail, so the middle loses the least.
 	SummaryMaxTokens int
 
-	// ThreadSummaryTokens (EXPERIMENTAL) is the budget the agent's own summary
+	// ThreadSummaryTokens is the budget the agent's own summary
 	// shares with a peer summary it holds (see ThreadUpdate.PeerSummary):
 	// the own summary gets what the peer summary leaves, at least 256
 	// estimated tokens and never more than the SummaryMaxTokens budget, and

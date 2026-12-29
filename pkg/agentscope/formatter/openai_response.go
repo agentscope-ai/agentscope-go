@@ -80,7 +80,7 @@ func (f *OpenAIResponseFormatter) formatMsg(msg *message.Msg, callIDs map[string
 				"text": blk.Text,
 			})
 		case message.DataBlock:
-			if part := f.formatResponseDataBlock(blk); part != nil {
+			if part := f.formatResponseDataBlock(&blk); part != nil {
 				content = append(content, part)
 			}
 		case message.HintBlock:
@@ -97,7 +97,7 @@ func (f *OpenAIResponseFormatter) formatMsg(msg *message.Msg, callIDs map[string
 					case message.TextBlock:
 						parts = append(parts, map[string]any{"type": "input_text", "text": h.Text})
 					case message.DataBlock:
-						if part := f.formatResponseDataBlock(h); part != nil {
+						if part := f.formatResponseDataBlock(&h); part != nil {
 							parts = append(parts, part)
 						}
 					}
@@ -156,21 +156,22 @@ func nilResponseSource(src any) bool {
 }
 
 // formatResponseDataBlock preserves image sources without fetching or decoding them.
-func (f *OpenAIResponseFormatter) formatResponseDataBlock(block message.DataBlock) map[string]any {
+func (f *OpenAIResponseFormatter) formatResponseDataBlock(block *message.DataBlock) map[string]any {
 	if nilResponseSource(block.Source) || !SupportsMediaType(f.SupportedInputMediaTypes, block.GetMediaType()) {
 		return nil
 	}
 	// A custom media allowlist must not turn a pointer to non-image data into an image.
+	source := block.Source
 	if strings.HasPrefix(message.NormalizeMediaType(block.GetMediaType()), "image/") {
-		switch src := block.Source.(type) {
+		switch src := source.(type) {
 		case *message.URLSource:
-			block.Source = *src
+			source = *src
 		case *message.Base64Source:
-			block.Source = *src
+			source = *src
 		}
 	}
 	var url string
-	switch src := block.Source.(type) {
+	switch src := source.(type) {
 	case message.URLSource:
 		url = src.URL
 	case message.Base64Source:
@@ -230,7 +231,7 @@ func (f *OpenAIResponseFormatter) formatToolResultOutput(blk *message.ToolResult
 			parts = append(parts, map[string]any{"type": "input_text", "text": b.Text})
 		case message.DataBlock:
 			if strings.HasPrefix(message.NormalizeMediaType(b.GetMediaType()), "image/") {
-				if part := f.formatResponseDataBlock(b); part != nil {
+				if part := f.formatResponseDataBlock(&b); part != nil {
 					parts = append(parts, part)
 					continue
 				}

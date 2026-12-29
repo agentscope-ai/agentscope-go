@@ -1,4 +1,4 @@
-// Package participant wraps agents as Main Thread participants (EXPERIMENTAL).
+// Package participant wraps agents as Main Thread participants.
 //
 // A participant is what the thread Coordinator drives: it imports thread
 // entries into its agent's context, runs one reply per activation, forwards
@@ -19,5 +19,11 @@
 // so the text sealed by a transfer is exact. A reply started outside Activate gets a
 // RequireExternalExecutionEvent for them that its caller must answer.
 //
-// Everything here may change without notice. See docs/main-thread.md.
+// EXPERIMENTAL: what the model sees of transfer, assign_task and report (their
+// descriptions, input schemas and result texts, and the sentence about transfer
+// in SystemPromptSection) and their place among the default tools may change
+// without notice. The tool-name constants and the thread.Host methods behind
+// the tools are Stable.
+//
+// See docs/main-thread.md and STABILITY.md for the contract and limits.
 package participant

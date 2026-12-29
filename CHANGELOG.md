@@ -11,6 +11,15 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Per-image detail in OpenAI Chat Completions
+
+- `message.DataBlock.Detail` survives message JSON round trips. The default
+  `OpenAIChatModel` formatter sends it as `image_url.detail` for URL and base64
+  images when set. Shared formatters leave it off by default (#334).
+- **BREAKING (source)** — Positional `message.DataBlock` literals need updating.
+  Use keyed fields such as `message.DataBlock{Type: "data", Source: src}`.
+  Existing keyed literals and messages without `detail` need no changes.
+
 ### Fixed — Team worker dispatch, handler cancellation, and import symlink guards
 
 - `team.RunWorkerLoop` revalidates each assignment against the board right
@@ -223,6 +232,19 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   (ErrProvenanceLocked), a read-only open skips truncation for concurrent
   Lineage/Blame, and a stale-write guard (size + os.SameFile) backs it up. Replay
   validates the schema version and parent ordering (#306, item 1).
+
+### Changed — Main Thread promoted to Stable
+
+- Promoted `pkg/agentscope/thread`, `pkg/agentscope/thread/participant`,
+  `pkg/agentscope/thread/route` and the opt-in `agent` thread seams from
+  Experimental to Stable in `STABILITY.md`, added the three `thread` packages
+  to `.github/scripts/api-compat.sh`, and recorded the live evaluations of the
+  library in `docs/design/main-thread.md` and `docs/main-thread.md`: four with
+  the host switching sides, the latest on new tasks, and two with the transfer,
+  assign and report tools on, which showed no lead. The schemas, prompts and
+  default installation of those three tools stay Experimental; their Go API is
+  Stable. `STABILITY.md` lists what the evaluations do not show. Types from
+  packages that are not Stable keep their own tier (#326).
 
 ## [v2.0.13] - 2026-12-21
 

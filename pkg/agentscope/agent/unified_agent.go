@@ -162,8 +162,8 @@ type UnifiedAgent struct {
 
 	toolConcurrencyLimit int
 
-	// Thread seams (EXPERIMENTAL, all opt-in and inert when unset; see
-	// thread_state.go, fork.go and handoff.go).
+	// Thread seams (opt-in and inert when unset; see thread_state.go,
+	// fork.go and handoff.go).
 	boundaryInput  BoundaryInput
 	forkCaptureOn  bool
 	lastCapture    *forkCapture // last captured model request; guarded by mu
@@ -224,14 +224,14 @@ type AgentState struct {
 	// does not raise the schema version: a loader that predates the field
 	// drops the facts and the agent continues without them.
 	WorkingFacts []WorkingFact `json:"working_facts,omitempty"`
-	// SummaryOffer (EXPERIMENTAL) is a summary of the agent's own context
+	// SummaryOffer is a summary of the agent's own context
 	// waiting for the compression trigger (OfferSummary). It is checkpointed
 	// so an agent rebuilt from its checkpoint still holds it; a loader that
 	// predates the field drops it, and the trigger then compresses
 	// synchronously. It does not raise the schema version.
 	SummaryOffer *SummaryOffer `json:"summary_offer,omitempty"`
 
-	// Thread state (EXPERIMENTAL, see ThreadUpdate). Any of these set makes
+	// Thread state (see ThreadUpdate). Any of these set makes
 	// checkpoints carry at least schema version 3.
 
 	// PeerSummary is a summary another participant's model wrote for this
@@ -825,8 +825,8 @@ func (a *UnifiedAgent) SubmitExternalResult(result *event.ExternalExecutionResul
 	}
 }
 
-// SubmitUserConfirmContext is SubmitUserConfirm with a context
-// (EXPERIMENTAL). The confirmation channel holds one value. While a reply
+// SubmitUserConfirmContext is SubmitUserConfirm with a context.
+// The confirmation channel holds one value. While a reply
 // core is running the call waits for room, and returns ctx.Err() instead of
 // blocking once ctx ends. While no reply core is running nothing can be
 // waiting for the value, so a value still in the channel (one a reply that
@@ -844,8 +844,8 @@ func (a *UnifiedAgent) SubmitUserConfirmContext(ctx context.Context, result *eve
 	return submitHandshake(ctx, a, a.confirmCh, *result, "confirmation")
 }
 
-// SubmitExternalResultContext is SubmitExternalResult with a context
-// (EXPERIMENTAL), with the waiting and stale-value rules of
+// SubmitExternalResultContext is SubmitExternalResult with a context,
+// with the waiting and stale-value rules of
 // SubmitUserConfirmContext. Submission transfers ownership of the result
 // objects and their nested maps and slices to the agent.
 func (a *UnifiedAgent) SubmitExternalResultContext(ctx context.Context, result *event.ExternalExecutionResultEvent) error {
