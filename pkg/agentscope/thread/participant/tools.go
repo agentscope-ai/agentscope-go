@@ -16,7 +16,8 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 )
 
-// Thread tool names.
+// Thread tool names. The names are Stable; the descriptions, input schemas and
+// result texts of transfer, assign_task and report are EXPERIMENTAL.
 const (
 	ToolTransfer        = "transfer"
 	ToolAssignTask      = "assign_task"
@@ -162,6 +163,7 @@ var toolSchemas = map[string]string{
 // PrepareOptions.Tools leave transfer out, use PrepareOptions.SystemPromptSection;
 // for one built with NewAgentParticipant, which has no thread tools, use
 // PrepareOptions{Tools: []string{}}.SystemPromptSection.
+// Whether it invites a transfer, and in which words, is EXPERIMENTAL.
 func SystemPromptSection(self thread.Descriptor, all []thread.Descriptor) string { //nolint:gocritic // the value parameter keeps the documented API
 	return systemPromptSection(self, all, true)
 }

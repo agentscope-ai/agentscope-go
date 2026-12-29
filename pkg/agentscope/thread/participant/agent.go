@@ -46,7 +46,9 @@ type AgentConfig struct {
 type PrepareOptions struct {
 	// Tools selects the thread tools to install. Default: all of them but
 	// event_read (opt-in, see AgentConfig.CaptureOutputs) for the cloud zone,
-	// and also but publish_artifact for the edge.
+	// and also but publish_artifact for the edge. That the default includes
+	// transfer, assign_task and report is EXPERIMENTAL. A host that must not
+	// depend on it names its tools here.
 	Tools []string
 	// LoopHooks are the host's own loop hooks. agent.WithLoopHooks replaces
 	// earlier hooks, so pass them here instead of with a separate option.

@@ -79,6 +79,7 @@ func IsStreamingTool(t Tool) bool {
 // CollectStream reads all chunks from a streaming tool execution and assembles
 // them into a single ToolResponse. Text deltas and base64 DataBlock fragments
 // are merged by nonempty ID within their block type, retaining first-seen order.
+// Both pointer and value blocks participate. Merged blocks are values.
 // URL sources and blocks without IDs remain separate.
 func CollectStream(ch <-chan ToolChunk) *ToolResponse {
 	var allContent []message.ContentBlock
@@ -90,11 +91,12 @@ func CollectStream(ch <-chan ToolChunk) *ToolResponse {
 
 	for chunk := range ch {
 		for _, block := range chunk.Content {
-			tb, isText := block.(message.TextBlock)
+			value := chunkBlockValue(block)
+			tb, isText := value.(message.TextBlock)
 			if isText && tb.ID != "" {
 				if idx, exists := textBlockIndex[tb.ID]; exists {
 					// Merge: append text to existing block with same ID
-					existing := allContent[idx].(message.TextBlock)
+					existing := chunkBlockValue(allContent[idx]).(message.TextBlock)
 					existing.Text += tb.Text
 					allContent[idx] = existing
 					continue
@@ -103,10 +105,10 @@ func CollectStream(ch <-chan ToolChunk) *ToolResponse {
 				textBlockIndex[tb.ID] = len(allContent)
 			}
 
-			if db, ok := block.(message.DataBlock); ok && db.ID != "" {
+			if db, ok := value.(message.DataBlock); ok && db.ID != "" {
 				if src, ok := chunkBase64Source(db.Source); ok {
 					if idx, exists := dataBlockIndex[db.ID]; exists {
-						existing := allContent[idx].(message.DataBlock)
+						existing := chunkBlockValue(allContent[idx]).(message.DataBlock)
 						previous, _ := chunkBase64Source(existing.Source)
 						left, leftErr := base64.StdEncoding.DecodeString(previous.Data)
 						right, rightErr := base64.StdEncoding.DecodeString(src.Data)
@@ -158,6 +160,30 @@ func CollectStream(ch <-chan ToolChunk) *ToolResponse {
 		State:    lastState,
 		Metadata: lastMeta,
 	}
+}
+
+// Use value copies for merging so text and media readers can consume the
+// result. CollectStream keeps the original block until another fragment joins it.
+func chunkBlockValue(block message.ContentBlock) message.ContentBlock {
+	switch b := block.(type) {
+	case *message.TextBlock:
+		if b != nil {
+			out := *b
+			out.Type = string(message.ContentBlockText)
+			return out
+		}
+	case *message.DataBlock:
+		if b != nil {
+			out := *b
+			out.Type = string(message.ContentBlockData)
+			if src, ok := chunkBase64Source(out.Source); ok {
+				src.Type = "base64"
+				out.Source = src
+			}
+			return out
+		}
+	}
+	return block
 }
 
 // Return a value copy so merging never changes a source owned by an input chunk.

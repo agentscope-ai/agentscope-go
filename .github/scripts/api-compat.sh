@@ -19,7 +19,7 @@
 set -eu
 
 # Keep this list in sync with the Stable tier in STABILITY.md.
-STABLE="message model agent tool permission formatter errors"
+STABLE="message model agent tool permission formatter errors thread thread/participant thread/route"
 MODULE=github.com/agentscope-ai/agentscope-go/v2
 
 if [ $# -gt 1 ]; then
@@ -72,28 +72,29 @@ found=0
 failed=
 for name in $STABLE; do
   pkg="$MODULE/pkg/agentscope/$name"
-  exp="$tmp/$name.exp"
+  safe=$(printf '%s' "$name" | tr '/' '_')
+  exp="$tmp/$safe.exp"
   echo "=== $pkg vs $TAG ==="
   if ! (cd "$tmp/tag" && apidiff -w "$exp" "$pkg"); then
     echo "ERROR: apidiff could not load $pkg at $TAG"
     failed="$failed $name"
     continue
   fi
-  if ! apidiff -incompatible "$exp" "$pkg" >"$tmp/$name.head"; then
-    cat "$tmp/$name.head"
+  if ! apidiff -incompatible "$exp" "$pkg" >"$tmp/$safe.head"; then
+    cat "$tmp/$safe.head"
     echo "ERROR: apidiff could not compare $pkg"
     failed="$failed $name"
     continue
   fi
-  cat "$tmp/$name.head"
+  cat "$tmp/$safe.head"
   if [ "$mode" = report ]; then
-    if [ -s "$tmp/$name.head" ]; then
+    if [ -s "$tmp/$safe.head" ]; then
       found=1
     fi
     continue
   fi
-  if ! (cd "$tmp/base" && apidiff -incompatible "$exp" "$pkg") >"$tmp/$name.base"; then
-    cat "$tmp/$name.base"
+  if ! (cd "$tmp/base" && apidiff -incompatible "$exp" "$pkg") >"$tmp/$safe.base"; then
+    cat "$tmp/$safe.base"
     echo "ERROR: apidiff could not compare $pkg at the pull request base"
     failed="$failed $name"
     continue
@@ -102,12 +103,12 @@ for name in $STABLE; do
   # per change and nothing when there is none, so an empty base file excludes
   # nothing.
   status=0
-  grep -vxF -f "$tmp/$name.base" "$tmp/$name.head" >"$tmp/$name.new" || status=$?
+  grep -vxF -f "$tmp/$safe.base" "$tmp/$safe.head" >"$tmp/$safe.new" || status=$?
   case $status in
     0)
       found=1
       echo "Not in the pull request base:"
-      cat "$tmp/$name.new"
+      cat "$tmp/$safe.new"
       ;;
     1) ;;
     *)

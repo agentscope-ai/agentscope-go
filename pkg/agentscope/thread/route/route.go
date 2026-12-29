@@ -1,8 +1,7 @@
 // Package route picks which participant of a Main Thread session owns each
 // user query. It implements thread.Router.
 //
-// EXPERIMENTAL: every exported identifier in this package may change without
-// notice.
+// See docs/main-thread.md and STABILITY.md for the contract and limits.
 //
 // The decision is deterministic code. Availability comes first, then an
 // explicit choice by the user, hard tool needs and host rules. Only when all

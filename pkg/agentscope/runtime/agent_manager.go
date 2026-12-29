@@ -53,6 +53,18 @@ type AgentConfig struct {
 	// priority used in practice; negative values are allowed and order below
 	// zero.
 	Priority int
+	// Steerable opts a background agent into a persistent conversation so it
+	// can be steered (Submit) and interrupted while running (B12). It is
+	// ignored for synchronous agents. A steerable agent runs until stopped or
+	// its timeout elapses.
+	Steerable bool
+	// ModelName and ToolGroups are optional persistence metadata used to
+	// resolve a model and tools on restart recovery. They do not affect
+	// execution, which uses the live Model and Tools.
+	ModelName  string
+	ToolGroups []string
+	// UserID optionally overrides the manager's user scope for persistence.
+	UserID string
 }
 
 // ManagedAgent tracks the full lifecycle of a spawned subagent.
@@ -69,6 +81,12 @@ type ManagedAgent struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	done   chan struct{}
+
+	// Persistence and steering state (B12). conv is non-nil only for a
+	// steerable background agent; task and userID support recovery.
+	conv   *agent.Conversation
+	task   string
+	userID string
 }
 
 // Wait blocks until the agent finishes or ctx is canceled.
@@ -129,6 +147,10 @@ type AgentManager struct {
 	queued       []*queuedAgent
 	queueSeq     uint64
 	shuttingDown int
+
+	// Optional persistence (B12). store is nil unless persistence is enabled.
+	store  AgentRecordStore
+	userID string
 }
 
 // queuedAgent is a background spawn waiting for a concurrency slot. cfg is a
@@ -200,6 +222,10 @@ func (am *AgentManager) Spawn(ctx context.Context, parentModel model.ChatModel, 
 		name = "agent-" + id[:8]
 	}
 
+	userID := cfg.UserID
+	if userID == "" {
+		userID = am.userID
+	}
 	ma := &ManagedAgent{
 		ID:        id,
 		Name:      name,
@@ -207,11 +233,14 @@ func (am *AgentManager) Spawn(ctx context.Context, parentModel model.ChatModel, 
 		Status:    AgentStatusRunning,
 		StartedAt: time.Now(),
 		done:      make(chan struct{}),
+		task:      task,
+		userID:    userID,
 	}
 
 	am.mu.Lock()
 	am.agents[id] = ma
 	am.mu.Unlock()
+	am.persist(ma)
 
 	if am.hooks != nil {
 		_ = am.hooks.Fire(HookSubagentStart, map[string]any{
@@ -236,6 +265,10 @@ func (am *AgentManager) Spawn(ctx context.Context, parentModel model.ChatModel, 
 	ma.mu.Unlock()
 
 	if cfg.Background {
+		if cfg.Steerable {
+			go am.executeSteerableAgent(subCtx, cancel, ma, m, cfg, task)
+			return ma, nil
+		}
 		go am.executeAgent(subCtx, cancel, ma, m, cfg, task)
 		return ma, nil
 	}
@@ -395,6 +428,7 @@ func (am *AgentManager) executeAgent(subCtx context.Context, cancel context.Canc
 				"status":     status.String(),
 			})
 		}
+		am.persist(ma)
 		close(ma.done)
 		if am.queueEnabled {
 			am.admitQueued()

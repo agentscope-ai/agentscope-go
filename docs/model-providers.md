@@ -33,6 +33,28 @@ cm, _ := model.NewOpenAIChatModel(model.OpenAIConfig{
 
 Models: `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-5.4`, `gpt-5.5`, `gpt-audio-mini`, `o3`, `o4-mini`
 
+Set `Detail` on each image that needs a specific level of detail. For example,
+to request a closer look at a scanned page while leaving other images at the
+model default, include this block in the user message:
+
+```go
+page := message.DataBlock{
+    Type:   "data",
+    Source: message.URLSource{Type: "url", URL: "https://example.com/page.png", MediaType: "image/png"},
+    Detail: "high",
+}
+```
+
+The default `OpenAIChatModel` formatter sends nonempty values as
+`image_url.detail` for URL and base64 images in both `Chat` and `ChatStream`,
+including when you set a custom `BaseURL`. The endpoint validates the value.
+Other adapters, including OpenAI Responses, keep their existing output.
+If you supply `OpenAIConfig.Formatter`, it controls the output. To opt in
+with `formatter.NewOpenAIFormatter()`, set `SupportsImageDetail = true`.
+
+Saved messages omit empty values. Older AgentScope Go versions can read
+messages containing `detail` but drop the field when saving them again.
+
 Both `Chat` and `ChatStream` return message-formatting errors before sending
 an HTTP request. Unsupported input such as base64 `audio/ogg`, or an error
 from `OpenAIConfig.Formatter`, no longer silently converts the entire history
@@ -110,9 +132,14 @@ Both `Chat` and `ChatStream` preserve direct `DataBlock` images as
 when attached to an assistant message; string hints and ordered text/image
 block lists are supported. Other media and unsupported hint block types
 are skipped. A turn with no replayable content keeps the existing
-content-omitted placeholder. Tool-result image conversion is unchanged.
-These request shapes are tested with local HTTP fixtures, not live vision
-calls.
+content-omitted placeholder.
+
+For messages, hints and tool results, a `message.DataBlock` value can carry
+a URL or base64 image source as a value or a non-nil pointer. Supported
+images in pointer-backed sources now reach the provider as `input_image`
+parts. To keep a request text-only, remove the image blocks or replace them
+with text. These conversions are covered by offline formatter tests. The
+request tests use local HTTP fixtures.
 
 To select a specific function from the supplied tools, use
 `model.WithToolChoice(&model.ToolChoice{Mode: "get_weather"})`. Both `Chat`

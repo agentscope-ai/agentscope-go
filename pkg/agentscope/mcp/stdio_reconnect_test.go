@@ -116,6 +116,30 @@ func TestHelperFakeMCPServer(t *testing.T) {
 					map[string]any{"type": "text", "text": fmt.Sprintf("pid-%d", os.Getpid())},
 				}}
 			}
+		case "resources/list":
+			result = map[string]any{"resources": []any{
+				map[string]any{"uri": "file:///a.go", "name": "a.go", "mimeType": "text/x-go"},
+			}}
+		case "resources/read":
+			var p struct {
+				URI string `json:"uri"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			result = map[string]any{"contents": []any{
+				map[string]any{"uri": p.URI, "mimeType": "text/plain", "text": "stdio-hello"},
+			}}
+		case "prompts/list":
+			result = map[string]any{"prompts": []any{
+				map[string]any{"name": "review", "description": "code review"},
+			}}
+		case "prompts/get":
+			var p struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			result = map[string]any{"description": "rendered " + p.Name, "messages": []any{
+				map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": "stdio-review"}},
+			}}
 		default:
 			result = map[string]any{}
 		}

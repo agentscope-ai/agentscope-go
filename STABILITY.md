@@ -24,14 +24,16 @@ this toolchain upgrade.
 ## Stability tiers
 
 - **Stable** (source-compatible within a major version): `message`, `model`,
-  `agent` (UnifiedAgent), `tool`, `permission`, `formatter`, `errors`.
+  `agent` (UnifiedAgent), `tool`, `permission`, `formatter`, `errors`,
+  `thread`, `thread/participant`, `thread/route`.
 - **Experimental** (may change): `runtime`, `loop`, `app`, `service`, `openaiserver`, `realtime`,
   `tune`, `classifier`, `classifier/jev`, `classifier/bailian`, `classifier/openai`, `managedtask`,
   `replay/evalkit`, `event/streamcheck`, `agenttest/faults`,
   `providercontract` (test-only), `console`, `channel`, `channel/dingtalk`,
   `hub` (built-in sources), `skill` (`Store` partitions), `middleware/memory`
   (`FileStore` + `AgenticMemoryMiddleware`), `taskenvelope`, `tierrouter`, `embodied`,
-  `thread`, `thread/participant`, `thread/route`.
+  and the schemas, prompts and default installation of the `transfer`,
+  `assign_task` and `report` tools of `thread/participant`.
   These are the newer v3 infrastructure layers, harness tooling, the
   console/channel frontends, and the Phase 3 hub/skill/memory additions.
 - **Internal** (`internal/...`): no compatibility guarantee; do not import.
@@ -184,16 +186,64 @@ ports and deferred work, including realtime/TUI, SOP and model-context wiring.
   provide real-time, exactly-once or physical-safety guarantees. See
   [embodied contracts](docs/embodied-contracts.md).
 
-- Experimental `thread` lets a cloud participant and an edge participant
-  share one session through an append-only log with one foreground owner,
-  guarded owner/epoch writes, transfer, background tasks and scheduled
-  summaries; its log has no privacy classes. Tested offline with scripted
-  participants. One Coordinator process per log; no live quality, cost or
-  latency claim. `thread/participant` adapts a `UnifiedAgent` or a team
-  master and provides the thread tools. `thread/route` picks each query's
-  owner: three modes, host rules and an optional classifier whose failure
-  or timeout falls back to the mode's default. See
+- **Stable `thread`, `thread/participant` and `thread/route`:** `thread` lets
+  a cloud participant and an edge participant share one session through an
+  append-only log with one foreground owner, guarded owner/epoch writes,
+  transfer, background tasks and scheduled summaries; its log has no privacy
+  classes. One Coordinator process per log (`FileStore` takes no file lock).
+  `thread/participant` adapts a `UnifiedAgent` or a team master and provides
+  the thread tools. `thread/route` picks each query's owner: three modes, host
+  rules and an optional classifier whose failure or timeout falls back to the
+  mode's default. Some exported fields and signatures use types from packages
+  that are not Stable: `event` and `types` in `thread`, `event`, `loop.Hook`
+  and `pipeline.TeamMember` in `thread/participant`, and `classifier` in
+  `thread/route`. Those types keep their own tier, and the API gate does not
+  report their changes for the `thread` packages. See
   [Main Thread](docs/main-thread.md).
+
+- **The `transfer`, `assign_task` and `report` tools of `thread/participant`
+  are still Experimental as the model sees them.** Their descriptions, input
+  schemas and result texts may change in any release. So may the sentence that
+  invites a transfer in `SystemPromptSection` (the function and the
+  `PrepareOptions` method), including whether it is there, and whether the three
+  tools are installed by default. The run that the graduation rests on had them
+  off. Their Go API is Stable: `Host.Transfer`, `Host.Assign` and `Host.Report`,
+  `TransferRequest`, `AssignRequest`, `ReportRequest` and `Brief`, and the
+  tool-name constants. The other thread tools, `publish_artifact`,
+  `thread_read` and the opt-in `event_read`, are Stable with the package. A host
+  that must not depend on the default names its tools in `PrepareOptions.Tools`,
+  or in `TeamConfig.Prepare.Tools` for a team master. The API gate does not see
+  changes to schemas, prompts or defaults.
+
+- **What the Main Thread graduation rests on.** Repository tests run offline
+  with scripted participants. In a live run on 12 new long coding tasks, with
+  only the host switching sides, Main Thread scored 29.1 points of 100 higher
+  [+13.1, +44.2] than a summary handoff at each switch, at 0.92 times its cloud
+  cost [0.76, 1.09]. Scores are the share of hidden tests passed after up to
+  three rounds of compiler errors; brackets are 95% CIs over tasks. The size of
+  the lead is less certain: a session that does not build scores 0, and 7 of
+  Main Thread's 36 sessions and 15 of the handoff's did not. Over the sessions
+  that built, the lead is +17.3 [+10.8, +23.5]. That was computed afterwards and
+  is only an indication. The run used one edge model (`Qwen3.5-4B`, 8K window),
+  one cloud model (`gpt-6-luna`), one workstation and one kind of task. Not
+  shown or not measured:
+  - a lead with the transfer, assign and report tools on, which is the default:
+    two older runs showed none;
+  - that the cost equals the handoff's: the interval above includes 1 and goes
+    up to 1.09, so the run shows no increase but does not prove parity. A run on
+    DeepSeek failed its cost condition at 1.67 times [1.29, 2.06]. That was
+    before #313, and it was not run again;
+  - the effect of responses that stop at their output limit. With model
+    streaming, which is the default, such a response ends the reply with an
+    error, and a user request the edge was answering then moves to the cloud if
+    it is available. The evaluations ran without streaming and let a tool call
+    cut off at the limit fail without ending the reply. The library no longer
+    does that without streaming either (#293). In the run above, 35 of Main
+    Thread's edge responses stopped at the limit, in 17 of its 36 sessions;
+  - `TeamParticipant`, classifier routing, latency on a device and privacy.
+
+  All live evaluations, including those that failed their conditions, are in
+  [Main Thread design](docs/design/main-thread.md#17-evidence).
 
 - The thread seams (`WithForkCapture`, `ForkSnapshot`, `ForkRequest`,
   `ForkResult`, `ForkSummary`, `ApplySummary`, `SummaryApplyOptions`,
@@ -205,8 +255,9 @@ ports and deferred work, including realtime/TUI, SOP and model-context wiring.
   `ThreadSeqOf`, `ThreadSeqMetadataKey`, `ThreadEventInputInjected`,
   `ErrReplyInProgress`, `ErrNoForkSnapshot`, `ErrStaleSnapshot`,
   `MarkHandedOff`, `WithExclusiveTools`, `SubmitExternalResultContext` and
-  `SubmitUserConfirmContext`) are Experimental additions to the Stable-tier
-  `agent` package, and `types.ReplyHandedOff` to `types`. They let a host
+  `SubmitUserConfirmContext`) are Stable opt-in additions to the `agent`
+  package. `types.ReplyHandedOff` is Stable with them, although the rest of
+  `types` is not graded and the API gate does not check it. The seams let a host
   run several agents over one shared log (proposed in
   [issue #117](https://github.com/agentscope-ai/agentscope-go/issues/117))
   and are inert unless used: an agent that never uses them sends the same
@@ -216,7 +267,7 @@ ports and deferred work, including realtime/TUI, SOP and model-context wiring.
   its core finish first. A `ReplyHandedOff` end cannot be swallowed by
   `OnReply` middleware; `TeamRun` treats it as a normal end and the goal
   pipeline as not completed. The loop bridge honors `WithExclusiveTools` per
-  batch but has no handed-off end. Tested offline with scripted models.
+  batch but has no handed-off end.
 
 - `agent.WithPlanAfterLatestInput` is an Experimental addition to the
   `agent` package and changes only where the plan message sits in the model

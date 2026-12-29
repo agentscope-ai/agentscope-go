@@ -16,7 +16,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Thread state seams (EXPERIMENTAL). A host that runs several agents over one
+// Thread state seams. A host that runs several agents over one
 // shared, append-only log (such as the thread package proposed in issue #117)
 // imports log entries into an agent's context, installs summaries other
 // participants wrote and tracks which entries the agent has seen. Everything
@@ -24,17 +24,17 @@ import (
 // before, on the wire and in its checkpoints (which keep their older schema
 // version).
 
-// ThreadSeqMetadataKey (EXPERIMENTAL) is the Msg.Metadata key that carries the
+// ThreadSeqMetadataKey is the Msg.Metadata key that carries the
 // thread seq of an imported thread entry (and of a reply input started
 // WithThreadInput).
 const ThreadSeqMetadataKey = "thread_seq"
 
-// ThreadEventInputInjected (EXPERIMENTAL) names the CustomEvent emitted when
+// ThreadEventInputInjected names the CustomEvent emitted when
 // boundary input (WithBoundaryInput) was applied inside a reply. Data carries
 // {"cursor": uint64, "count": int}.
 const ThreadEventInputInjected = "thread_input_injected"
 
-// PeerSummary (EXPERIMENTAL) is a summary another participant's model wrote
+// PeerSummary is a summary another participant's model wrote
 // for this agent's window. It covers the thread entries with seq <= Through
 // except the Excluded ones.
 type PeerSummary struct {
@@ -44,7 +44,7 @@ type PeerSummary struct {
 	Excluded []uint64 `json:"excluded,omitempty"` // ... except these
 }
 
-// Covers (EXPERIMENTAL) reports whether the summary speaks for the thread
+// Covers reports whether the summary speaks for the thread
 // entry seq.
 func (p *PeerSummary) Covers(seq uint64) bool {
 	if p == nil || seq > p.Through {
@@ -67,7 +67,7 @@ func (p *PeerSummary) clone() *PeerSummary {
 	return &cp
 }
 
-// ThreadSeqOf (EXPERIMENTAL) returns the thread seq stored on m under
+// ThreadSeqOf returns the thread seq stored on m under
 // ThreadSeqMetadataKey. It accepts unsigned and signed integers, float64 (JSON
 // round trips turn a uint64 into float64), json.Number and decimal strings;
 // negative, fractional and out-of-range values are rejected.
@@ -130,7 +130,7 @@ func threadPromptMsgs(agentName string, peer *PeerSummary) []*message.Msg {
 		", covering the shared thread through #"+strconv.FormatUint(peer.Through, 10)+"]:\n"+peer.Text)}
 }
 
-// ThreadUpdate (EXPERIMENTAL) is one atomic change to an agent's thread state.
+// ThreadUpdate is one atomic change to an agent's thread state.
 type ThreadUpdate struct {
 	// Reset clears Context, the agent's own Summary, the read cache, any
 	// pending background precompression and the provider-grounded token
@@ -157,13 +157,13 @@ type ThreadUpdate struct {
 	Cursor uint64
 }
 
-// BoundaryInput (EXPERIMENTAL) supplies thread updates inside a running reply.
+// BoundaryInput supplies thread updates inside a running reply.
 // It is called at every certified StateReason boundary (where no tool call
 // awaits its result) before the model call; a nil update means nothing to
 // apply.
 type BoundaryInput func(ctx context.Context) (*ThreadUpdate, error)
 
-// WithBoundaryInput installs src as the agent's boundary input (EXPERIMENTAL).
+// WithBoundaryInput installs src as the agent's boundary input.
 // Each applied update emits a ThreadEventInputInjected CustomEvent and is
 // persisted before the model call: through the reply-recovery checkpoint when
 // recovery is enabled, otherwise through SaveCheckpoint when a StateSaver is
@@ -176,7 +176,7 @@ func WithBoundaryInput(src BoundaryInput) AgentOption {
 type threadInputKey struct{}
 
 // WithThreadInput marks the input of the reply started with ctx as the thread
-// entry seq (EXPERIMENTAL): the user message the reply appends carries
+// entry seq: the user message the reply appends carries
 // ThreadSeqMetadataKey, and ThreadCursor is raised to seq (never lowered) in
 // the same state update. A resumed reply appends no message, so it ignores
 // the mark. Middleware must wrap, not replace, the reply context for the
@@ -203,7 +203,7 @@ func (a *UnifiedAgent) tagThreadInputLocked(m *message.Msg, seq uint64) {
 	}
 }
 
-// ThreadView (EXPERIMENTAL) is a copy of an agent's thread state.
+// ThreadView is a copy of an agent's thread state.
 type ThreadView struct {
 	Cursor          uint64
 	PeerSummary     *PeerSummary
@@ -235,7 +235,7 @@ type ThreadView struct {
 	CompactAt int
 }
 
-// ThreadView (EXPERIMENTAL) returns a copy of the agent's thread state. It may
+// ThreadView returns a copy of the agent's thread state. It may
 // be called while a reply runs: state is copied under the lock and tokens are
 // counted on the copies afterwards. It runs no middleware (see InputTokens).
 func (a *UnifiedAgent) ThreadView() ThreadView {
@@ -309,7 +309,7 @@ func cloneMsgs(msgs []*message.Msg) []*message.Msg {
 
 // ErrReplyInProgress is wrapped by the error a between-replies operation
 // (ApplyThreadUpdate, ApplySummary, CompactStrict) returns while
-// a reply is still in flight (EXPERIMENTAL): a caller may wait and retry.
+// a reply is still in flight: a caller may wait and retry.
 var ErrReplyInProgress = errors.New("a reply is in progress")
 
 // busyLocked rejects a between-replies operation while the agent is running a
@@ -441,7 +441,7 @@ func holdsToolBlocks(m *message.Msg) bool {
 	return false
 }
 
-// ApplyThreadUpdate applies u between replies (EXPERIMENTAL). It returns an
+// ApplyThreadUpdate applies u between replies. It returns an
 // error and changes nothing while a reply is in flight (its event stream is
 // open or its reply core has not returned yet; a canceled reply's stream can
 // close while the core still waits for a tool), while a Conversation owns the
@@ -557,7 +557,7 @@ const minOwnSummaryTokens = 256
 // 8,192-token window used in the issue #117 experiments round to.
 const threadSummaryAutoNum, threadSummaryAutoDen = 3, 8
 
-// SetThreadSummaryTokens (EXPERIMENTAL) changes
+// SetThreadSummaryTokens changes
 // ContextConfig.ThreadSummaryTokens for what follows: a positive value is the
 // budget, 0 the automatic one, a negative value turns the option off. An own
 // summary over its new share is elided at once. It is safe for concurrent use.
