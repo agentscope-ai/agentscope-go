@@ -33,9 +33,11 @@ import (
 // This deliberately differs from the Python DashScopeASRModel
 // (src/agentscope/asr/_dashscope/_model.py in agentscope-ai/agentscope), which
 // sends input_audio.data and reads output.text through the DashScope SDK for
-// its default qwen-audio-asr model. input_audio is the OpenAI-compatible-mode
+// its default qwen-audio-3.1-asr-flash model. input_audio is the OpenAI-compatible-mode
 // content shape; this client speaks the DashScope-native HTTP contract, whose
-// documented content item is a plain audio string.
+// documented content item is a plain audio string. The core content/response
+// shapes are endpoint-wide; asr_options.language is documented for qwen3-asr
+// (the qwen-audio-asr family uses language_hints/format instead).
 //
 // Live-provider testing has NOT been performed; tests use httptest only.
 
