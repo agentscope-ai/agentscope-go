@@ -231,10 +231,7 @@ var HeuristicSummarizer = SummarizerFunc(func(_ context.Context, prompt string) 
 	if goal == "" {
 		return "", fmt.Errorf("skill: heuristic summarizer found no user turn")
 	}
-	description := goal
-	if len(description) > 200 {
-		description = description[:200]
-	}
+	description := truncateUTF8(goal, 200)
 	var sb strings.Builder
 	sb.WriteString("# Steps\n\n")
 	if len(steps) == 0 {

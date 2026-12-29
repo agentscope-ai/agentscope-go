@@ -944,3 +944,67 @@ func TestExtensionRemove_LegacyRecordWithoutPartitionStillCleans(t *testing.T) {
 		t.Fatalf("legacy record without skill_partition should still clean the same partition: %+v", skills)
 	}
 }
+
+func TestExtensionInstall_SymlinkManifestRejected(t *testing.T) {
+	requireGit(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("git symlink fixtures require unix")
+	}
+	installer, _ := newTestInstaller(t, false)
+	repo := buildExtensionRepo(t, "test-ext", "1.0.0")
+	manifestPath := filepath.Join(repo, ExtensionManifestName)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), ExtensionManifestName)
+	if err := os.WriteFile(outside, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(manifestPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, manifestPath); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "symlinked manifest")
+
+	_, err = installer.Install(context.Background(), repo, "")
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked extension manifest should be rejected with a symlink error, got %v", err)
+	}
+	entries, _ := os.ReadDir(installer.Root)
+	for _, entry := range entries {
+		if entry.Name() == "test-ext" {
+			t.Fatal("bundle should not exist after manifest symlink rejection")
+		}
+	}
+}
+
+func TestReadRepoManifest_SymlinkRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixtures require unix")
+	}
+	repoDir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "manifest.json")
+	valid := []byte(`{"name":"ext","version":"1.0.0","commands":[{"name":"c","path":"commands/c.md"}]}`)
+	if err := os.WriteFile(outside, valid, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repoDir, ExtensionManifestName)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, _, err := readRepoManifest(repoDir); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked manifest should be rejected with a symlink error, got %v", err)
+	}
+}
+
+func TestReadRepoManifest_NotRegularFile(t *testing.T) {
+	repoDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repoDir, ExtensionManifestName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readRepoManifest(repoDir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("directory manifest should be rejected as irregular, got %v", err)
+	}
+}

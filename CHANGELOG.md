@@ -11,6 +11,32 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Team worker dispatch, handler cancellation, and import symlink guards
+
+- `team.RunWorkerLoop` revalidates each assignment against the board right
+  before dispatch: stale snapshot entries are no longer dispatched once a task
+  has been reassigned or completed elsewhere while an earlier handler ran.
+  Execution remains at-least-once, not exactly-once: a handler already in
+  flight when its task is reassigned can still run to completion under both
+  assignees, and the board rejects the stale completion report.
+- Worker-loop handlers receive a context canceled with cause `ErrMemberRemoved`
+  or `ErrBoardClosed` when the member is removed, the team is disbanded, or the
+  board closes, so `RemoveMember`/`Disband` stop in-flight handlers instead of
+  only preventing future dispatches.
+- `skill.ImportClaudePlugin` no longer follows symlinked `skills`, `commands`,
+  or `.claude-plugin` directories out of the plugin: a symlinked or
+  non-directory `skills`/`commands` folder is recorded as a `SkippedItem` while
+  the other kind still imports, and a symlinked `.claude-plugin` manifest
+  directory is a structural error. Behavior change: a regular file at
+  `skills`/`commands` is now skipped (`SkippedItem`) instead of aborting the
+  whole import.
+- The hub installer now runs the `extension.json` manifest itself through the
+  component-wise symlink guard and requires a regular file, so a symlinked
+  manifest cannot read content from outside the clone. A missing manifest now
+  reports `hub: stat extension path` (still wrapping `fs.ErrNotExist`).
+- `skill.HeuristicSummarizer` truncates descriptions at a UTF-8 rune boundary
+  instead of splitting a multibyte rune at byte 200.
+
 ### Added — Plan mode, goal lifecycle, classifier-assisted permission, and working memory
 
 - `permission` mode switching (`Engine.Mode`/`SetMode`/`CompareAndSwapMode`) and a

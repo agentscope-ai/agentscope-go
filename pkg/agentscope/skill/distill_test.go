@@ -286,3 +286,26 @@ func TestDistill_TruncationKeepsUTF8Valid(t *testing.T) {
 		t.Fatal("oversized multibyte turn should be truncated")
 	}
 }
+
+func TestHeuristicSummarizer_DescriptionTruncationKeepsUTF8Valid(t *testing.T) {
+	distiller, err := NewDistiller(HeuristicSummarizer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal := strings.Repeat("测", 100) // 300 bytes: a 200-byte cut splits a rune.
+	draft, err := distiller.Distill(context.Background(), DistillRequest{Turns: []Turn{
+		{Role: "user", Name: "alice", Text: goal},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(draft.Description) {
+		t.Fatal("description contains invalid UTF-8")
+	}
+	if strings.ContainsRune(draft.Description, utf8.RuneError) {
+		t.Fatal("description truncation produced a replacement rune")
+	}
+	if want := strings.Repeat("测", 66); draft.Description != want {
+		t.Fatalf("description should be cut at the last whole rune (198 bytes), got %d bytes", len(draft.Description))
+	}
+}

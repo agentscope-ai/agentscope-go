@@ -70,16 +70,28 @@ func CommandDraft(name string, data []byte) (*Draft, error) {
 // partition: skills/*/SKILL.md directories are copied with AddDir (unknown
 // frontmatter keys are ignored by the parser), and commands/*.md files are
 // converted to skills. Structural failures (missing manifest, unreadable
-// plugin) return an error; per-item failures are recorded in Skipped.
+// plugin, a symlinked .claude-plugin directory) return an error; per-item
+// failures are recorded in Skipped.
 //
-// Symlinked entries and skill trees containing symlinks or irregular files are
-// skipped, never followed. The source directory is caller-owned; checks and
-// copies are not atomic against concurrent modification of the source.
+// Symlinked entries (including the commands and skills folders themselves)
+// and skill trees containing symlinks or irregular files are skipped, never
+// followed. The source directory is caller-owned; checks and copies are not
+// atomic against concurrent modification of the source.
 func ImportClaudePlugin(store *Store, agentID, pluginDir string) (*ImportReport, error) {
 	if store == nil {
 		return nil, fmt.Errorf("%w: store is required", ErrInvalidInput)
 	}
-	manifestPath := filepath.Join(pluginDir, ".claude-plugin", "plugin.json")
+	// Lstat the manifest directory too: Lstat of plugin.json alone would
+	// still follow a symlinked .claude-plugin directory out of the plugin.
+	manifestDir := filepath.Join(pluginDir, ".claude-plugin")
+	dirInfo, err := os.Lstat(manifestDir)
+	if err != nil {
+		return nil, fmt.Errorf("skill: read plugin manifest: %w", err)
+	}
+	if !dirInfo.IsDir() {
+		return nil, fmt.Errorf("skill: plugin manifest dir is not a regular directory: %s", manifestDir)
+	}
+	manifestPath := filepath.Join(manifestDir, "plugin.json")
 	info, err := os.Lstat(manifestPath)
 	if err != nil {
 		return nil, fmt.Errorf("skill: read plugin manifest: %w", err)
@@ -111,6 +123,19 @@ func ImportClaudePlugin(store *Store, agentID, pluginDir string) (*ImportReport,
 
 func importClaudeSkills(store *Store, agentID, pluginDir string, report *ImportReport) error {
 	skillsDir := filepath.Join(pluginDir, "skills")
+	// Lstat before ReadDir: ReadDir would follow a symlinked skills folder
+	// and import content from outside the plugin.
+	info, err := os.Lstat(skillsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("skill: read plugin skills dir: %w", err)
+	}
+	if !info.IsDir() {
+		report.Skipped = append(report.Skipped, SkippedItem{Path: "skills", Reason: "not a regular directory"})
+		return nil
+	}
 	entries, err := os.ReadDir(skillsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -150,6 +175,19 @@ func importClaudeSkills(store *Store, agentID, pluginDir string, report *ImportR
 
 func importClaudeCommands(store *Store, agentID, pluginDir string, report *ImportReport) error {
 	commandsDir := filepath.Join(pluginDir, "commands")
+	// Lstat before ReadDir: ReadDir would follow a symlinked commands folder
+	// and import content from outside the plugin.
+	info, err := os.Lstat(commandsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("skill: read plugin commands dir: %w", err)
+	}
+	if !info.IsDir() {
+		report.Skipped = append(report.Skipped, SkippedItem{Path: "commands", Reason: "not a regular directory"})
+		return nil
+	}
 	entries, err := os.ReadDir(commandsDir)
 	if err != nil {
 		if os.IsNotExist(err) {

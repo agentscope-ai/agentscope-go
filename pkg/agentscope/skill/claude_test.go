@@ -189,3 +189,206 @@ func TestCommandDraft(t *testing.T) {
 		t.Fatalf("bad frontmatter: want ErrInvalidInput, got %v", err)
 	}
 }
+
+func TestImportClaudePlugin_SymlinkedCommandsDirSkipped(t *testing.T) {
+	store := NewStore(t.TempDir())
+	pluginDir := buildClaudePlugin(t)
+	if err := os.RemoveAll(filepath.Join(pluginDir, "commands")); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "diary.md"), []byte("PRIVATE DIARY ENTRY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(pluginDir, "commands")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	report, err := ImportClaudePlugin(store, "agent-1", pluginDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range report.Imported {
+		if item.Kind == "command" {
+			t.Fatalf("symlinked commands dir was imported: %+v", item)
+		}
+	}
+	skipped := false
+	for _, item := range report.Skipped {
+		if item.Path == "commands" {
+			skipped = true
+		}
+	}
+	if !skipped {
+		t.Fatalf("symlinked commands dir should be recorded as skipped: %+v", report)
+	}
+	// The regular skills dir still imports.
+	if len(report.Imported) != 1 || report.Imported[0].Kind != "skill" {
+		t.Fatalf("regular skills should still import: %+v", report)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sk := range skills {
+		if strings.Contains(sk.Markdown, "PRIVATE DIARY") {
+			t.Fatal("external content was imported through the symlinked commands dir")
+		}
+	}
+}
+
+func TestImportClaudePlugin_SymlinkedSkillsDirSkipped(t *testing.T) {
+	store := NewStore(t.TempDir())
+	pluginDir := buildClaudePlugin(t)
+	if err := os.RemoveAll(filepath.Join(pluginDir, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	leak := filepath.Join(outside, "leak")
+	if err := os.MkdirAll(leak, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leak, "SKILL.md"), []byte("---\nname: leak\ndescription: leaked\n---\n\nSECRET CONTENT\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(pluginDir, "skills")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	report, err := ImportClaudePlugin(store, "agent-1", pluginDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range report.Imported {
+		if item.Kind == "skill" {
+			t.Fatalf("symlinked skills dir was imported: %+v", item)
+		}
+	}
+	skipped := false
+	for _, item := range report.Skipped {
+		if item.Path == "skills" {
+			skipped = true
+		}
+	}
+	if !skipped {
+		t.Fatalf("symlinked skills dir should be recorded as skipped: %+v", report)
+	}
+	// The regular commands dir still imports (deploy + plain).
+	if len(report.Imported) != 2 {
+		t.Fatalf("regular commands should still import: %+v", report)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sk := range skills {
+		if strings.Contains(sk.Markdown, "SECRET") {
+			t.Fatal("external content was imported through the symlinked skills dir")
+		}
+	}
+}
+
+func TestImportClaudePlugin_SymlinkedManifestDirRejected(t *testing.T) {
+	store := NewStore(t.TempDir())
+	pluginDir := buildClaudePlugin(t)
+	if err := os.RemoveAll(filepath.Join(pluginDir, ".claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	manifest := `{"name":"claude-kit","description":"test plugin","version":"0.1.0"}`
+	if err := os.WriteFile(filepath.Join(outside, "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(pluginDir, ".claude-plugin")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := ImportClaudePlugin(store, "agent-1", pluginDir); err == nil || !strings.Contains(err.Error(), "not a regular directory") {
+		t.Fatalf("symlinked .claude-plugin dir should be rejected, got %v", err)
+	}
+	skills, err := store.List("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 0 {
+		t.Fatalf("nothing should import through a symlinked manifest dir: %+v", skills)
+	}
+}
+
+func TestImportClaudePlugin_RegularFileKindDirsSkipped(t *testing.T) {
+	store := NewStore(t.TempDir())
+	pluginDir := buildClaudePlugin(t)
+	for _, kind := range []string{"commands", "skills"} {
+		if err := os.RemoveAll(filepath.Join(pluginDir, kind)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pluginDir, kind), []byte("not a directory"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := ImportClaudePlugin(store, "agent-1", pluginDir)
+	if err != nil {
+		t.Fatalf("regular-file kind dirs should be skipped, not abort the import: %v", err)
+	}
+	if len(report.Imported) != 0 {
+		t.Fatalf("nothing should import: %+v", report)
+	}
+	skipped := make(map[string]bool)
+	for _, item := range report.Skipped {
+		skipped[item.Path] = true
+	}
+	if !skipped["commands"] || !skipped["skills"] {
+		t.Fatalf("both kind dirs should be recorded as skipped: %+v", report)
+	}
+}
+
+func TestImportClaudePlugin_ManifestOnlyPlugin(t *testing.T) {
+	store := NewStore(t.TempDir())
+	pluginDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"bare-kit","description":"no components","version":"0.1.0"}`
+	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, err := ImportClaudePlugin(store, "agent-1", pluginDir)
+	if err != nil {
+		t.Fatalf("absent skills/commands dirs should not error: %v", err)
+	}
+	if report.Plugin != "bare-kit" || len(report.Imported) != 0 || len(report.Skipped) != 0 {
+		t.Fatalf("unexpected report for manifest-only plugin: %+v", report)
+	}
+}
+
+func TestImportClaudePlugin_MissingManifestFile(t *testing.T) {
+	store := NewStore(t.TempDir())
+	pluginDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportClaudePlugin(store, "agent-1", pluginDir); err == nil || !strings.Contains(err.Error(), "read plugin manifest") {
+		t.Fatalf("missing plugin.json should fail with a manifest read error, got %v", err)
+	}
+}
+
+func TestImportClaudePlugin_KindDirLstatError(t *testing.T) {
+	store := NewStore(t.TempDir())
+	fileAsPluginDir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(fileAsPluginDir, []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		kind string
+		fn   func(*Store, string, string, *ImportReport) error
+	}{
+		{kind: "skills", fn: importClaudeSkills},
+		{kind: "commands", fn: importClaudeCommands},
+	} {
+		report := &ImportReport{}
+		err := tc.fn(store, "agent-1", fileAsPluginDir, report)
+		if err == nil || !strings.Contains(err.Error(), "read plugin "+tc.kind+" dir") {
+			t.Fatalf("%s: want a read error for a non-directory parent, got %v", tc.kind, err)
+		}
+		if len(report.Skipped) != 0 {
+			t.Fatalf("%s: a structural read error should not record skips: %+v", tc.kind, report)
+		}
+	}
+}

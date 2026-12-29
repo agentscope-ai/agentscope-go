@@ -717,3 +717,211 @@ func TestRunLeaderLoop_DisbandBeforeBoardCaptureDoesNotDispatchToNewBoard(t *tes
 		t.Fatalf("old leader dispatched onto the recreated board: %+v", task)
 	}
 }
+
+func TestRunWorkerLoop_StaleSnapshotDoesNotRerunReassignedTask(t *testing.T) {
+	tm := NewTeam("alpha", "desc", "leader")
+	for _, name := range []string{"amy", "bob"} {
+		if _, err := tm.AddMember(name, "w"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := tm.AddTask("leader", "first", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := tm.AddTask("leader", "second", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if _, err := tm.AssignTask("leader", id, "amy"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var secondRuns atomic.Int32
+	cancelWorker, workerErr := startLoop(t, func(ctx context.Context) error {
+		return RunWorkerLoop(ctx, tm, "amy", func(_ context.Context, task Task) (string, error) {
+			switch task.ID {
+			case first.ID:
+				close(started)
+				<-release
+				return "first done", nil
+			case second.ID:
+				secondRuns.Add(1)
+				return "amy ran the reassigned task", nil
+			default:
+				return "barrier done", nil
+			}
+		})
+	})
+	defer cancelWorker()
+	<-started
+
+	// While amy is busy with the first task, the leader reassigns the second
+	// task to bob and bob completes it. Amy's scan snapshot still lists the
+	// second task as assigned to her at the old version.
+	if _, err := tm.AssignTask("leader", second.ID, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.CompleteTask("bob", second.ID, "bob done"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	waitForCondition(t, 5*time.Second, func() bool {
+		current, ok := tm.Board().Get(first.ID)
+		return ok && current.Status == TaskCompleted
+	})
+
+	// A third task assigned to amy is dispatched by a later scan of the same
+	// loop goroutine, so its completion proves the stale second-task slot was
+	// already passed.
+	barrier, err := tm.AddTask("leader", "barrier", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.AssignTask("leader", barrier.ID, "amy"); err != nil {
+		t.Fatal(err)
+	}
+	waitForCondition(t, 5*time.Second, func() bool {
+		current, ok := tm.Board().Get(barrier.ID)
+		return ok && current.Status == TaskCompleted
+	})
+	if runs := secondRuns.Load(); runs != 0 {
+		t.Fatalf("reassigned task ran %d times for the old assignee, want 0", runs)
+	}
+	current, ok := tm.Board().Get(second.ID)
+	if !ok || current.Result != "bob done" || current.Assignee != "bob" {
+		t.Fatalf("second task state was contaminated: %+v", current)
+	}
+	cancelWorker()
+	expectLoopResult(t, workerErr, context.Canceled)
+}
+
+func TestRunWorkerLoop_RemoveMemberCancelsRunningHandler(t *testing.T) {
+	tm := NewTeam("alpha", "desc", "leader")
+	if _, err := tm.AddMember("worker1", "w"); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tm.AddTask("leader", "long running", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.AssignTask("leader", task.ID, "worker1"); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	causes := make(chan error, 1)
+	cancelWorker, workerErr := startLoop(t, func(ctx context.Context) error {
+		return RunWorkerLoop(ctx, tm, "worker1", func(hctx context.Context, _ Task) (string, error) {
+			close(started)
+			<-hctx.Done()
+			causes <- context.Cause(hctx)
+			return "", hctx.Err()
+		})
+	})
+	defer cancelWorker()
+	<-started
+	if err := tm.RemoveMember("worker1"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case cause := <-causes:
+		if !errors.Is(cause, ErrMemberRemoved) {
+			t.Fatalf("handler context cause: want ErrMemberRemoved, got %v", cause)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("running handler context was not canceled after RemoveMember")
+	}
+	select {
+	case err := <-workerErr:
+		if !errors.Is(err, ErrNotMember) && !errors.Is(err, ErrMemberRemoved) {
+			t.Fatalf("loop exit: want removal error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker loop did not exit after RemoveMember")
+	}
+}
+
+func TestRunWorkerLoop_DisbandCancelsRunningHandler(t *testing.T) {
+	tm := NewTeam("alpha", "desc", "leader")
+	if _, err := tm.AddMember("worker1", "w"); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tm.AddTask("leader", "long running", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.AssignTask("leader", task.ID, "worker1"); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	causes := make(chan error, 1)
+	cancelWorker, workerErr := startLoop(t, func(ctx context.Context) error {
+		return RunWorkerLoop(ctx, tm, "worker1", func(hctx context.Context, _ Task) (string, error) {
+			close(started)
+			<-hctx.Done()
+			causes <- context.Cause(hctx)
+			return "", hctx.Err()
+		})
+	})
+	defer cancelWorker()
+	<-started
+	tm.Disband()
+	select {
+	case cause := <-causes:
+		if !errors.Is(cause, ErrMemberRemoved) && !errors.Is(cause, ErrBoardClosed) {
+			t.Fatalf("handler context cause: want removal/closed cause, got %v", cause)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("running handler context was not canceled after Disband")
+	}
+	select {
+	case err := <-workerErr:
+		if !errors.Is(err, ErrNotMember) && !errors.Is(err, ErrMemberRemoved) && !errors.Is(err, ErrBoardClosed) {
+			t.Fatalf("loop exit: want removal/closed error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker loop did not exit after Disband")
+	}
+}
+
+func TestRunWorkerLoop_BoardCloseCancelsRunningHandler(t *testing.T) {
+	tm := NewTeam("alpha", "desc", "leader")
+	if _, err := tm.AddMember("worker1", "w"); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tm.AddTask("leader", "long running", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tm.AssignTask("leader", task.ID, "worker1"); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	causes := make(chan error, 1)
+	cancelWorker, workerErr := startLoop(t, func(ctx context.Context) error {
+		return RunWorkerLoop(ctx, tm, "worker1", func(hctx context.Context, _ Task) (string, error) {
+			close(started)
+			<-hctx.Done()
+			causes <- context.Cause(hctx)
+			return "", hctx.Err()
+		})
+	})
+	defer cancelWorker()
+	<-started
+	if err := tm.Board().Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case cause := <-causes:
+		if !errors.Is(cause, ErrBoardClosed) {
+			t.Fatalf("handler context cause: want ErrBoardClosed, got %v", cause)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("running handler context was not canceled after board Close")
+	}
+	expectLoopResult(t, workerErr, ErrBoardClosed)
+}

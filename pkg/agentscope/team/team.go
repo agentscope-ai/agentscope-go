@@ -72,7 +72,8 @@ func (t *Team) AddMember(name, description string) (*Member, error) {
 	return m, nil
 }
 
-// RemoveMember removes a member from the team.
+// RemoveMember removes a member from the team. A running RunWorkerLoop for
+// the member exits, and its in-flight handler's context is canceled.
 func (t *Team) RemoveMember(name string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -154,7 +155,8 @@ func (t *Team) Broadcast(from, content string) error {
 	return nil
 }
 
-// Disband removes all members and cleans up.
+// Disband removes all members and cleans up. Running worker-loop handlers
+// have their contexts canceled.
 func (t *Team) Disband() {
 	t.mu.Lock()
 	for _, m := range t.members {

@@ -108,7 +108,10 @@ by the skill manager. With no store, the bundle is still self-contained.
 Textual path validation is not enough: a hostile repository can ship
 `commands/x.md` as a symlink to a private file. Before copying any declared
 file, every path component from the repository root is `Lstat`-checked;
-symlinks, `.git` components and non-regular files are rejected.
+symlinks, `.git` components and non-regular files are rejected. The
+`extension.json` manifest itself goes through the same component check and
+must be a regular file, so a symlinked manifest cannot read content from
+outside the clone.
 
 For skill directories the check goes deeper: `skill.CheckRegularTree` walks the
 whole declared subtree with `Lstat` semantics and rejects **any** symlink or
@@ -119,7 +122,10 @@ content into the bundle, a symlinked `SKILL.md` being silently dropped by
 record's frontmatter name being read through a symlink. The hub's bundle copier
 rejects symlinks outright rather than dropping them; `skill.copyDir` keeps its
 existing drop behavior for direct store users. The same guards protect
-`skill.ImportClaudePlugin` (including `Lstat` of `plugin.json` itself).
+`skill.ImportClaudePlugin`: `plugin.json` and its `.claude-plugin` directory
+are `Lstat`-checked (a symlinked manifest directory is a structural error), and
+the `commands` and `skills` folders are `Lstat`-checked before reading, with a
+symlinked folder recorded as skipped, never followed.
 
 ## Lifecycle and concurrency
 

@@ -387,7 +387,21 @@ func writeExtensionRecord(bundleDir string, record *InstalledExtension) error {
 }
 
 func readRepoManifest(repoDir string) (*ExtensionManifest, []byte, error) {
-	data, err := os.ReadFile(filepath.Join(repoDir, ExtensionManifestName))
+	// The manifest gets the same symlink guard as declared files: os.ReadFile
+	// would follow an extension.json symlink out of the clone (a link to an
+	// endless device such as /dev/zero would exhaust memory).
+	path, err := safeRepoPath(repoDir, ExtensionManifestName)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("hub: read extension manifest: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("hub: extension manifest is not a regular file: %s", path)
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("hub: read extension manifest: %w", err)
 	}

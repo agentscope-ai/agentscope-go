@@ -187,9 +187,21 @@ func RunLeaderLoop(ctx context.Context, t *Team, policy AssignPolicy) error {
 
 // RunWorkerLoop runs tasks assigned to one member: it discovers assignments on
 // the board (no inbox parsing), calls handler once per assignment generation,
-// then reports completion or failure. Only one worker loop may run per member
-// (ErrLoopRunning). The loop exits with ErrMemberRemoved when the member is
-// removed, ErrBoardClosed when the board closes, or ctx.Err() on cancellation.
+// then reports completion or failure. Assignments are revalidated against the
+// board right before dispatch: stale snapshot entries (tasks reassigned or
+// completed elsewhere while an earlier handler ran) are no longer dispatched.
+// Execution is at-least-once, not exactly-once. A task already dispatched
+// before a reassignment can still run to completion under both assignees,
+// because handlers run outside the board's writer; the board rejects the
+// stale report. A handler result may also be discarded when the member leaves
+// or the board closes mid-flight, and the task may run again under a new
+// assignment. The handler receives a context canceled when the member is
+// removed or the board closes, with cause ErrMemberRemoved or ErrBoardClosed;
+// when Disband closes both, either cause may surface (precedence is resolved
+// after the handler returns, not in the watcher). Only one worker loop may run
+// per member (ErrLoopRunning). The loop exits with ErrMemberRemoved when the
+// member is removed (ErrNotMember when removal is observed after a handler
+// returns), ErrBoardClosed when the board closes, or ctx.Err() on cancellation.
 // A completion error other than membership means the task was reassigned or
 // finished elsewhere; it is reconsidered only when the board next changes.
 // Reassigning a task to the same member while its handler is in flight lets the
@@ -228,6 +240,22 @@ func RunWorkerLoop(ctx context.Context, t *Team, member string, handler TaskHand
 	}()
 
 	memberDone := memberObj.done
+	// Cancel the handler context when the member is removed or the board
+	// closes, so a running handler stops instead of outliving its membership.
+	// When Disband closes both channels either cause may win; the loop checks
+	// membership before the cause after the handler returns. The watcher
+	// exits with the loop: cancelHandler closes handlerCtx.Done().
+	handlerCtx, cancelHandler := context.WithCancelCause(ctx)
+	defer cancelHandler(nil)
+	go func() {
+		select {
+		case <-memberDone:
+			cancelHandler(ErrMemberRemoved)
+		case <-board.Done():
+			cancelHandler(ErrBoardClosed)
+		case <-handlerCtx.Done():
+		}
+	}()
 	type assignmentKey struct {
 		id      string
 		version int
@@ -246,13 +274,25 @@ func RunWorkerLoop(ctx context.Context, t *Team, member string, handler TaskHand
 			if seen[key] {
 				continue
 			}
+			// The snapshot was read before earlier handler calls in this scan;
+			// a long-running handler lets later entries go stale. Re-read right
+			// before dispatch and skip assignments that changed meanwhile. The
+			// board publishes each write before replying to its caller, so a
+			// reassignment or completion that already returned is visible here.
+			current, ok := board.Get(task.ID)
+			if !ok || current.Status != TaskAssigned || current.Assignee != member || current.Version != task.Version {
+				continue
+			}
 			seen[key] = true
-			result, err := handler(ctx, task)
+			result, err := handler(handlerCtx, task)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if memberErr := t.requireMember(member); memberErr != nil {
 				return memberErr
+			}
+			if cause := context.Cause(handlerCtx); cause != nil {
+				return cause
 			}
 			var reportErr error
 			if err != nil {
