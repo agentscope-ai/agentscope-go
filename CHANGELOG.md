@@ -11,6 +11,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Durable local tool approvals
+
+- `agent.WithDurableApprovals` and `ResumeInterrupt` let a host answer a
+  saved approval by ID after a restart using `storage.NewInterruptFileSaver`.
+  See [durable local approvals](docs/reply-recovery.md#durable-local-approvals).
+
 ### Added — Embedded-JS workflows and model arena
 
 - `workflow` embeds JS via goja (pure Go) with agent fan-out, a budget bridge,

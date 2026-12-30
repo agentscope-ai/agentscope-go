@@ -43,6 +43,7 @@ func (a *UnifiedAgent) ResumeReplyStream(ctx context.Context) (<-chan event.Even
 
 type recoveryKey struct{}
 type replyRecoveryRun struct {
+	durable   *durableRun
 	mu        sync.Mutex
 	cancel    context.CancelFunc
 	started   bool
@@ -117,7 +118,7 @@ func (r *replyRecoveryRun) snapshot() *ReplyRecoveryState {
 	defer r.mu.Unlock()
 	return &ReplyRecoveryState{Version: 1, ReplyID: r.id, Active: !r.completed, NextIteration: r.next, Budgets: *middleware.SnapshotReplyBudgets(r.budgetCtx)}
 }
-func (a *UnifiedAgent) beginRecovery(ctx context.Context, resume bool) (context.Context, *replyRecoveryRun, error) {
+func (a *UnifiedAgent) beginRecovery(ctx context.Context, resume bool, answer *interruptAnswer) (context.Context, *replyRecoveryRun, error) {
 	a.mu.Lock()
 	a.invalidateRetentionLocked()
 	defer a.mu.Unlock()
@@ -125,6 +126,9 @@ func (a *UnifiedAgent) beginRecovery(ctx context.Context, resume bool) (context.
 		return nil, nil, fmt.Errorf("agent: reply recovery requires a StateSaver")
 	}
 	if a.activeRecovery != nil {
+		if a.durableApprovals {
+			return nil, nil, ErrInterruptConflict
+		}
 		return nil, nil, fmt.Errorf("agent: a recoverable reply is already running")
 	}
 	// Opt-in recovery takes ownership of nested state rather than retaining the
@@ -138,6 +142,12 @@ func (a *UnifiedAgent) beginRecovery(ctx context.Context, resume bool) (context.
 		return nil, nil, err
 	}
 	run := &replyRecoveryRun{resume: resume}
+	if a.durableApprovals {
+		run.durable, err = a.loadDurable(ctx, &owned, resume, answer)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	var budgets *middleware.ReplyBudgetSnapshot
 	if resume {
 		snapshot := owned.ReplyRecovery
@@ -205,7 +215,7 @@ func (a *UnifiedAgent) checkpointBoundary(ctx context.Context) error {
 		a.Checkpoint(ctx)
 		return nil
 	}
-	err := a.SaveCheckpoint(ctx)
+	err := a.saveCheckpoint(ctx, nil, false)
 	if err != nil {
 		if run := recoveryRun(ctx); run != nil {
 			run.fail(err)
@@ -227,6 +237,10 @@ func (a *UnifiedAgent) acceptRecoveryEnd(ctx context.Context, end *event.ReplyEn
 				logging.Warn("completed checkpoint history not saved", "err", err)
 			}
 		}
+		return *end
+	}
+	// A synthetic middleware end must not close an unconsumed interrupt.
+	if run.durable != nil && run.err() == nil && (!run.durable.terminal.CompareAndSwap(true, false) || run.durable.parked.Load()) {
 		return *end
 	}
 	if run.err() == nil {

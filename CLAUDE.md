@@ -154,6 +154,11 @@ snapshot under a new session ID (context, summary, plan and permission grants;
 reply ID and recovery counters cleared). It is a between-replies operation and
 requires a `StateSaver`; run the branch via `LoadCheckpoint` + `WithState`.
 
+Durable local approvals use [durable_approval.go](pkg/agentscope/agent/durable_approval.go)
+and [durable_dispatch.go](pkg/agentscope/agent/durable_dispatch.go).
+Keep version comparisons, dispatch and result persistence inside the
+`InterruptSaver` session lock. Publish buffered results after release.
+
 Completed-reply history is an independent opt-in via `CheckpointHistorySaver`.
 Its fresh-session fork stores transcript data only and never restores
 historical permission or runnable call state. See

@@ -249,7 +249,7 @@ enlaces al mismo catálogo.
 | Modelos y herramientas | [Proveedores](docs/model-providers.md) · [Herramientas](docs/tools.md) |
 | Middleware y memoria | [Middleware](docs/middleware.md) |
 | Sesión compartida nube-edge | [Registro, Coordinator, participantes y enrutamiento de Main Thread](docs/main-thread.md) · [Diseño](docs/design/main-thread.md) |
-| Despliegue de aplicaciones | [Despliegue](docs/deployment.md) · [Límites de ejecución y sesiones](docs/adversarial-hardening.md) |
+| Despliegue de aplicaciones | [Despliegue](docs/deployment.md) · [Límites de ejecución y sesiones](docs/adversarial-hardening.md) · [Aprobaciones persistentes](docs/reply-recovery.md#durable-local-approvals) |
 | Tareas de texto controladas | [Ejecución fija](docs/managed-task.md) · [Enrutamiento](docs/managed-routing.md) · [Evaluación](docs/managed-routing-evaluation.md) |
 | Clasificación probabilística | [Contratos y registro de intentos](docs/classifier.md) · [Adaptador Bailian](docs/bailian.md) |
 | Runtime y evaluación | [Funciones del runtime](docs/go-exclusive.md) · [Pruebas de carga](docs/benchmarks.md) · [Código de replay y evaluación](pkg/agentscope/replay/) |

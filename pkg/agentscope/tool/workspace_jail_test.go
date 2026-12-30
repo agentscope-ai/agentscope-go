@@ -10,6 +10,21 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
 
+func TestWithoutWorkspaceGrants(t *testing.T) {
+	root, grant := t.TempDir(), t.TempDir()
+	ctx := WithWorkspaceGrants(WithWorkspaceRoot(t.Context(), root), []string{grant})
+	path := filepath.Join(grant, "local")
+	if _, err := resolvePath(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolvePath(WithoutWorkspaceGrants(ctx), path); err == nil {
+		t.Fatal("old grant survived")
+	}
+	if _, err := resolvePath(WithoutWorkspaceGrants(ctx), filepath.Join(root, "local")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestResolvePath_JailConfinesToRoot(t *testing.T) {
 	root := t.TempDir()
 	ctx := WithWorkspaceRoot(context.Background(), root)
