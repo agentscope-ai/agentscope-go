@@ -3,8 +3,8 @@ name: Labeler
 on:
   issues:
     types: [opened, edited]
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  schedule:
+    - cron: '17 * * * *'
 
 permissions: read-all
 
@@ -46,14 +46,27 @@ jobs:
             });
             core.info(`Applied labels: ${matched.join(', ')}`);
 
-  # Path-based labels for PRs. pull_request_target runs the base-branch
-  # workflow, so fork PRs get labels without exposing secrets or running
-  # fork code; actions/labeler reads .github/labeler.yml from the base ref.
+  # Scheduled runs use the default branch and can label fork PRs without
+  # checking out PR code or requiring a pull_request_target policy exception.
   pr-labels:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
+      - name: List open pull requests
+        id: open
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              ...context.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            core.setOutput('numbers', pulls.map(pr => pr.number).join('\n'));
+      - if: steps.open.outputs.numbers != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7
+        with:
+          pr-number: ${{ steps.open.outputs.numbers }}

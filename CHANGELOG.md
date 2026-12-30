@@ -11,6 +11,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — Queued workflow fan-out budget enforcement
+
+- `workflow`: `budgetAgent.Reply` now checks `BudgetTracker.Exceeded()` after
+  acquiring a `MaxConcurrency` slot and before calling `AddTurn` /
+  `AcquireAgent`, so queued fan-out agents fail with `ErrBudgetExceeded` once
+  `MaxTokens` or `MaxDuration` is reached or exceeded instead of bypassing
+  the limit.
+
 ### Added — Durable local tool approvals
 
 - `agent.WithDurableApprovals` and `ResumeInterrupt` let a host answer a

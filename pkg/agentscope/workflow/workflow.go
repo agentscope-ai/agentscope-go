@@ -563,6 +563,9 @@ func (b *budgetAgent) Reply(ctx context.Context, args ...any) (*message.Msg, err
 			return nil, ctx.Err()
 		}
 	}
+	if b.tracker.Exceeded() {
+		return nil, agenterrors.ErrBudgetExceeded
+	}
 	if err := b.tracker.AddTurn(); err != nil {
 		return nil, err
 	}
