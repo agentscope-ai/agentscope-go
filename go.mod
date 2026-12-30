@@ -4,6 +4,7 @@ go 1.26.12
 
 require (
 	github.com/Detective-XH/gopdf v0.8.7
+	github.com/coder/websocket v1.8.17
 	github.com/eclipse/paho.mqtt.golang v1.5.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0
