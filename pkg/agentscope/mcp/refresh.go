@@ -52,8 +52,8 @@ type ToolkitRefresher struct {
 // NewToolkitRefresher loads the client's tools into toolkit under group (empty
 // defaults to "mcp") and, if the client supports it, starts a background watch
 // for tools/list_changed. The passed ctx governs the initial load only; the
-// watch lives until Close. opts filter tools and set a per-tool execution
-// timeout, exactly as NewMCPToolkit.
+// watch lives until Close. The same options as NewMCPToolkit apply on every
+// refresh.
 func NewToolkitRefresher(ctx context.Context, client Client, toolkit *tool.Toolkit, group string, opts ...MCPToolkitOption) (*ToolkitRefresher, error) {
 	if client == nil {
 		return nil, fmt.Errorf("mcp refresh: nil client")
@@ -166,8 +166,7 @@ func (r *ToolkitRefresher) watch(ctx context.Context, changed <-chan struct{}) {
 	}
 }
 
-// buildMCPTools converts schemas to MCP-backed tools, applying the same sorting
-// and enable/disable filtering as NewMCPToolkit.
+// buildMCPTools applies the same options on initial discovery and refresh.
 func buildMCPTools(client Client, schemas []model.ToolSchema, cfg mcpToolkitConfig) []tool.Tool {
 	sorted := slices.Clone(schemas)
 	slices.SortStableFunc(sorted, func(a, b model.ToolSchema) int {
@@ -182,7 +181,11 @@ func buildMCPTools(client Client, schemas []model.ToolSchema, cfg mcpToolkitConf
 		if cfg.executionTimeout > 0 {
 			mcpTool.executionTimeout = cfg.executionTimeout
 		}
-		tools = append(tools, mcpTool)
+		if stdio, ok := client.(*StdioClient); ok && cfg.stdioProgress {
+			tools = append(tools, &stdioProgressTool{MCPTool: mcpTool, stdio: stdio})
+		} else {
+			tools = append(tools, mcpTool)
+		}
 	}
 	return tools
 }

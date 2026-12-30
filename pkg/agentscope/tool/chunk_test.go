@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/mcpprogress"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
 
@@ -49,6 +50,28 @@ func TestWrapNonStreamingTool(t *testing.T) {
 	}
 	if text != "hello streamed" {
 		t.Fatalf("text = %q, want %q", text, "hello streamed")
+	}
+}
+
+func TestCollectStreamKeepsOrdinaryMetadataAcrossMCPProgress(t *testing.T) {
+	// An unrelated tool may already use the same string key.
+	ordinary := map[string]any{"mcp_progress": "audit", "other": 42}
+	ch := make(chan ToolChunk, 3)
+	ch <- ToolChunk{Metadata: ordinary}
+	ch <- ToolChunk{Metadata: map[string]any{mcpprogress.Name: mcpprogress.Update{Progress: 1}}}
+	ch <- ToolChunk{IsFinal: true, State: message.ToolResultSuccess}
+	close(ch)
+	if got := CollectStream(ch).Metadata; !reflect.DeepEqual(got, ordinary) {
+		t.Fatalf("collected metadata = %v, want %v", got, ordinary)
+	}
+	// A decorator can attach additional metadata to an update.
+	mixed := map[string]any{mcpprogress.Name: mcpprogress.Update{Progress: 2}, "audit": 42}
+	ch = make(chan ToolChunk, 2)
+	ch <- ToolChunk{Metadata: mixed}
+	ch <- ToolChunk{IsFinal: true, State: message.ToolResultSuccess}
+	close(ch)
+	if got := CollectStream(ch).Metadata; !reflect.DeepEqual(got, map[string]any{"audit": 42}) || len(mixed) != 2 {
+		t.Fatalf("collected metadata = %v, original = %v", got, mixed)
 	}
 }
 

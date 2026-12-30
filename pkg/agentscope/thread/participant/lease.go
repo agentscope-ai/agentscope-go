@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/mcpprogress"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/thread"
@@ -44,7 +45,16 @@ func Leased(t tool.Tool, leases *thread.Leases, holder string, ttl time.Duration
 	case streaming && compound:
 		return &leasedStreamingCompound{leasedStreaming{base, st}, cm}
 	case streaming:
-		return &leasedStreaming{base, st}
+		wrapped := &leasedStreaming{base, st}
+		// Stdio progress tools need the validated Execute path so the
+		// agent still delivers their final text and holds the lease.
+		if source, ok := t.(mcpprogress.Source); ok {
+			return &struct {
+				*leasedStreaming
+				mcpprogress.Source
+			}{wrapped, source}
+		}
+		return wrapped
 	case compound:
 		return &leasedCompound{base, cm}
 	default:

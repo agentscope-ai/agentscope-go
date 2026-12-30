@@ -18,6 +18,7 @@ import (
 	agenterrors "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/errors"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/confirmation"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/mcpprogress"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/runctx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/truncated"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/logging"
@@ -1963,7 +1964,10 @@ func (a *UnifiedAgent) executeTool(
 	actingHandler middleware.ActingHandler,
 ) toolOutcome {
 	t := a.toolkit.Get(tc.Name)
-	if st, ok := t.(tool.StreamingTool); ok {
+	// MCP streams updates only. Keep the normal acting handler so schema
+	// validation, middleware and the single final response are unchanged.
+	source, progress := t.(mcpprogress.Source)
+	if st, ok := t.(tool.StreamingTool); ok && !progress {
 		var streamed toolOutcome
 		core := func(coreCtx context.Context, _ *middleware.ActingInput) (*tool.ToolResponse, error) {
 			streamed = a.executeStreamingTool(coreCtx, ch, replyID, tc, st)
@@ -1979,7 +1983,17 @@ func (a *UnifiedAgent) executeTool(
 		return streamed
 	}
 
-	toolResp, execErr := actingHandler(ctx, &middleware.ActingInput{
+	actingCtx := ctx
+	if progress && ch != nil {
+		callID := tc.ID
+		emit(ctx, ch, event.NewToolResultStartEvent(replyID, callID, tc.Name))
+		listenCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		actingCtx = source.WithMCPProgress(listenCtx, func(p mcpprogress.Update) {
+			emitMCPProgress(listenCtx, ch, replyID, callID, p)
+		})
+	}
+	toolResp, execErr := actingHandler(actingCtx, &middleware.ActingInput{
 		AgentName: a.name,
 		ToolCall:  *tc,
 	})
@@ -2026,11 +2040,25 @@ func (a *UnifiedAgent) executeTool(
 		ch != nil && a.engine != nil && ctx.Value(escapeRetriedKey{}) == nil {
 		return a.handleWorkspaceEscape(ctx, ch, replyID, tc, actingHandler, esc, outputText)
 	}
-	outcome := a.emitToolResultWithExtra(ctx, ch, replyID, tc, resultState, outputText, extra, toolMeta)
+	if !progress {
+		emit(ctx, ch, event.NewToolResultStartEvent(replyID, tc.ID, tc.Name))
+	}
+	outcome := finishToolResult(ctx, ch, replyID, tc, resultState, outputText, extra, toolMeta)
 	// update_plan surfaces a plan_updated custom event so hosts can render
 	// the tracker live; the metadata marker travels with the tool response.
 	emitPlanUpdateIfPresent(ctx, ch, replyID, resultState, toolMeta)
 	return outcome
+}
+
+func emitMCPProgress(ctx context.Context, ch chan<- event.Event, replyID, callID string, p mcpprogress.Update) {
+	if ch == nil || ctx.Err() != nil {
+		return
+	}
+	value := map[string]any{"tool_call_id": callID, "progress": p.Progress}
+	if p.Total != nil {
+		value["total"] = *p.Total
+	}
+	emit(ctx, ch, event.NewCustomEvent(replyID, mcpprogress.Name, value))
 }
 
 // executeStreamingTool runs a StreamingTool and emits incremental events.
@@ -2061,10 +2089,15 @@ func (a *UnifiedAgent) executeStreamingTool(
 	var finalMeta map[string]any
 
 	for chunk := range streamCh {
+		// A decorator may expose only the underlying StreamingTool.
+		meta, p, ok := mcpprogress.Split(chunk.Metadata)
+		if ok && !chunk.IsFinal {
+			emitMCPProgress(ctx, ch, replyID, tc.ID, p)
+		}
 		// Last non-nil metadata wins, including payloads sent before the final
 		// chunk. This matches tool.CollectStream.
-		if chunk.Metadata != nil {
-			finalMeta = chunk.Metadata
+		if meta != nil {
+			finalMeta = meta
 		}
 		if chunk.IsFinal {
 			finalState = chunk.State
@@ -2142,6 +2175,14 @@ func (a *UnifiedAgent) emitToolResultWithExtra(
 	metadata ...map[string]any,
 ) toolOutcome {
 	emit(ctx, ch, event.NewToolResultStartEvent(replyID, tc.ID, tc.Name))
+	return finishToolResult(ctx, ch, replyID, tc, state, text, extra, metadata...)
+}
+
+// finishToolResult completes a result whose start has already been emitted.
+func finishToolResult(
+	ctx context.Context, ch chan<- event.Event, replyID string, tc *message.ToolCallBlock,
+	state message.ToolResultState, text string, extra []message.ContentBlock, metadata ...map[string]any,
+) toolOutcome {
 	if text != "" {
 		emit(ctx, ch, event.NewToolResultTextDeltaEvent(replyID, tc.ID, text))
 	}

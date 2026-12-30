@@ -1,11 +1,9 @@
 package mcp
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
@@ -46,7 +44,7 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) (*tool.ToolR
 }
 
 // NewMCPToolkit creates a Toolkit containing all tools from an MCP client.
-// Use opts to filter tools by enable/disable lists.
+// Options control tool filtering, execution timeouts and stdio progress.
 func NewMCPToolkit(ctx context.Context, client Client, opts ...MCPToolkitOption) (*tool.Toolkit, error) {
 	cfg := mcpToolkitConfig{}
 	for _, o := range opts {
@@ -61,30 +59,14 @@ func NewMCPToolkit(ctx context.Context, client Client, opts ...MCPToolkitOption)
 	if err != nil {
 		return nil, err
 	}
-	sorted := slices.Clone(schemas)
-	slices.SortStableFunc(sorted, func(a, b model.ToolSchema) int {
-		return cmp.Compare(a.Function.Name, b.Function.Name)
-	})
-
-	var tools []tool.Tool
-	for _, s := range sorted {
-		if !cfg.isAllowed(s.Function.Name) {
-			continue
-		}
-		t := NewMCPTool(client, s)
-		if cfg.executionTimeout > 0 {
-			t.executionTimeout = cfg.executionTimeout
-		}
-		tools = append(tools, t)
-	}
-
-	return tool.NewToolkit(tools...), nil
+	return tool.NewToolkit(buildMCPTools(client, schemas, cfg)...), nil
 }
 
 type mcpToolkitConfig struct {
 	enableTools      map[string]bool
 	disableTools     map[string]bool
 	executionTimeout int // seconds; 0 = no timeout
+	stdioProgress    bool
 }
 
 func (c *mcpToolkitConfig) isAllowed(name string) bool {
@@ -97,8 +79,16 @@ func (c *mcpToolkitConfig) isAllowed(name string) bool {
 	return true
 }
 
-// MCPToolkitOption configures NewMCPToolkit.
+// MCPToolkitOption configures NewMCPToolkit and NewToolkitRefresher.
 type MCPToolkitOption func(*mcpToolkitConfig)
+
+// WithStdioProgress enables live mcp_progress events for individual
+// UnifiedAgent calls to tools from a *StdioClient. It applies on refresh
+// too. Other clients, direct CallTool calls and concurrent batches are
+// unchanged.
+func WithStdioProgress() MCPToolkitOption {
+	return func(c *mcpToolkitConfig) { c.stdioProgress = true }
+}
 
 // WithEnableTools whitelists specific tools; others are excluded.
 func WithEnableTools(names ...string) MCPToolkitOption {

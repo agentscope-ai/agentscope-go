@@ -18,11 +18,10 @@ import (
 
 // StdioClient communicates with an MCP server via subprocess stdin/stdout.
 //
-// Two locks split responsibilities: lifeMu guards process-lifetime state
-// (cmd/stdin/stdout/cancel/closed), while mu serializes wire I/O and is held
-// by call() across its blocking read loop. A hung server can therefore block
-// a call indefinitely while it holds mu; Close and Reconnect must never
-// require mu, so tearing down the process can never deadlock behind an
+// lifeMu guards process-lifetime state (cmd/stdin/stdout/cancel/closed).
+// The wire semaphore serializes I/O across the blocking read loop and lets
+// a queued streaming call stop waiting on cancellation. Close and Reconnect
+// must never wait for the wire, so teardown cannot deadlock behind an
 // in-flight call. Killing the process closes its stdout, which unblocks the
 // hung read with EOF.
 type StdioClient struct {
@@ -36,7 +35,7 @@ type StdioClient struct {
 	cancel context.CancelFunc // kills the subprocess
 	closed bool
 
-	mu sync.Mutex // wire serialization; held across the blocking read loop
+	wire chan struct{} // capacity one, shared across reconnects
 
 	// toolsChanged is a buffered (size 1) signal set when the server sends
 	// notifications/tools/list_changed. Non-nil only when
@@ -53,7 +52,7 @@ func NewStdioClient(ctx context.Context, cfg *StdioConfig) (*StdioClient, error)
 	if cfg.ExecutionTimeout < 0 {
 		return nil, fmt.Errorf("mcp stdio: ExecutionTimeout must be non-negative")
 	}
-	c := &StdioClient{cfg: cfg, nextID: 1}
+	c := &StdioClient{cfg: cfg, nextID: 1, wire: make(chan struct{}, 1)}
 	if cfg.WatchToolsListChanged {
 		c.toolsChanged = make(chan struct{}, 1)
 	}
@@ -183,13 +182,17 @@ func (c *StdioClient) initialize(ctx context.Context) error {
 	if stdin == nil {
 		return fmt.Errorf("mcp stdio: client is closed")
 	}
-	c.mu.Lock()
+	c.wire <- struct{}{}
 	_, err = stdin.Write(append(data, '\n'))
-	c.mu.Unlock()
+	<-c.wire
 	return err
 }
 
 func (c *StdioClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return c.callWithProgress(ctx, method, params, nil)
+}
+
+func (c *StdioClient) callWithProgress(ctx context.Context, method string, params any, progress *progressStream) (json.RawMessage, error) {
 	c.lifeMu.Lock()
 	if c.closed {
 		c.lifeMu.Unlock()
@@ -212,12 +215,30 @@ func (c *StdioClient) call(ctx context.Context, method string, params any) (json
 		return nil, err
 	}
 
-	// Serialize wire I/O. The read loop below blocks holding mu; Close and
-	// Reconnect never take mu, so they stay responsive even while this call
-	// is hung. Snapshot the handles first so a concurrent Reconnect swapping
-	// the fields cannot redirect this call to a different generation.
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	// The captured pipes belong to this generation even across Reconnect.
+	// Only opt-in calls change the cancellation behavior of the transport.
+	var done <-chan struct{}
+	if progress != nil {
+		done = ctx.Done()
+	}
+	select {
+	case c.wire <- struct{}{}:
+		defer func() { <-c.wire }()
+	case <-done:
+		return nil, ctx.Err()
+	}
+	if progress != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Interrupt the stream promptly, but keep reading this response
+		// under the wire lock. Killing the shared subprocess would also
+		// break unrelated calls queued behind this one.
+		stop := context.AfterFunc(ctx, func() {
+			progress.finish(ctx, nil, ctx.Err())
+		})
+		defer stop()
+	}
 
 	if _, err := stdin.Write(append(data, '\n')); err != nil {
 		return nil, err
@@ -232,12 +253,13 @@ func (c *StdioClient) call(ctx context.Context, method string, params any) (json
 		if env.Method != "" {
 			// Server-initiated traffic: requests (with id) are answered inline
 			// so the server's in-flight tool call can proceed. Notifications
-			// carry no reply; tools/list_changed is surfaced as a refresh signal
-			// when watching, all others are ignored.
+			// carry no reply. Only route progress for this in-flight call.
 			if len(env.ID) > 0 {
 				c.answerServerRequest(ctx, stdin, &env)
 			} else if env.Method == "notifications/tools/list_changed" {
 				c.signalToolsListChanged()
+			} else if progress != nil && env.Method == "notifications/progress" {
+				progress.notify(ctx, env.Params)
 			}
 			continue
 		}
@@ -260,7 +282,7 @@ func (c *StdioClient) call(ctx context.Context, method string, params any) (json
 }
 
 // answerServerRequest handles a server-initiated JSON-RPC request that
-// arrives while a call holds the wire mutex. The response echoes the request
+// arrives while a call owns the wire. The response echoes the request
 // ID verbatim (server IDs may be strings, unlike client IDs). Unknown
 // methods get -32601 so a server feature the client does not implement fails
 // fast instead of hanging the server's in-flight tool call.
@@ -382,10 +404,26 @@ func (c *StdioClient) ListTools(ctx context.Context) ([]model.ToolSchema, error)
 
 // CallTool invokes a tool on the MCP server.
 func (c *StdioClient) CallTool(ctx context.Context, name string, input map[string]any) (*tool.ToolResponse, error) {
-	result, err := c.call(ctx, "tools/call", toolCallParams{
-		Name:      name,
-		Arguments: input,
-	})
+	return c.callTool(ctx, name, input, nil)
+}
+
+// Only outbound stdio requests use our string token. StdioServer also
+// decodes toolCallParams and must accept other clients' numeric tokens.
+type stdioCallParams struct {
+	toolCallParams
+	Meta *stdioCallMeta `json:"_meta,omitempty"`
+}
+
+type stdioCallMeta struct {
+	ProgressToken string `json:"progressToken"`
+}
+
+func (c *StdioClient) callTool(ctx context.Context, name string, input map[string]any, progress *progressStream) (*tool.ToolResponse, error) {
+	params := stdioCallParams{toolCallParams: toolCallParams{Name: name, Arguments: input}}
+	if progress != nil {
+		params.Meta = &stdioCallMeta{ProgressToken: progress.token}
+	}
+	result, err := c.callWithProgress(ctx, "tools/call", params, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +438,7 @@ func (c *StdioClient) CallTool(ctx context.Context, name string, input map[strin
 
 // Close terminates the MCP server subprocess. It is idempotent and safe to
 // call while a CallTool is in flight: the process is killed outside the wire
-// mutex, so a read hung on an unresponsive server is unblocked (EOF) instead
+// semaphore, so a read hung on an unresponsive server is unblocked (EOF) instead
 // of deadlocking Close. Call Reconnect to start a new session afterwards.
 func (c *StdioClient) Close() error {
 	c.lifeMu.Lock()
