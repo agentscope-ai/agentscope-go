@@ -40,6 +40,9 @@ func (am *AgentManager) executeSteerableAgent(subCtx context.Context, cancel con
 		}
 		am.persist(ma)
 		close(ma.done)
+		if am.queueEnabled {
+			am.admitQueued()
+		}
 	}()
 
 	maxIters := cfg.MaxIters
