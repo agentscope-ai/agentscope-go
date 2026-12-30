@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "cwd": "/tmp",
+  "responses": "responses.json",
+  "order": "exact_per_stream",
+  "sequences": {
+    "direct": ["exec0", "exec7", "witness", "upload", "binary", "delete"],
+    "with_parent": ["exec0", "exec7", "witness", "mkdir", "upload", "binary", "delete"]
+  },
+  "operations": {
+    "exec0": {
+      "op": "exec",
+      "script": "printf A >> /tmp/fixture-executions; printf %s \"$PWD\"",
+      "expect": {"exit": 0, "stdout": "/tmp", "stderr": ""}
+    },
+    "exec7": {
+      "op": "exec",
+      "script": "printf B >> /tmp/fixture-executions; printf sample; printf note >&2; exit 7",
+      "expect": {"exit": 7, "stdout": "sample", "stderr": "note"}
+    },
+    "witness": {
+      "op": "download",
+      "path": "/tmp/fixture-executions",
+      "expect": {"sha256": "38164fbd17603d73f696b8b4d72664d735bb6a7c88577687fd2ae33fd6964153"}
+    },
+    "mkdir": {
+      "op": "exec",
+      "script": "mkdir -p /tmp",
+      "via": "upload",
+      "expect": {"exit": 0, "stdout": "", "stderr": ""}
+    },
+    "upload": {
+      "op": "upload",
+      "path": "/tmp/workspace + data.bin",
+      "bytes_base64": "AP9ZAQorw6kA",
+      "mode": 644,
+      "expect": {"sha256": "945bd1a66ca900fed2bd52c04c2c309d379a90a9ecb3d57a2cd5704e666d22fd"}
+    },
+    "binary": {
+      "op": "download",
+      "path": "/tmp/workspace + data.bin",
+      "expect": {"sha256": "945bd1a66ca900fed2bd52c04c2c309d379a90a9ecb3d57a2cd5704e666d22fd"}
+    },
+    "delete": {"op": "delete", "expect": {"status": 204}}
+  },
+  "cases": [
+    {"exec7": "stdout_first"},
+    {"exec7": "stderr_first"},
+    {"drop_terminal": "exec0", "expect_error": "missing_terminal"},
+    {"exec7": "stderr_first", "drop_terminal": "exec7", "expect_error": "missing_terminal"}
+  ]
+}

@@ -18,6 +18,13 @@ type Team struct {
 	LeaderName  string
 	members     map[string]*Member
 	mu          sync.RWMutex
+
+	board            *TaskBoard
+	plans            map[string]*Plan
+	planSeq          int
+	memberChanges    chan struct{}
+	leaderLoopToken  string
+	memberLoopTokens map[string]string
 }
 
 // Member is a worker agent in the team.
@@ -31,11 +38,13 @@ type Member struct {
 // NewTeam creates a team with the given leader.
 func NewTeam(name, description, leaderName string) *Team {
 	return &Team{
-		ID:          agentscope.GenerateID(),
-		Name:        name,
-		Description: description,
-		LeaderName:  leaderName,
-		members:     make(map[string]*Member),
+		ID:               agentscope.GenerateID(),
+		Name:             name,
+		Description:      description,
+		LeaderName:       leaderName,
+		members:          make(map[string]*Member),
+		memberChanges:    make(chan struct{}, 1),
+		memberLoopTokens: make(map[string]string),
 	}
 }
 
@@ -59,10 +68,12 @@ func (t *Team) AddMember(name, description string) (*Member, error) {
 		done:        make(chan struct{}),
 	}
 	t.members[name] = m
+	t.signalMembershipLocked()
 	return m, nil
 }
 
-// RemoveMember removes a member from the team.
+// RemoveMember removes a member from the team. A running RunWorkerLoop for
+// the member exits, and its in-flight handler's context is canceled.
 func (t *Team) RemoveMember(name string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -73,6 +84,7 @@ func (t *Team) RemoveMember(name string) error {
 	}
 	close(m.done)
 	delete(t.members, name)
+	t.signalMembershipLocked()
 	return nil
 }
 
@@ -143,15 +155,33 @@ func (t *Team) Broadcast(from, content string) error {
 	return nil
 }
 
-// Disband removes all members and cleans up.
+// Disband removes all members and cleans up. Running worker-loop handlers
+// have their contexts canceled.
 func (t *Team) Disband() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-
 	for _, m := range t.members {
 		close(m.done)
 	}
 	t.members = make(map[string]*Member)
+	board := t.board
+	t.board = nil
+	t.plans = nil
+	t.signalMembershipLocked()
+	t.mu.Unlock()
+
+	if board != nil {
+		_ = board.Close()
+	}
+}
+
+// signalMembershipLocked wakes the leader loop after a membership change.
+// The caller must hold t.mu. The send is non-blocking; the leader is the only
+// consumer and re-reads membership after waking.
+func (t *Team) signalMembershipLocked() {
+	select {
+	case t.memberChanges <- struct{}{}:
+	default:
+	}
 }
 
 // Receive blocks until a message arrives in the member's inbox or the context is canceled.
