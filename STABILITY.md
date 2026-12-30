@@ -31,7 +31,7 @@ this toolchain upgrade.
   `replay/evalkit`, `event/streamcheck`, `agenttest/faults`,
   `providercontract` (test-only), `console`, `channel`, `channel/dingtalk`,
   `hub` (built-in sources), `skill` (`Store` partitions), `middleware/memory`
-  (`FileStore` + `AgenticMemoryMiddleware`), `taskenvelope`, `tierrouter`, `embodied`,
+  (`FileStore` + `AgenticMemoryMiddleware`), `taskenvelope`, `tierrouter`, `embodied`, `managedloop`,
   and the schemas, prompts and default installation of the `transfer`,
   `assign_task` and `report` tools of `thread/participant`.
   These are the newer v3 infrastructure layers, harness tooling, the
@@ -205,6 +205,13 @@ ports and deferred work, including realtime/TUI, SOP and model-context wiring.
   It does not fetch media, control hardware, schedule plans automatically or
   provide real-time, exactly-once or physical-safety guarantees. See
   [embodied contracts](docs/embodied-contracts.md).
+
+- Experimental `managedloop` implements the `ManagedLoop` interface of #337 for
+  plain agents. The log of a session is its only state, and its format may
+  change. The package has no `Store` that survives the process. Goals, workflows,
+  background agents that an agent starts, compaction and deletion are not
+  implemented. `Server` trusts its callers; `Guard` adds the access rules, and
+  signing in belongs to the host. See [the guide](docs/managed-loop.md).
 
 - **Stable `thread`, `thread/participant` and `thread/route`:** `thread` lets
   a cloud participant and an edge participant share one session through an
