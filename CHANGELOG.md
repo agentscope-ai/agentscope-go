@@ -11,6 +11,31 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Embedded-JS workflows and model arena
+
+- `workflow` embeds JS via goja (pure Go) with agent fan-out, a budget bridge,
+  and durable step-memoized resume after restart (RFC #315, B5).
+- `arena` runs multiple model candidates on one task and selects a winner via an
+  injectable judge; a `WorktreeMerger` seam defers merge to the worktree service
+  (RFC #315, B6).
+- New dependency `github.com/dop251/goja` (MIT) for embedded JS.
+
+### Fixed — Workflow/arena review fixes (PR #333)
+
+- `workflow` resume now uses step-numbered checkpoints
+  (`StepCheckpoint{Step, Func, Args, Result}`): replay matches step number and
+  verifies function+args, host-level failures and cancellation are never
+  checkpointed and retry on resume, an agent error is saved as an error value
+  and the last saved errored step is re-invoked on resume so a transient failure
+  can recover (earlier handled errors replay deterministically), cancellation
+  cannot be swallowed by script `try/catch`, and
+  runs persisted in the old raw-array format are rejected (PR-new package; no
+  released format). Fan-out results are keyed by registered name in request
+  order; `Budget.MaxConcurrency` waits for a free slot (cancellable);
+  `UnifiedAgentAdapter` added.
+- `arena.Candidate.Options` added: per-candidate `agent.AgentOption`s applied
+  after arena-derived options.
+
 ### Added — Sandbox policy wiring
 
 - Opt-in `agent.WithSandboxPolicy` enforces a `sandbox.Policy` on the default
