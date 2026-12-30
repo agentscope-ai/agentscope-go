@@ -73,6 +73,17 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   and re-injects them after the summary (bounded, deduped, checkpointed)
   (RFC #315, B7).
 
+### Fixed — LSP freshness for unopened files and server lifecycle
+
+- The `LSP` tool accepts an optional `changedFiles` hint and sends
+  `workspace/didChangeWatchedFiles`, so diagnostics/rename reflect edits to files
+  the tool had not opened; the tool description also guides the model to run
+  diagnostics on each edited/created file first (RFC #315, A7 follow-up).
+- The language server is started with `context.WithoutCancel`, so it no longer
+  dies when the starting call's context is cancelled; a dead/exited server is
+  restarted on next use. `Close` (via type assertion) reaps the process; a host
+  creating the tool per request must Close it to avoid leaking a server.
+
 ### Added — LSP diagnostics/code-actions/rename and MCP resources/prompts
 
 - The `LSP` tool gains `diagnostics` (pull diagnostics), `codeActions`
