@@ -403,6 +403,61 @@ func partitionLabel(agentID string) string {
 	return agentID
 }
 
+// RemoveDir deletes a skill directory by its basename from the agent's
+// partition, independent of the frontmatter name. Unlike Remove, it cannot
+// delete a different directory whose skill happens to share a frontmatter
+// name. Symlinks and non-directory entries are rejected, not followed.
+func (s *Store) RemoveDir(agentID, dirName string) error {
+	if !validSkillDirName(dirName) {
+		return fmt.Errorf("%w: invalid skill directory name %q", ErrInvalidInput, dirName)
+	}
+	lk := lockForRoot(s.root)
+	lk.Lock()
+	defer lk.Unlock()
+
+	partition, err := s.equip(agentID)
+	if err != nil {
+		return err
+	}
+	dest := filepath.Join(partition, dirName)
+	info, err := os.Lstat(dest)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: directory %q in partition %q", ErrNotFound, dirName, partitionLabel(agentID))
+		}
+		return fmt.Errorf("skill: stat %q: %w", dirName, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %q is not a directory", ErrInvalidInput, dirName)
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		return fmt.Errorf("skill: remove directory %q: %w", dirName, err)
+	}
+	return nil
+}
+
+// CheckRegularTree verifies that root and every entry below it are regular
+// directories or files. Symlinks and irregular entries (such as Windows
+// junctions) are rejected even when they report as directories; no links are
+// followed. Use it before copying or parsing an untrusted skill tree.
+func CheckRegularTree(root string) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("skill: symlink not allowed: %s", path)
+		}
+		if entry.Type()&os.ModeIrregular != 0 {
+			return fmt.Errorf("skill: irregular entry not allowed: %s", path)
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return fmt.Errorf("skill: non-regular file not allowed: %s", path)
+		}
+		return nil
+	})
+}
+
 // SkillDirName turns a skill name into a safe directory name.
 func SkillDirName(name string) string {
 	var b strings.Builder
