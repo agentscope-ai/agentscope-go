@@ -2,10 +2,14 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	agenterrors "github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/errors"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/runtime"
 )
@@ -138,5 +142,153 @@ r.map(x => x.error ? "ERR:" + x.error : x.output).join("|") + "|turns=" + budget
 	}
 	if peak := group.peak.Load(); peak > 2 {
 		t.Fatalf("peak concurrency = %d, want <= 2", peak)
+	}
+}
+
+// TestWorkflowFanoutMaxTokensStopsQueuedAgents checks that once a completed
+// agent reaches or exceeds MaxTokens, queued fanout agents waiting on
+// MaxConcurrency fail with ErrBudgetExceeded without running or consuming turns.
+func TestWorkflowFanoutMaxTokensStopsQueuedAgents(t *testing.T) {
+	type summary struct {
+		OK           int      `json:"ok"`
+		Errs         []string `json:"errs"`
+		TurnsUsed    int      `json:"turnsUsed"`
+		TokensUsed   int      `json:"tokensUsed"`
+		ActiveAgents int      `json:"activeAgents"`
+		Exceeded     bool     `json:"exceeded"`
+	}
+	cases := []struct {
+		name      string
+		maxTokens int
+		inTokens  int
+		outTokens int
+	}{
+		{name: "over limit", maxTokens: 10, inTokens: 6, outTokens: 5},
+		{name: "exact limit", maxTokens: 10, inTokens: 5, outTokens: 5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := NewEngine(NewMemoryStore(), WithBudget(runtime.Budget{
+				MaxConcurrency: 1,
+				MaxTokens:      tc.maxTokens,
+			}))
+			agents := make([]*mockAgent, 3)
+			for i := range agents {
+				agents[i] = &mockAgent{
+					id:     fmt.Sprintf("a%d", i+1),
+					output: "ok",
+					usage:  &message.Usage{InputTokens: tc.inTokens, OutputTokens: tc.outTokens},
+				}
+				engine.Register(agents[i].id, agents[i])
+			}
+			script := `const r = fanout("t", ["a1", "a2", "a3"]);
+const errs = r.filter(x => x.error).map(x => x.error);
+const b = budget();
+({ok: r.length - errs.length, errs: errs, turnsUsed: b.turnsUsed, tokensUsed: b.tokensUsed, activeAgents: b.activeAgents, exceeded: b.exceeded})`
+			run, err := engine.Run(context.Background(), script)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if run.Status != RunCompleted {
+				t.Fatalf("status = %s (error=%s)", run.Status, run.Error)
+			}
+			var totalCalls int64
+			for _, a := range agents {
+				totalCalls += a.calls.Load()
+			}
+			if totalCalls != 1 {
+				t.Fatalf("total agent calls = %d, want 1 (queued agents must not run after token budget is exceeded)", totalCalls)
+			}
+			var got summary
+			if err := json.Unmarshal(run.Result, &got); err != nil {
+				t.Fatalf("unmarshal result %s: %v", run.Result, err)
+			}
+			wantTokens := tc.inTokens + tc.outTokens
+			wantErr := agenterrors.ErrBudgetExceeded.Error()
+			if got.OK != 1 || got.TurnsUsed != 1 || got.TokensUsed != wantTokens || got.ActiveAgents != 0 || !got.Exceeded {
+				t.Fatalf("summary = %+v, want ok=1 turns=1 tokens=%d active=0 exceeded=true", got, wantTokens)
+			}
+			if len(got.Errs) != 2 || got.Errs[0] != wantErr || got.Errs[1] != wantErr {
+				t.Fatalf("errs = %q, want [%q %q]", got.Errs, wantErr, wantErr)
+			}
+		})
+	}
+}
+
+// TestWorkflowFanoutMaxDurationStopsQueuedAgents checks that once elapsed time
+// reaches MaxDuration, queued fanout agents waiting on MaxConcurrency fail with
+// ErrBudgetExceeded without running or consuming turns.
+func TestWorkflowFanoutMaxDurationStopsQueuedAgents(t *testing.T) {
+	type summary struct {
+		OK           int      `json:"ok"`
+		Errs         []string `json:"errs"`
+		TurnsUsed    int      `json:"turnsUsed"`
+		ActiveAgents int      `json:"activeAgents"`
+		Exceeded     bool     `json:"exceeded"`
+	}
+	engine := NewEngine(NewMemoryStore(), WithBudget(runtime.Budget{
+		MaxConcurrency: 1,
+		MaxDuration:    20 * time.Millisecond,
+	}))
+	agents := make([]*mockAgent, 3)
+	for i := range agents {
+		agents[i] = &mockAgent{
+			id:     fmt.Sprintf("d%d", i+1),
+			output: "ok",
+			delay:  60 * time.Millisecond,
+		}
+		engine.Register(agents[i].id, agents[i])
+	}
+	script := `const r = fanout("t", ["d1", "d2", "d3"]);
+const errs = r.filter(x => x.error).map(x => x.error);
+const b = budget();
+({ok: r.length - errs.length, errs: errs, turnsUsed: b.turnsUsed, activeAgents: b.activeAgents, exceeded: b.exceeded})`
+	run, err := engine.Run(context.Background(), script)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if run.Status != RunCompleted {
+		t.Fatalf("status = %s (error=%s)", run.Status, run.Error)
+	}
+	var totalCalls int64
+	for _, a := range agents {
+		totalCalls += a.calls.Load()
+	}
+	if totalCalls != 1 {
+		t.Fatalf("total agent calls = %d, want 1 (queued agents must not run after duration budget is exceeded)", totalCalls)
+	}
+	var got summary
+	if err := json.Unmarshal(run.Result, &got); err != nil {
+		t.Fatalf("unmarshal result %s: %v", run.Result, err)
+	}
+	wantErr := agenterrors.ErrBudgetExceeded.Error()
+	if got.OK != 1 || got.TurnsUsed != 1 || got.ActiveAgents != 0 || !got.Exceeded {
+		t.Fatalf("summary = %+v, want ok=1 turns=1 active=0 exceeded=true", got)
+	}
+	if len(got.Errs) != 2 || got.Errs[0] != wantErr || got.Errs[1] != wantErr {
+		t.Fatalf("errs = %q, want [%q %q]", got.Errs, wantErr, wantErr)
+	}
+}
+
+// TestBudgetAgentAcquireFailureDoesNotInvokeAgent checks that budgetAgent.Reply
+// fails with ErrBudgetExceeded without invoking the wrapped agent or leaking an
+// active-agent slot when AcquireAgent fails.
+func TestBudgetAgentAcquireFailureDoesNotInvokeAgent(t *testing.T) {
+	tracker := runtime.NewBudgetTracker(runtime.Budget{MaxConcurrency: 1})
+	if err := tracker.AcquireAgent(); err != nil {
+		t.Fatalf("setup AcquireAgent: %v", err)
+	}
+	defer tracker.ReleaseAgent()
+
+	m := &mockAgent{id: "blocked", output: "should-not-run"}
+	ba := &budgetAgent{Agent: m, tracker: tracker}
+	if _, err := ba.Reply(context.Background(), "t"); !errors.Is(err, agenterrors.ErrBudgetExceeded) {
+		t.Fatalf("Reply err = %v, want ErrBudgetExceeded", err)
+	}
+	if m.calls.Load() != 0 {
+		t.Fatalf("agent calls = %d, want 0", m.calls.Load())
+	}
+	if got := tracker.ActiveAgents(); got != 1 {
+		t.Fatalf("active agents = %d, want 1", got)
 	}
 }
