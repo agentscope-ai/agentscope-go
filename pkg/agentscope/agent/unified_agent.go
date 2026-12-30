@@ -2259,7 +2259,15 @@ func (a *UnifiedAgent) modelInputLocked(prompt string) []*message.Msg {
 	sysMsg := message.SystemMsg(a.name, prompt)
 	msgs := make([]*message.Msg, 0, len(a.state.Context))
 	msgs = append(msgs, sysMsg)
+	return a.appendStateLocked(msgs)
+}
 
+// appendStateLocked returns msgs followed by the state a reply's model input
+// carries: the summaries, the retained facts, the plan and Context. Replies
+// and GenerateStructuredResponseWithUsage share it, so a report is generated
+// from what a reply sees. Caller holds a.mu; msgs may be nil. The returned
+// slice is new and shares the live Context message pointers.
+func (a *UnifiedAgent) appendStateLocked(msgs []*message.Msg) []*message.Msg {
 	if a.state.Summary != "" {
 		msgs = append(msgs, message.UserMsg(a.name, "[Previous context summary]: "+a.state.Summary))
 	}
