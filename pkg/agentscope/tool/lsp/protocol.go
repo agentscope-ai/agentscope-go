@@ -6,7 +6,24 @@ type InitializeParams struct {
 	Capabilities ClientCapabilities `json:"capabilities"`
 }
 
-type ClientCapabilities struct{}
+// ClientCapabilities declares what this client supports. Watched-file support
+// is declared so servers accept workspace/didChangeWatchedFiles notifications
+// without requiring dynamic registration.
+type ClientCapabilities struct {
+	Workspace WorkspaceClientCapabilities `json:"workspace"`
+}
+
+// WorkspaceClientCapabilities declares workspace-level client support.
+type WorkspaceClientCapabilities struct {
+	DidChangeWatchedFiles DidChangeWatchedFilesCapability `json:"didChangeWatchedFiles"`
+}
+
+// DidChangeWatchedFilesCapability declares watched-file notification support.
+// DynamicRegistration is false: this client sends notifications on its own
+// and does not handle client/registerCapability.
+type DidChangeWatchedFilesCapability struct {
+	DynamicRegistration bool `json:"dynamicRegistration"`
+}
 
 type InitializeResult struct {
 	Capabilities ServerCapabilities `json:"capabilities"`
@@ -55,6 +72,32 @@ type DidOpenTextDocumentParams struct {
 type DidChangeTextDocumentParams struct {
 	TextDocument   VersionedTextDocumentIdentifier  `json:"textDocument"`
 	ContentChanges []TextDocumentContentChangeEvent `json:"contentChanges"`
+}
+
+// DidCloseTextDocumentParams is the notification payload for
+// textDocument/didClose.
+type DidCloseTextDocumentParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+// File change kinds per the LSP specification (workspace/didChangeWatchedFiles).
+const (
+	FileCreated = 1
+	FileChanged = 2
+	FileDeleted = 3
+)
+
+// FileEvent reports one on-disk file change to the server. Type is one of
+// FileCreated, FileChanged or FileDeleted.
+type FileEvent struct {
+	URI  string `json:"uri"`
+	Type int    `json:"type"`
+}
+
+// DidChangeWatchedFilesParams is the notification payload for
+// workspace/didChangeWatchedFiles.
+type DidChangeWatchedFilesParams struct {
+	Changes []FileEvent `json:"changes"`
 }
 
 // TextDocumentContentChangeEvent replaces the whole document when Range is

@@ -11,6 +11,31 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Embedded-JS workflows and model arena
+
+- `workflow` embeds JS via goja (pure Go) with agent fan-out, a budget bridge,
+  and durable step-memoized resume after restart (RFC #315, B5).
+- `arena` runs multiple model candidates on one task and selects a winner via an
+  injectable judge; a `WorktreeMerger` seam defers merge to the worktree service
+  (RFC #315, B6).
+- New dependency `github.com/dop251/goja` (MIT) for embedded JS.
+
+### Fixed — Workflow/arena review fixes (PR #333)
+
+- `workflow` resume now uses step-numbered checkpoints
+  (`StepCheckpoint{Step, Func, Args, Result}`): replay matches step number and
+  verifies function+args, host-level failures and cancellation are never
+  checkpointed and retry on resume, an agent error is saved as an error value
+  and the last saved errored step is re-invoked on resume so a transient failure
+  can recover (earlier handled errors replay deterministically), cancellation
+  cannot be swallowed by script `try/catch`, and
+  runs persisted in the old raw-array format are rejected (PR-new package; no
+  released format). Fan-out results are keyed by registered name in request
+  order; `Budget.MaxConcurrency` waits for a free slot (cancellable);
+  `UnifiedAgentAdapter` added.
+- `arena.Candidate.Options` added: per-candidate `agent.AgentOption`s applied
+  after arena-derived options.
+
 ### Fixed — Sub-agent thinking budget, tool discoverability, and StopAll admission
 
 - `ForkSummary` sends `MaxTokens + Budget` when captured thinking has an explicit
@@ -122,6 +147,39 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   Use keyed fields such as `message.DataBlock{Type: "data", Source: src}`.
   Existing keyed literals and messages without `detail` need no changes.
 
+### Fixed — Team worker dispatch, handler cancellation, and import symlink guards
+
+- `team.RunWorkerLoop` revalidates each assignment against the board right
+  before dispatch: stale snapshot entries are no longer dispatched once a task
+  has been reassigned or completed elsewhere while an earlier handler ran.
+  Execution remains at-least-once, not exactly-once: a handler already in
+  flight when its task is reassigned can still run to completion under both
+  assignees, and the board rejects the stale completion report.
+- Worker-loop handlers receive a context canceled with cause `ErrMemberRemoved`
+  or `ErrBoardClosed` when the member is removed, the team is disbanded, or the
+  board closes, so `RemoveMember`/`Disband` stop in-flight handlers instead of
+  only preventing future dispatches.
+- `skill.ImportClaudePlugin` no longer follows symlinked `skills`, `commands`,
+  or `.claude-plugin` directories out of the plugin: a symlinked or
+  non-directory `skills`/`commands` folder is recorded as a `SkippedItem` while
+  the other kind still imports, and a symlinked `.claude-plugin` manifest
+  directory is a structural error. Behavior change: a regular file at
+  `skills`/`commands` is now skipped (`SkippedItem`) instead of aborting the
+  whole import.
+- The hub installer now runs the `extension.json` manifest itself through the
+  component-wise symlink guard and requires a regular file, so a symlinked
+  manifest cannot read content from outside the clone. A missing manifest now
+  reports `hub: stat extension path` (still wrapping `fs.ErrNotExist`).
+- `skill.HeuristicSummarizer` truncates descriptions at a UTF-8 rune boundary
+  instead of splitting a multibyte rune at byte 200.
+- Extension uninstall and update (`hub.ExtensionInstaller.Remove`/`Update`)
+  no longer delete a skill directory that was reused for a different skill:
+  cleanup removes a recorded directory only while its current frontmatter
+  name still matches the installation's registration, and fails closed when
+  the partition cannot be listed. A personal skill added via
+  `skill.Store.AddDir` under a removed bundled skill's basename survives
+  uninstall (#332).
+
 ### Added — Plan mode, goal lifecycle, classifier-assisted permission, and working memory
 
 - `permission` mode switching (`Engine.Mode`/`SetMode`/`CompareAndSwapMode`) and a
@@ -137,6 +195,17 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - `agent.WithWorkingMemory` extracts salient facts at compaction discard points
   and re-injects them after the summary (bounded, deduped, checkpointed)
   (RFC #315, B7).
+
+### Fixed — LSP freshness for unopened files and server lifecycle
+
+- The `LSP` tool accepts an optional `changedFiles` hint and sends
+  `workspace/didChangeWatchedFiles`, so diagnostics/rename reflect edits to files
+  the tool had not opened; the tool description also guides the model to run
+  diagnostics on each edited/created file first (RFC #315, A7 follow-up).
+- The language server is started with `context.WithoutCancel`, so it no longer
+  dies when the starting call's context is cancelled; a dead/exited server is
+  restarted on next use. `Close` (via type assertion) reaps the process; a host
+  creating the tool per request must Close it to avoid leaking a server.
 
 ### Added — LSP diagnostics/code-actions/rename and MCP resources/prompts
 
@@ -210,6 +279,19 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - `tool.CollectStream` now merges pointer and value fragments with the same
   nonempty ID within each block type. Merged text and base64 data blocks are
   returned as values without modifying the input chunks.
+
+### Added — Team task board/orchestration, skill growth, and extension system
+
+- `team.TaskBoard` (single-writer, snapshot reads) with leader/member task tools,
+  a plan-approval gate, and leader/worker orchestration loops over the existing
+  team messaging (RFC #315, A4). `team_task_list` shows each task's detail so
+  members working through tools can read the leader's instructions.
+- `skill.Distiller` (injectable summarizer) generates a skill from a session;
+  `skill.Curator` audits/dedupes/prunes; `ImportClaudePlugin` imports claude
+  skills/commands (RFC #315, A9).
+- `hub` extension manifest (`extension.json`) bundling commands+hooks+MCP+skills
+  with git install/update/remove (bounded v1; hook execution/MCP launch deferred)
+  (RFC #315, B11). See `docs/design/extension-system.md`.
 
 ### Added — Behavior genome substrate
 

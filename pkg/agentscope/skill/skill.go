@@ -115,31 +115,35 @@ func (l *LocalSkillLoader) loadSingle(dir string) (*Skill, error) {
 	return s, nil
 }
 
-// parseSKILLMD parses a SKILL.md file with YAML frontmatter.
-func parseSKILLMD(data []byte, dir string, mtime float64) (*Skill, error) {
-	content := strings.TrimSpace(string(data))
-
+// splitFrontmatter separates leading YAML frontmatter from the body. The
+// content must start with "---". A closing delimiter must occupy an unindented
+// line; inline and indented occurrences of "---" can be part of YAML scalars.
+func splitFrontmatter(content string) (frontmatter, body string, ok bool) {
 	if !strings.HasPrefix(content, "---") {
-		return nil, fmt.Errorf("skill: SKILL.md missing frontmatter in %s", dir)
+		return "", "", false
 	}
-
-	var frontmatter, markdown string
-	closed := false
-	// A closing delimiter must occupy an unindented line. Inline and indented
-	// occurrences of "---" can be part of YAML scalars.
 	for offset := 3; offset < len(content); {
 		line, rest, hasNewline := strings.Cut(content[offset:], "\n")
 		if strings.TrimRight(line, " \t\r") == "---" {
-			frontmatter, markdown = content[3:offset], rest
-			closed = true
-			break
+			return content[3:offset], rest, true
 		}
 		if !hasNewline {
 			break
 		}
 		offset += len(line) + 1
 	}
-	if !closed {
+	return "", "", false
+}
+
+// parseSKILLMD parses a SKILL.md file with YAML frontmatter.
+func parseSKILLMD(data []byte, dir string, mtime float64) (*Skill, error) {
+	content := strings.TrimSpace(string(data))
+
+	frontmatter, markdown, ok := splitFrontmatter(content)
+	if !ok {
+		if !strings.HasPrefix(content, "---") {
+			return nil, fmt.Errorf("skill: SKILL.md missing frontmatter in %s", dir)
+		}
 		return nil, fmt.Errorf("skill: invalid frontmatter in %s", dir)
 	}
 

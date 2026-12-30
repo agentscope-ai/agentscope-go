@@ -2,7 +2,9 @@ package lsp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -27,6 +29,12 @@ type Server struct {
 	mu      sync.Mutex
 	started bool
 	opened  map[string]*openDocument
+	// exited is closed by the waiter goroutine when the process exits. It is
+	// nil for servers built without Start (pipe mocks in tests).
+	exited chan struct{}
+	// waitErr holds the process wait result, guarded by mu and meaningful
+	// once exited is closed.
+	waitErr error
 	// syncNone is true when the server explicitly advertised
 	// TextDocumentSyncKind.None; such servers read files from disk themselves
 	// and must not receive didChange.
@@ -48,6 +56,12 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 }
 
+// Start launches the server process and performs the LSP handshake. The
+// process is detached from ctx (context.WithoutCancel): canceling the
+// starting call's context does not kill the server, which lives until
+// Shutdown. ctx still bounds the initialize handshake, and a failed handshake
+// kills the process. A single waiter goroutine reaps the process whenever it
+// exits, recording the wait error and closing s.exited.
 func (s *Server) Start(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -55,7 +69,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return nil
 	}
 
-	cmd := exec.CommandContext(ctx, s.cfg.Command, s.cfg.Args...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), s.cfg.Command, s.cfg.Args...)
 	cmd.Stderr = os.Stderr
 
 	stdin, err := cmd.StdinPipe()
@@ -70,6 +84,16 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("start %s: %w", s.cfg.Command, err)
 	}
 
+	exited := make(chan struct{})
+	s.exited = exited
+	go func() {
+		err := cmd.Wait()
+		s.mu.Lock()
+		s.waitErr = err
+		s.mu.Unlock()
+		close(exited)
+	}()
+
 	s.cmd = cmd
 	s.conn = NewConn(stdin, stdout)
 
@@ -83,20 +107,47 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	var result InitializeResult
 	if err := s.conn.Call(initCtx, "initialize", params, &result); err != nil {
-		_ = s.conn.Close()
 		_ = cmd.Process.Kill()
+		_ = s.conn.Close()
 		return fmt.Errorf("initialize: %w", err)
 	}
 	s.syncNone = syncKindNone(result.Capabilities.TextDocumentSync)
 
 	if err := s.conn.Notify("initialized", struct{}{}); err != nil {
-		_ = s.conn.Close()
 		_ = cmd.Process.Kill()
+		_ = s.conn.Close()
 		return fmt.Errorf("initialized notify: %w", err)
 	}
 
 	s.started = true
 	return nil
+}
+
+// Running reports whether the server is still usable: Start succeeded, the
+// process has not exited and the connection's read loop is alive. A false
+// result means requests would fail; callers should release the server with
+// Shutdown and start a new one.
+func (s *Server) Running() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started {
+		return false
+	}
+	if s.exited != nil {
+		select {
+		case <-s.exited:
+			return false
+		default:
+		}
+	}
+	if s.conn != nil {
+		select {
+		case <-s.conn.done:
+			return false
+		default:
+		}
+	}
+	return true
 }
 
 // EnsureOpen makes the server's view of filePath match its on-disk content.
@@ -107,9 +158,9 @@ func (s *Server) Start(ctx context.Context) error {
 // case (fixing util.go on disk, then touching only main.go). Files deleted or
 // unreadable after being opened keep their last known content; an unreadable
 // filePath itself is an error and is not marked opened, so a later call can
-// retry. Files never opened through this client are not watched (no
-// workspace/didChangeWatchedFiles); the server sees them only as its own
-// disk reads allow.
+// retry. Files never opened through this client are not resynced here; use
+// NotifyFilesChanged (workspace/didChangeWatchedFiles) to report on-disk
+// changes to such files.
 func (s *Server) EnsureOpen(ctx context.Context, filePath string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -181,6 +232,41 @@ func (s *Server) changeLocked(doc *openDocument, text string) error {
 	return nil
 }
 
+// NotifyFilesChanged reports on-disk changes to files the server may not have
+// open, via workspace/didChangeWatchedFiles. Existing paths are reported as
+// Changed, which also covers files newly created on disk (the server re-reads
+// them); missing paths are reported as Deleted. A deleted file that was opened
+// through EnsureOpen is also closed (textDocument/didClose) and forgotten, so
+// the server's open overlay cannot keep its old content alive and a later
+// recreate re-opens it at version 1. Changed events for open documents are
+// redundant with EnsureOpen's resync but harmless. An empty list is a no-op.
+// Notifications are at-most-once: on error the caller may retry the operation.
+func (s *Server) NotifyFilesChanged(ctx context.Context, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	events := make([]FileEvent, 0, len(paths))
+	for _, path := range paths {
+		uri := fileURI(path)
+		kind := FileChanged
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			kind = FileDeleted
+			if _, ok := s.opened[uri]; ok {
+				params := DidCloseTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: uri}}
+				if err := s.conn.Notify("textDocument/didClose", params); err != nil {
+					return err
+				}
+				delete(s.opened, uri)
+			}
+		}
+		events = append(events, FileEvent{URI: uri, Type: kind})
+	}
+	return s.conn.Notify("workspace/didChangeWatchedFiles", DidChangeWatchedFilesParams{Changes: events})
+}
+
 // syncKindNone reports whether a textDocumentSync capability explicitly
 // declares TextDocumentSyncKind.None (0), either as a bare kind number or as
 // the change field of a TextDocumentSyncOptions object. Absent or unknown
@@ -196,6 +282,10 @@ func syncKindNone(value any) bool {
 	return false
 }
 
+// Shutdown asks the server to exit, closes the connection and waits for the
+// process to be reaped. Once the connection is closed, a process that does
+// not exit within 5s is killed. It returns promptly for an already-dead
+// server and is safe to call more than once.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if s.conn == nil {
 		return nil
@@ -210,16 +300,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.cmd == nil {
 		return nil
 	}
-	done := make(chan error, 1)
-	go func() { done <- s.cmd.Wait() }()
-
 	select {
-	case err := <-done:
+	case <-s.exited:
+		s.mu.Lock()
+		err := s.waitErr
+		s.mu.Unlock()
 		if err != nil {
 			logrus.WithError(err).Debug("lsp: server process exited with error")
 		}
 	case <-time.After(5 * time.Second):
 		_ = s.cmd.Process.Kill()
+		select {
+		case <-s.exited:
+		case <-time.After(5 * time.Second):
+		}
 	}
 	return nil
 }

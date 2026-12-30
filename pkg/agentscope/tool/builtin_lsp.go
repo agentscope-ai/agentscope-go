@@ -40,6 +40,11 @@ var lspSchema = json.RawMessage(`{
             "type": "string",
             "description": "The new symbol name (rename only); returns the proposed edits without applying them"
         },
+        "changedFiles": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Absolute paths of files recently edited, created, or deleted on disk outside this tool. The language server is notified (workspace/didChangeWatchedFiles) before the operation so cross-file results stay fresh; deleted files that were open are closed. Paths resolve like filePath; files whose language has no configured server are ignored."
+        },
         "server": {
             "type": "string",
             "description": "Optional named language server (registered via WithLSPServer) to force routing; overrides language/workspace auto-detection"
@@ -122,9 +127,17 @@ func (t *lspTool) Execute(ctx context.Context, args map[string]any) (*ToolRespon
 	newName, _ := args["newName"].(string)
 	serverName, _ := args["server"].(string)
 
+	changedFiles, err := parseChangedFiles(ctx, args["changedFiles"])
+	if err != nil {
+		return NewErrorResponse(err), nil
+	}
+
 	srv, err := t.getServer(ctx, filePath, serverName)
 	if err != nil {
 		return NewErrorResponse(err), nil
+	}
+	if err := t.notifyChangedFiles(ctx, srv, filePath, serverName, changedFiles); err != nil {
+		return NewErrorResponse(fmt.Errorf("notify changed files: %w", err)), nil
 	}
 
 	switch operation {
@@ -209,6 +222,96 @@ func codeActionDiagnostics(ctx context.Context, srv *lsp.Server, filePath string
 	return diags
 }
 
+// parseChangedFiles validates the optional changedFiles argument and resolves
+// each path through the same workspace jail as filePath. Malformed entries are
+// errors, not silent skips, so a mistaken hint cannot invisibly reintroduce
+// stale results.
+func parseChangedFiles(ctx context.Context, raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var items []string
+	switch list := raw.(type) {
+	case []string:
+		items = list
+	case []any:
+		for i, entry := range list {
+			text, ok := entry.(string)
+			if !ok {
+				return nil, fmt.Errorf("changedFiles[%d] must be a string", i)
+			}
+			items = append(items, text)
+		}
+	default:
+		return nil, fmt.Errorf("changedFiles must be an array of strings")
+	}
+	resolved := make([]string, 0, len(items))
+	for i, path := range items {
+		if path == "" {
+			return nil, fmt.Errorf("changedFiles[%d] must not be empty", i)
+		}
+		abs, err := resolvePath(ctx, path)
+		if err != nil {
+			return nil, fmt.Errorf("changedFiles[%d]: %w", i, err)
+		}
+		resolved = append(resolved, abs)
+	}
+	return resolved, nil
+}
+
+// notifyChangedFiles sends workspace/didChangeWatchedFiles for the hinted
+// paths, grouped by routed server. The operation's target server must be
+// notified successfully or the call fails. Other running servers whose
+// workspace/language matches a hinted path are notified best-effort: a server
+// that is not running yet has no stale state (it reads fresh disk state when
+// started), and a failed notification there is recovered by that server's own
+// resync or restart on its next use. Paths that route to no server (e.g. a
+// markdown file) are ignored.
+func (t *lspTool) notifyChangedFiles(ctx context.Context, target *lsp.Server, filePath, serverName string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	targetKey, _, err := t.route(filePath, serverName)
+	if err != nil {
+		return err
+	}
+	groups := make(map[string][]string)
+	for _, path := range paths {
+		key, _, err := t.route(path, serverName)
+		if err != nil {
+			continue
+		}
+		groups[key] = append(groups[key], path)
+	}
+	if paths := groups[targetKey]; len(paths) > 0 {
+		if err := target.NotifyFilesChanged(ctx, paths); err != nil {
+			return err
+		}
+	}
+	delete(groups, targetKey)
+	if len(groups) == 0 {
+		return nil
+	}
+	t.mu.Lock()
+	others := make(map[string]*lsp.Server, len(groups))
+	for key := range groups {
+		if srv, ok := t.servers[key]; ok {
+			others[key] = srv
+		}
+	}
+	t.mu.Unlock()
+	for key, srv := range others {
+		if srv.Running() {
+			_ = srv.NotifyFilesChanged(ctx, groups[key])
+		}
+	}
+	return nil
+}
+
+// getServer returns the routed server, starting one when absent. A cached
+// server whose process exited or whose connection died is discarded and
+// replaced; the old server is shut down asynchronously so a wedged shutdown
+// cannot stall other operations behind t.mu.
 func (t *lspTool) getServer(ctx context.Context, filePath, serverName string) (*lsp.Server, error) {
 	key, cfg, err := t.route(filePath, serverName)
 	if err != nil {
@@ -219,7 +322,11 @@ func (t *lspTool) getServer(ctx context.Context, filePath, serverName string) (*
 	defer t.mu.Unlock()
 
 	if srv, ok := t.servers[key]; ok {
-		return srv, nil
+		if srv.Running() {
+			return srv, nil
+		}
+		delete(t.servers, key)
+		go func() { _ = srv.Shutdown(context.Background()) }()
 	}
 
 	srv := lsp.NewServer(cfg)
@@ -370,11 +477,24 @@ func detectLang(path string) string {
 	}
 }
 
+// LSPTool returns a Tool backed by long-lived language-server subprocesses
+// (one per workspace/language pair, plus any named servers). Servers survive
+// cancellation of the context that started them and stop only on Close: a
+// host that creates the tool per request must Close it when done, or every
+// request leaks a server process (e.g. gopls). This is a behavior change from
+// when servers died with their starting context. LSPTool returns the Tool
+// interface, which has no Close method, so closing requires a type assertion:
+//
+//	t := LSPTool(...)
+//	defer t.(interface{ Close() error }).Close()
+//
+// A server that exits or loses its connection is restarted transparently on
+// the next call.
 func LSPTool(opts ...LSPOption) Tool {
 	t := &lspTool{
 		BaseTool: BaseTool{
 			ToolName:        "LSP",
-			ToolDescription: "Interact with Language Server Protocol servers to get code intelligence (go-to-definition, find-references, hover, symbols, diagnostics, code actions, rename previews).",
+			ToolDescription: "Interact with Language Server Protocol servers to get code intelligence (go-to-definition, find-references, hover, symbols, diagnostics, code actions, rename previews). Results reflect only files the server knows about: after editing or creating a file, run diagnostics on that file first to load its latest content and refresh cross-file results (other files' diagnostics and rename previews). For files changed on disk outside this tool, pass their paths in changedFiles so the server is notified before the operation.",
 			ToolSchema:      lspSchema,
 			ReadOnly:        true,
 			ConcurrencySafe: true,
