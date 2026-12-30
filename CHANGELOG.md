@@ -101,6 +101,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   and a finishing steerable agent admits queued waiters just like a one-shot
   agent (PR #321 review).
 
+### Fixed — Team input estimate
+
+- Before the first activation, `TeamParticipant.State` now counts every text
+  block in tool results from the loaded state and queued updates. Previously
+  only the first text block contributed to the input token estimate.
+
 ### Added — Sandbox policy wiring
 
 - Opt-in `agent.WithSandboxPolicy` enforces a `sandbox.Policy` on the default

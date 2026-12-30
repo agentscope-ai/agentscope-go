@@ -537,6 +537,27 @@ func updateTokens(u *agent.ThreadUpdate) int {
 
 func runes(s string) int { return utf8.RuneCountInString(s) }
 
+// toolResultRunes counts all text in a result. GetOutputText returns only
+// the first text block when the output is a list.
+func toolResultRunes(output any) int {
+	if text, ok := output.(string); ok {
+		return runes(text)
+	}
+	blocks, _ := output.([]message.ContentBlock)
+	n := 0
+	for _, block := range blocks {
+		switch b := block.(type) {
+		case message.TextBlock:
+			n += runes(b.Text)
+		case *message.TextBlock:
+			if b != nil {
+				n += runes(b.Text)
+			}
+		}
+	}
+	return n
+}
+
 // msgRunes counts the characters of the text, tool calls and tool results
 // of msgs.
 func msgRunes(msgs []*message.Msg) int {
@@ -552,7 +573,7 @@ func msgRunes(msgs []*message.Msg) int {
 			case message.ToolCallBlock:
 				n += runes(v.Name) + runes(v.Input)
 			case message.ToolResultBlock:
-				n += runes(v.GetOutputText())
+				n += toolResultRunes(v.Output)
 			case message.ThinkingBlock:
 				n += runes(v.Thinking)
 			}
