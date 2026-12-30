@@ -175,8 +175,11 @@ func (c *StdioClient) initialize(ctx context.Context) error {
 	}
 
 	// Send initialized notification (no id, no response expected)
-	notif := jsonrpcRequest{JSONRPC: "2.0", Method: "notifications/initialized"}
-	data, _ := json.Marshal(notif)
+	notif := jsonrpcNotification{JSONRPC: "2.0", Method: "notifications/initialized"}
+	data, err := json.Marshal(notif)
+	if err != nil {
+		return fmt.Errorf("mcp stdio: marshal initialized notification: %w", err)
+	}
 	c.lifeMu.Lock()
 	stdin := c.stdin
 	c.lifeMu.Unlock()

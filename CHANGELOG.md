@@ -11,6 +11,20 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Fixed — MCP stdio JSON-RPC ID and notification handling
+
+- `mcp.StdioClient` now omits `"id"` from the `notifications/initialized`
+  handshake notification per JSON-RPC 2.0 §4.1 and the MCP lifecycle spec
+  (previously serialized `"id":0`, causing strict MCP servers to reject it as a
+  request and leave the session uninitialized).
+- `mcp.StdioServer` now preserves arbitrary valid MCP request IDs (`0`,
+  negative/large integers, and strings) instead of treating `"id":0` as a
+  notification (which hung `@modelcontextprotocol/sdk` clients on `initialize`)
+  or rejecting string IDs with `-32700 parse error`, emits `"id":null` on
+  parse/invalid-request errors when no valid ID can be decoded, validates
+  `"jsonrpc":"2.0"` and `tools/call` object params, and skips whitespace-only
+  lines.
+
 ### Added — Embedded-JS workflows and model arena
 
 - `workflow` embeds JS via goja (pure Go) with agent fan-out, a budget bridge,

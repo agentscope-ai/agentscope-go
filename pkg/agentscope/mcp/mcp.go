@@ -161,6 +161,13 @@ type jsonrpcRequest struct {
 	Params  any    `json:"params,omitempty"`
 }
 
+// jsonrpcNotification omits "id" per JSON-RPC 2.0 §4.1 so spec-compliant
+// MCP servers treat it as a notification rather than a request with id 0.
+type jsonrpcNotification struct {
+	JSONRPC string `json:"jsonrpc"`
+	Method  string `json:"method"`
+}
+
 type jsonrpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      int             `json:"id"`
@@ -173,11 +180,10 @@ type jsonrpcError struct {
 	Message string `json:"message"`
 }
 
-// jsonrpcEnvelope classifies an inbound line before full decoding: a
-// non-empty Method marks server-initiated traffic (a request when ID is
-// present, a notification otherwise). ID is kept raw because server-chosen
-// request IDs may be strings — unlike client IDs, which are ints — and must
-// be echoed verbatim in the response.
+// jsonrpcEnvelope decodes an inbound JSON-RPC message while preserving the raw
+// ID and Params tokens. Keeping ID as json.RawMessage distinguishes absent IDs
+// (notifications) from explicit "id":0 and preserves string/numeric request IDs
+// verbatim across both StdioClient (server-initiated traffic) and StdioServer.
 type jsonrpcEnvelope struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
@@ -185,8 +191,8 @@ type jsonrpcEnvelope struct {
 	Params  json.RawMessage `json:"params"`
 }
 
-// jsonrpcRawResponse responds to a server-initiated request, echoing the
-// server-chosen ID verbatim.
+// jsonrpcRawResponse carries a JSON-RPC response whose ID is echoed verbatim as
+// raw JSON (string, number, or null on parse/invalid-request errors).
 type jsonrpcRawResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
