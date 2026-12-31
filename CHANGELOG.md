@@ -23,6 +23,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `thread.Descriptor{Name: "edge", Zone: thread.ZoneEdge}`. Existing keyed
   literals need no changes.
 
+### Fixed — Excel worksheet order
+
+- `ExcelParser` now reads the first worksheet in workbook order after tabs
+  are moved and records its actual name in `sheet_name`. Minimal archives
+  without a workbook manifest keep the `sheet1.xml` fallback.
+
 ### Fixed — Queued workflow fan-out budget enforcement
 
 - `workflow`: `budgetAgent.Reply` now checks `BudgetTracker.Exceeded()` after

@@ -130,7 +130,7 @@ func presentationSlides(z *zip.Reader) []pptSlide {
 			} `xml:"sldId"`
 		} `xml:"sldIdLst"`
 	}
-	if !decodePPTPart(z, "ppt/presentation.xml", &deck) || deck.List == nil {
+	if !decodeOfficePart(z, "ppt/presentation.xml", &deck) || deck.List == nil {
 		return nil
 	}
 	ns := deck.XMLName.Space
@@ -151,7 +151,7 @@ func presentationSlides(z *zip.Reader) []pptSlide {
 			Mode   string `xml:"TargetMode,attr"`
 		} `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationship"`
 	}
-	if !decodePPTPart(z, "ppt/_rels/presentation.xml.rels", &links) {
+	if !decodeOfficePart(z, "ppt/_rels/presentation.xml.rels", &links) {
 		return nil
 	}
 	files := make(map[string]*zip.File, len(z.File))
@@ -185,7 +185,7 @@ func presentationSlides(z *zip.Reader) []pptSlide {
 	return slides
 }
 
-func decodePPTPart(z *zip.Reader, name string, dst any) bool {
+func decodeOfficePart(z *zip.Reader, name string, dst any) bool {
 	f, err := z.Open(name)
 	if err != nil {
 		return false

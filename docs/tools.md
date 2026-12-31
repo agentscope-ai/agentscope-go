@@ -389,7 +389,7 @@ The `rag/parser` package converts common file formats into `rag.Document` slices
 | `TextParser` | `.txt`, `.md`, `.csv`, `.log` | Plain text with configurable chunking; removes a leading UTF-8 BOM |
 | `PDFParser` | `.pdf` | PDF 1.x and 2.0 text extraction and chunking per physical page |
 | `WordParser` | `.docx` | Extracts Word run text, preserving tabs and line breaks |
-| `ExcelParser` | `.xlsx` | Row-based text extraction from spreadsheets |
+| `ExcelParser` | `.xlsx` | Rows from the first worksheet in workbook order, with its name in `sheet_name` |
 | `PPTParser` | `.pptx` | Slide text in presentation order from Strict and Transitional PowerPoint files |
 
 `PPTParser` uses the one-based position in the presentation for `slide_number`

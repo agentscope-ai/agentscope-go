@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 
@@ -14,7 +15,7 @@ import (
 )
 
 // ExcelParser parses .xlsx files (Office Open XML Spreadsheet) into Document chunks.
-// It reads shared strings and sheet data from the ZIP archive.
+// It reads the first worksheet in workbook order, including hidden sheets.
 type ExcelParser struct {
 	Cfg ChunkConfig
 }
@@ -48,8 +49,14 @@ func (p *ExcelParser) Parse(_ context.Context, r io.Reader, filename string) ([]
 		sharedStrings = nil
 	}
 
-	// Read sheet1 data
-	sheetText, err := readSheet(zipReader, sharedStrings)
+	sheet, name := firstWorksheet(zipReader)
+	if sheet == nil {
+		if name == "" {
+			return nil, nil // The workbook contains no worksheets.
+		}
+		return nil, fmt.Errorf("excel parser: failed to read sheet data: sheet1.xml not found")
+	}
+	sheetText, err := readSheet(sheet, sharedStrings)
 	if err != nil {
 		return nil, fmt.Errorf("excel parser: failed to read sheet data: %w", err)
 	}
@@ -66,7 +73,7 @@ func (p *ExcelParser) Parse(_ context.Context, r io.Reader, filename string) ([]
 			Content: chunk,
 			Meta: map[string]any{
 				"filename":    filename,
-				"sheet_name":  "Sheet1",
+				"sheet_name":  name,
 				"chunk_index": i,
 			},
 		})
@@ -171,19 +178,91 @@ func xlsxColumn(ref string) int {
 	return column
 }
 
-// readSheet parses xl/worksheets/sheet1.xml and converts rows to tab-separated text.
-func readSheet(zr *zip.Reader, sharedStrings []string) (string, error) {
-	var file *zip.File
-	for _, f := range zr.File {
-		if f.Name == "xl/worksheets/sheet1.xml" {
-			file = f
-			break
+// Match expanded names: a namespace declaration such as xmlns:name is
+// not the sheet's unqualified name attribute.
+type xlsxAttrs []xml.Attr
+
+func (attrs xlsxAttrs) get(space, local string) string {
+	for _, attr := range attrs {
+		if attr.Name.Space == space && attr.Name.Local == local {
+			return attr.Value
 		}
 	}
-	if file == nil {
-		return "", fmt.Errorf("sheet1.xml not found")
-	}
+	return ""
+}
 
+// firstWorksheet resolves the display name and part together. Reordering tabs
+// does not rename the parts. For minimal or incomplete archives, keep reading
+// sheet1.xml under its original default label.
+func firstWorksheet(z *zip.Reader) (*zip.File, string) {
+	const (
+		transitional = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+		strict       = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+		rel          = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+		strictRel    = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+	)
+	files := make(map[string]*zip.File, len(z.File))
+	for _, f := range z.File {
+		files[f.Name] = f
+	}
+	fallback := files["xl/worksheets/sheet1.xml"]
+	var book struct {
+		XMLName xml.Name `xml:"workbook"`
+		Sheets  *struct {
+			XMLName xml.Name
+			Items   []struct {
+				XMLName xml.Name
+				Attrs   xlsxAttrs `xml:",any,attr"`
+			} `xml:"sheet"`
+		} `xml:"sheets"`
+	}
+	var links struct {
+		XMLName xml.Name `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationships"`
+		Items   []struct {
+			Attrs xlsxAttrs `xml:",any,attr"`
+		} `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationship"`
+	}
+	if !decodeOfficePart(z, "xl/workbook.xml", &book) || book.Sheets == nil ||
+		!decodeOfficePart(z, "xl/_rels/workbook.xml.rels", &links) {
+		return fallback, "Sheet1"
+	}
+	ns := book.XMLName.Space
+	if (ns != transitional && ns != strict) || book.Sheets.XMLName.Space != ns {
+		return fallback, "Sheet1"
+	}
+	byID := make(map[string]xlsxAttrs, len(links.Items))
+	for _, link := range links.Items {
+		byID[link.Attrs.get("", "Id")] = link.Attrs
+	}
+	for _, sheet := range book.Sheets.Items {
+		name := sheet.Attrs.get("", "name")
+		id := sheet.Attrs.get(rel, "id")
+		if id == "" {
+			id = sheet.Attrs.get(strictRel, "id")
+		}
+		link, ok := byID[id]
+		if sheet.XMLName.Space != ns || name == "" || id == "" || !ok || link.get("", "TargetMode") == "External" {
+			return fallback, "Sheet1"
+		}
+		switch link.get("", "Type") {
+		case rel + "/chartsheet", strictRel + "/chartsheet", rel + "/dialogsheet", strictRel + "/dialogsheet":
+			continue
+		case rel + "/worksheet", strictRel + "/worksheet":
+			target := link.get("", "Target")
+			if !path.IsAbs(target) {
+				target = path.Join("xl", target)
+			}
+			if f := files[strings.TrimPrefix(path.Clean(target), "/")]; f != nil {
+				return f, name
+			}
+		}
+		return fallback, "Sheet1"
+	}
+	return nil, ""
+}
+
+// readSheet converts rows from a worksheet part to tab-separated text.
+func readSheet(file *zip.File, sharedStrings []string) (string, error) {
 	rc, err := file.Open()
 	if err != nil {
 		return "", err
