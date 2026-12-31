@@ -69,6 +69,8 @@ type activation struct {
 	// recoverWith are the user inputs a recovery joined to the request this
 	// activation resumes, in log order; its input quotes them.
 	recoverWith []*Entry
+	// notes go ahead of its input (inputRec.note).
+	notes []string
 	// progressN counts the progress entries it wrote.
 	progressN int
 	limited   bool // Pending is budgeted
@@ -149,10 +151,12 @@ func (c *Coordinator) holdsForegroundLocked(a *activation) bool {
 }
 
 // idleOwnerLocked reports whether ps is the owner with nothing running or
-// queued while the foreground is free.
+// queued while the foreground is free. A BackgroundOnly participant never is,
+// even when an older log names it as the owner: no report may wake it into
+// the foreground.
 func (c *Coordinator) idleOwnerLocked(ps *partState) bool {
-	return !c.closed && c.owner == ps.name && ps.running == nil && len(ps.queue) == 0 &&
-		c.fg == nil && !c.routing
+	return !c.closed && c.owner == ps.name && !c.backgroundOnly(ps.name) &&
+		ps.running == nil && len(ps.queue) == 0 && c.fg == nil && !c.routing
 }
 
 // runActivation runs one activation from import to settlement.
@@ -374,7 +378,7 @@ func (c *Coordinator) inputText(a *activation) string {
 	case actWake:
 		return renderEntry(t)
 	default:
-		return t.Text()
+		return strings.Join(append(slices.Clone(a.notes), t.Text()), "\n")
 	}
 }
 
@@ -538,16 +542,16 @@ func unknownEffects(who string, calls int, basedOn uint64) Entry {
 }
 
 // failoverLocked moves the foreground away from a failed owner, once per
-// query cycle, to another available participant. The new owner takes the
-// failed run's other inputs too. Without a new owner it writes a no_owner
-// marker, and those inputs end with the request.
+// query cycle, to another available participant that is not BackgroundOnly.
+// The new owner takes the failed run's other inputs too. Without a new owner
+// it writes a no_owner marker, and those inputs end with the request.
 func (c *Coordinator) failoverLocked(a *activation, end *ActivationEnd, f *sealFacts) {
 	from := a.part
 	t := a.trigger.Seq
 	var to *partState
 	if !c.cycle.failedOver {
 		for _, ps := range c.order {
-			if ps != from && f.avail[ps.name] {
+			if ps != from && c.validTarget(ps.name, f.avail) {
 				to = ps
 				break
 			}

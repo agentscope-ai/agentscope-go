@@ -135,7 +135,9 @@ type ThreadUpdate struct {
 	// Reset clears Context, the agent's own Summary, the read cache, any
 	// pending background precompression and the provider-grounded token
 	// floor (lastModelInputTokens), before anything else applies. Permission
-	// grants, Plan and the toolkit are kept. Only allowed between replies.
+	// grants, Plan, the facts WithWorkingMemory retained and the toolkit are
+	// kept; the cleared messages are not passed to its extractor. Only
+	// allowed between replies.
 	Reset bool
 	// PeerSummary, when non-nil, replaces the slot. Context messages that
 	// carry a thread seq covered by it (seq <= Through and not Excluded) are
@@ -210,11 +212,11 @@ type ThreadView struct {
 	ContextMessages int
 	// InputTokens estimates the model input the next call would send (the
 	// system prompt with state awareness and skill instructions, summaries,
-	// thread messages, plan, context and tool schemas): the model's
-	// CountTokens estimate, floored by the provider-reported input of the
-	// last successful call. It is an estimate only. It uses the raw system
-	// prompt: OnSystemPrompt middleware is not run, so prompt changes a
-	// middleware makes are not counted.
+	// thread messages, the facts WithWorkingMemory retained, plan, context
+	// and tool schemas): the model's CountTokens estimate, floored by the
+	// provider-reported input of the last successful call. It is an estimate
+	// only. It uses the raw system prompt: OnSystemPrompt middleware is not
+	// run, so prompt changes a middleware makes are not counted.
 	InputTokens int
 	// Window is the context size the compression path works against
 	// (ContextConfig.ContextSize, else the model's resolved window, the

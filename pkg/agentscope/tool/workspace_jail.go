@@ -43,6 +43,12 @@ func WithWorkspaceGrants(ctx context.Context, dirs []string) context.Context {
 	return context.WithValue(ctx, workspaceGrantsKey{}, cp)
 }
 
+// WithoutWorkspaceGrants masks inherited grants while preserving the jail
+// root. Recovery uses only the current host's authorized directories.
+func WithoutWorkspaceGrants(ctx context.Context) context.Context {
+	return context.WithValue(ctx, workspaceGrantsKey{}, []string(nil))
+}
+
 // getWorkspaceGrants returns the session-granted directories, or nil.
 func getWorkspaceGrants(ctx context.Context) []string {
 	if g, ok := ctx.Value(workspaceGrantsKey{}).([]string); ok {

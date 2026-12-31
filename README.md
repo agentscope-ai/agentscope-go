@@ -256,7 +256,7 @@ to the same catalog.
 | Cloud-edge shared session | [Main Thread log, Coordinator, participants and routing](docs/main-thread.md) · [Design](docs/design/main-thread.md) |
 | Managed loop | [Experimental durable server loop with steering and access rules](docs/managed-loop.md) |
 | Shared HTTP service | [Experimental owner-scoped sessions and request-aware construction](docs/scoped-service.md) |
-| Application deployment | [Deployment](docs/deployment.md) · [Execution and session limits](docs/adversarial-hardening.md) · [Reply recovery](docs/reply-recovery.md) |
+| Application deployment | [Deployment](docs/deployment.md) · [Execution and session limits](docs/adversarial-hardening.md) · [Reply recovery](docs/reply-recovery.md) · [Durable approvals](docs/reply-recovery.md#durable-local-approvals) |
 | OpenAI-compatible serving | [Experimental Chat Completions handler and client contract](docs/openai-serving.md) |
 | Runtime and evaluation | [Runtime features](docs/go-exclusive.md) · [Load and quality testing](docs/benchmarks.md) · [Replay and evaluation source](pkg/agentscope/replay/) |
 | Local models and devices | [Edge deployment](docs/edge-deployment.md) · [Device tools](docs/device-tools.md) · [Multi-device coordination](docs/multi-device.md) · [Offline operation](docs/offline-operation.md) |

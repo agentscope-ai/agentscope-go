@@ -58,6 +58,65 @@ the middleware output is sealed are rejected without executing another core.
 This API applies to UnifiedAgent replies; the loop bridge does not provide
 reply recovery.
 
+## Durable local approvals
+
+To release the worker while a human considers a local tool call, use a
+private directory and a stable session ID. On restart, supply the same
+agent name and session ID, the current toolkit and current host permissions.
+
+```go
+saver, err := storage.NewInterruptFileSaver(dir)
+if err != nil {
+    return err
+}
+a := agent.NewUnifiedAgent("bot", prompt, model,
+    agent.WithState(&agent.AgentState{SessionID: sessionID}),
+    agent.WithStateSaver(saver), agent.WithReplyRecovery(),
+    agent.WithDurableApprovals(), agent.WithToolkit(tools),
+    agent.WithPermissionContext(policy))
+```
+
+1. Call `ReplyStream` and drain it. A `RequireUserConfirmEvent` carries
+   `Metadata["interrupt_id"]` as a string. The prompt is already saved.
+   The stream ends with `ReplyInterrupted`. No lock is held while waiting.
+2. To redisplay an open request, call `ResumeReplyStream(ctx)`. Only the
+   session ID is needed in `WithState`. The agent loads the checkpoint
+   through the extension. Ordinary checkpoint APIs are disabled.
+3. Authorize session access before displaying or answering. Call
+   `a.ResumeInterrupt(ctx, sessionID, agent.InterruptID(id), agent.ApproveOnce)`
+   or use `agent.RefuseOnce`. Drain the returned stream. A later prompt
+   gets a new ID. A stale answer or busy session returns
+   `agent.ErrInterruptConflict`. Reload after a conflict or I/O error.
+
+For a managed host (#337), map the session-unique call ID in `Asks` and
+`Confirm` to the durable interrupt ID. Preserve that mapping across restarts.
+Ignore answers to closed prompts, even if a provider reuses its tool call ID.
+Never assign a closed host ID to a new prompt.
+
+Optional `WithApprovalTimeout(d)` sets an absolute deadline for each new
+prompt. At or after the deadline, expiry counts as refusal even if the
+process was offline. New input
+closes the previous wait. Queued confirmations cannot answer it.
+
+The saver locks the session across synchronous execution and the atomic
+result write. A long tool holds this lock even if it ignores cancellation.
+Reentry fails immediately. On recovery a stored approval is checked again
+under current policy. If execution started and no result survived, recovery
+records an interrupted result with unknown outcome. Verify external effects
+before requesting the operation again. This provides no exactly-once guarantee.
+
+Use a local filesystem with OS locking and atomic replacement. Never remove
+lock files, restore old files over live records, or discard deletion markers.
+To stop or evict a session, call `LockedSession.Delete` with the loaded
+version. Every successful
+write survives a subsequent callback error. Recreating a session changes its
+lifetime. This dedicated saver is independent of checkpoint history.
+`ListSessions`, `LoadState`, `SaveState` and `DeleteSession` return errors.
+Importing, forking and rewinding sessions are unsupported. Use streaming
+replies with one local non-streaming tool per model step. This mode excludes
+`Observe`, `NewConversation`, external tools, concurrent batches and the loop
+bridge.
+
 ## Optional completed-reply history
 
 Use `storage.NewInMemoryCheckpointHistoryStorage(limit)` in place of a plain

@@ -388,6 +388,10 @@ limits. Shared governance across ordinary Agent/helper paths remains proposed.
   once; calls after its output closes are rejected. Pending tools retain their
   unfinished iteration on resume and pass current validation. See the
   [reply recovery guide](docs/reply-recovery.md).
+- `WithDurableApprovals` opts streaming replies into an independent file
+  format and single-call approval protocol. It requires reply recovery,
+  current host permissions and an `InterruptSaver`. Existing checkpoint
+  formats and savers are unchanged. See [limits and recovery](docs/reply-recovery.md#durable-local-approvals).
 - Ordinary checkpoints keep schema 1; recovery checkpoints use schema 2 and
   budget snapshot version 1; checkpoints of agents holding thread state
   (`AgentState.PeerSummary` or `ThreadCursor`) use schema 3, which takes

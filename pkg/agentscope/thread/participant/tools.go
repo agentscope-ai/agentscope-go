@@ -163,6 +163,8 @@ var toolSchemas = map[string]string{
 // PrepareOptions.Tools leave transfer out, use PrepareOptions.SystemPromptSection;
 // for one built with NewAgentParticipant, which has no thread tools, use
 // PrepareOptions{Tools: []string{}}.SystemPromptSection.
+// The invitation is also left out when a transfer could only fail, because
+// self or every peer is BackgroundOnly.
 // Whether it invites a transfer, and in which words, is EXPERIMENTAL.
 func SystemPromptSection(self thread.Descriptor, all []thread.Descriptor) string { //nolint:gocritic // the value parameter keeps the documented API
 	return systemPromptSection(self, all, true)
@@ -184,10 +186,24 @@ func systemPromptSection(self thread.Descriptor, all []thread.Descriptor, transf
 	}
 	s := "You are participant " + self.Name + " (zone " + string(self.Zone) + ") in a session shared through one " +
 		"thread log. Each participant has its own context and tools; only what it publishes reaches the others."
-	if transfer {
+	if transfer && mayTransfer(&self, all) {
 		s += " Hand the conversation over with transfer when another participant is better placed to continue."
 	}
 	return s + "\n" + peers
+}
+
+// mayTransfer reports whether self can ever hand the foreground over: neither
+// it nor every peer is BackgroundOnly.
+func mayTransfer(self *thread.Descriptor, all []thread.Descriptor) bool {
+	if self.BackgroundOnly {
+		return false
+	}
+	for i := range all {
+		if all[i].Name != self.Name && !all[i].BackgroundOnly {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------- arguments
