@@ -23,6 +23,20 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `thread.Descriptor{Name: "edge", Zone: thread.ZoneEdge}`. Existing keyed
   literals need no changes.
 
+### Added — Managed loop
+
+- Experimental `managedloop` implements the `ManagedLoop` interface settled in
+  #337 for plain agents: `Run`, `Stop`, `Summarize`, `Log` and `Open`. A session
+  is one append-only log, and a run continues from it after a pause or a restart.
+  An answered model call is not repeated, and a tool call never starts twice.
+- `Request.Steer` lets the open run take the input of a waiting run before its
+  next model call. `Response.TakenBy` names the run that took it.
+- `managedloop.Guard` lets signed-in callers use only their own sessions and the
+  sessions that started from them.
+- Goals, workflows, background agents that an agent starts, compaction, deletion
+  and a store that survives the process are not implemented yet. See
+  `docs/managed-loop.md`.
+
 ### Fixed — Queued workflow fan-out budget enforcement
 
 - `workflow`: `budgetAgent.Reply` now checks `BudgetTracker.Exceeded()` after

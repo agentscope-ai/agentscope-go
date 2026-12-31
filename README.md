@@ -254,6 +254,7 @@ to the same catalog.
 | Goal execution | [Experimental GoalPipeline and Agent adapters](docs/goal-pipeline.md) |
 | Named-member teams | [Experimental serial TeamPipeline and host interactions](docs/team-pipeline.md) |
 | Cloud-edge shared session | [Main Thread log, Coordinator, participants and routing](docs/main-thread.md) · [Design](docs/design/main-thread.md) |
+| Managed loop | [Experimental durable server loop with steering and access rules](docs/managed-loop.md) |
 | Shared HTTP service | [Experimental owner-scoped sessions and request-aware construction](docs/scoped-service.md) |
 | Application deployment | [Deployment](docs/deployment.md) · [Execution and session limits](docs/adversarial-hardening.md) · [Reply recovery](docs/reply-recovery.md) · [Durable approvals](docs/reply-recovery.md#durable-local-approvals) |
 | OpenAI-compatible serving | [Experimental Chat Completions handler and client contract](docs/openai-serving.md) |
