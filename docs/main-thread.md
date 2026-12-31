@@ -364,7 +364,9 @@ Coordinator, not the router or a prompt, keeps the foreground from it:
 * A log written before the field was set may name it as the owner. It then
   resumes no request, and no report wakes it. The open requests are routed
   again, and the input of the participant that takes them names each one and
-  warns that earlier work on them may or may not have taken effect.
+  warns that earlier work on them may or may not have taken effect. A request
+  that waits for the next message after two restarts keeps its warning until a
+  participant takes it.
 * `NewCoordinator` refuses a configuration in which every participant has the
   field set.
 

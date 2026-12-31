@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/thread"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/thread/participant"
@@ -71,6 +72,9 @@ func TestE2EBackgroundOnlyParticipant(t *testing.T) {
 	}
 
 	const task = "Write the trip report to report.md."
+	// The worker reports only after the cloud has replied. A report during
+	// the reply would reach the cloud at its next step instead of waking it.
+	replied := make(chan struct{})
 	models["cloud"].script(
 		act("", toolCall(participant.ToolTransfer, map[string]any{"to": "worker", "goal": "a trip report", "remaining": []string{"write it"}})),
 		inspect(func(c *wireCall) {
@@ -94,12 +98,25 @@ func TestE2EBackgroundOnlyParticipant(t *testing.T) {
 				t.Errorf("the worker got the tools %v and the input:\n%s", c.tools, c.lastUser())
 			}
 		}, act("", toolCall("write_file", map[string]any{"path": "report.md"}))),
-		say("The report is in report.md."),
+		func(ctx context.Context, c *wireCall) (*model.ChatResponse, error) {
+			select {
+			case <-replied:
+				return say("The report is in report.md.")(ctx, c)
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
 	)
 
 	if _, err := c.Submit(t.Context(), thread.Query{Text: "Write a report on my trip."}); err != nil {
 		t.Fatal(err)
 	}
+	events.waitFor(t, "the cloud's first reply", func(evs []thread.Event) bool {
+		return slices.ContainsFunc(evs, func(ev thread.Event) bool { //nolint:gocritic // slices passes elements by value
+			return ev.Entry != nil && ev.Entry.Kind == thread.KindReply
+		})
+	})
+	close(replied)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if err := c.WaitIdle(ctx); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -132,6 +133,45 @@ func TestBackgroundOnlyCannotBeNamed(t *testing.T) {
 	}
 }
 
+// TestBackgroundOnlyNamedWhileAReplyRuns: a query that names the participant
+// while another one replies steers that reply. Only when the reply ends
+// without taking it is the query routed, and then refused.
+func TestBackgroundOnlyNamedWhileAReplyRuns(t *testing.T) {
+	for _, taken := range []bool{true, false} {
+		edge, cloud, worker := backgroundParts()
+		cloud.started = make(chan Activation, 1)
+		release := make(chan struct{})
+		cloud.push(gate(release, func(r *fakeRun) *ActivationEnd {
+			if taken {
+				r.pending()
+			}
+			return r.reply("done")
+		}))
+		env := newCoEnv(t, nil, nil, cloud, edge, worker)
+		first := env.say("plan my trip")
+		waitStarted(t, cloud)
+		named := env.submit(Query{Text: "worker, book the hotel", Explicit: "worker"})
+		close(release)
+		env.idle()
+		log := env.log()
+		want, steered := []string{"user_input", "owner_change", "user_input", "reply"}, []uint64{named}
+		if !taken {
+			want, steered = append(want, "marker:no_owner"), nil
+		}
+		if got := kindsOf(log); !reflect.DeepEqual(got, want) {
+			t.Fatalf("taken %v: log = %v", taken, got)
+		}
+		if rep := log[3]; rep.BasedOn != first || !slices.Equal(rep.Steered, steered) {
+			t.Fatalf("taken %v: reply = %+v", taken, rep)
+		}
+		if !taken && (log[4].BasedOn != named || !strings.Contains(log[4].Marker.Detail, ErrNotAllowed.Error())) {
+			t.Fatalf("marker = %+v", log[4])
+		}
+		onlyActivation(t, cloud)
+		noActivations(t, worker, edge)
+	}
+}
+
 // TestBackgroundOnlyTakesNoFailover: a failed owner's request goes to the
 // next participant that may own it, or to nobody.
 func TestBackgroundOnlyTakesNoFailover(t *testing.T) {
@@ -242,6 +282,11 @@ func TestBackgroundOnlyOwnerInTheLog(t *testing.T) {
 		oc.BasedOn = 1
 		return oc
 	}
+	restarted := func(leaf uint64) Entry {
+		mk := markerEntry(MarkerRestarted, leaf, "restarted")
+		mk.DedupKey = restartPrefix + strconv.FormatUint(leaf, 10)
+		return mk
+	}
 	t.Run("open request", func(t *testing.T) {
 		store := NewMemoryStore(WithClock(fixedClock()))
 		mustAppend(t, store, nil, userInput("book the hotel"))
@@ -339,6 +384,93 @@ func TestBackgroundOnlyOwnerInTheLog(t *testing.T) {
 		}
 		noActivations(t, worker, edge)
 	})
+	t.Run("request parked after repeated restarts", func(t *testing.T) {
+		// The request waits for the next query, and the warning waits with it.
+		store := NewMemoryStore(WithClock(fixedClock()))
+		mustAppend(t, store, nil, userInput("book the hotel"))
+		mustAppend(t, store, &Guard{}, toWorker())
+		mustAppend(t, store, nil, restarted(1), restarted(3))
+		edge, cloud, worker := backgroundParts()
+		env := newCoEnv(t, store, func(cfg *Config) { cfg.RecoveryNote = "out of memory" }, cloud, edge, worker)
+		env.idle()
+		if got := kindsOf(env.log()[4:]); !reflect.DeepEqual(got, []string{"marker:recovered"}) {
+			t.Fatalf("recovery wrote %v", got)
+		}
+		noActivations(t, worker, cloud, edge)
+		env.say("hello?")
+		env.idle()
+		want := `[The session restarted before the user's request #1 "book the hotel" was answered, and worker may have worked on it (host: out of memory). ` +
+			"Work done before the restart may or may not have taken effect: check the actual state before you redo anything. " +
+			"You answer it now.]\nhello?"
+		if a := onlyActivation(t, cloud); a.Input != want {
+			t.Fatalf("input = %q\nwant    %q", a.Input, want)
+		}
+		noActivations(t, worker, edge)
+	})
+	t.Run("parked request behind an open one", func(t *testing.T) {
+		// The run of the open request takes the parked one too, and its import
+		// ends before the recovered marker, so the warning must be in its input.
+		store := NewMemoryStore(WithClock(fixedClock()))
+		mustAppend(t, store, nil, userInput("book the hotel"))
+		mustAppend(t, store, &Guard{}, toWorker())
+		mustAppend(t, store, nil, restarted(1), restarted(3), userInput("and a taxi"))
+		edge, cloud, worker := backgroundParts()
+		env := newCoEnv(t, store, nil, cloud, edge, worker)
+		env.idle()
+		a := onlyActivation(t, cloud)
+		for _, want := range []string{
+			`the user's request #1 "book the hotel" was answered, and worker may have worked on it`,
+			`the user's request #5 "and a taxi" was answered, and worker may have worked on it`,
+		} {
+			if !strings.Contains(a.Input, want) {
+				t.Fatalf("input %q lacks %q", a.Input, want)
+			}
+		}
+		if a.Trigger.Seq != 5 || !strings.HasSuffix(a.Input, "]\nand a taxi") {
+			t.Fatalf("activation = %+v", a)
+		}
+		if replies := findEntries(env.log(), KindReply, ""); len(replies) != 1 || !slices.Equal(replies[0].Steered, []uint64{1}) {
+			t.Fatalf("replies = %+v", replies)
+		}
+		noActivations(t, worker, edge)
+	})
+	t.Run("parked request ahead of an open one", func(t *testing.T) {
+		// The older request runs first, and its reply takes the parked one at
+		// its next step: the warning comes with it.
+		store := NewMemoryStore(WithClock(fixedClock()))
+		mustAppend(t, store, nil, userInput("hello"))
+		mustAppend(t, store, &Guard{}, toWorker())
+		rep := replyFrom("worker", "hi")
+		rep.BasedOn = 1
+		mustAppend(t, store, &Guard{Owner: "worker", Epoch: 1}, rep)
+		mustAppend(t, store, nil, userInput("and a taxi"), userInput("book the hotel"), restarted(5), restarted(6))
+		edge, cloud, worker := backgroundParts()
+		var got *Sync
+		cloud.push(func(r *fakeRun) *ActivationEnd {
+			got = r.pending()
+			return r.reply("both answered")
+		})
+		env := newCoEnv(t, store, nil, cloud, edge, worker)
+		env.idle()
+		a := onlyActivation(t, cloud)
+		if a.Trigger.Seq != 4 || !strings.HasPrefix(a.Input, `[The session restarted before the user's request #4 "and a taxi" was answered, and worker may have worked on it. `) {
+			t.Fatalf("activation = %+v", a)
+		}
+		if got == nil || got.Cursor != 5 || !slices.Equal(syncTexts(got), []string{
+			`[#5 user] [The session restarted before the user's request #5 "book the hotel" was answered, and worker may have worked on it. ` +
+				"Work done before the restart may or may not have taken effect: check the actual state before you redo anything. " +
+				"You answer it now.]\nbook the hotel",
+		}) {
+			t.Fatalf("pending = %+v %q", got, syncTexts(got))
+		}
+		if e := env.log()[4]; e.Text() != "book the hotel" {
+			t.Fatalf("the log's input changed: %q", e.Text())
+		}
+		if replies := findEntries(env.log(), KindReply, ""); len(replies) != 2 || !slices.Equal(replies[1].Steered, []uint64{5}) {
+			t.Fatalf("replies = %+v", replies)
+		}
+		noActivations(t, worker, edge)
+	})
 	t.Run("waiting report", func(t *testing.T) {
 		// A report that would wake the idle owner wakes nobody, not even when
 		// a refused query makes the Coordinator look at the owner's reports,
@@ -373,6 +505,35 @@ func TestBackgroundOnlyOwnerInTheLog(t *testing.T) {
 		}
 		noActivations(t, worker, edge)
 	})
+}
+
+// TestBackgroundOnlyNeverStartsInTheForeground: should a caller ever choose
+// the participant, startForegroundLocked refuses it. The request ends visibly
+// with the input it took, and the input queued behind it still runs.
+func TestBackgroundOnlyNeverStartsInTheForeground(t *testing.T) {
+	edge, cloud, worker := backgroundParts()
+	env := newCoEnv(t, nil, nil, cloud, edge, worker)
+	c := env.c
+	c.mu.Lock()
+	stored := c.commitLocked("", []Entry{userInput("first"), userInput("second"), userInput("third")}, nil)
+	c.queueInputLocked(&inputRec{entry: stored[2]})
+	a := c.newActivationLocked(c.parts["worker"], actUser, &stored[1], true, 0)
+	a.steered = []*inputRec{{entry: stored[0]}}
+	c.startForegroundLocked(a)
+	c.mu.Unlock()
+	env.idle()
+	if a.ctx.Err() == nil {
+		t.Error("the refused activation was not canceled")
+	}
+	log := env.log()
+	if got := kindsOf(log); !reflect.DeepEqual(got, []string{"user_input", "user_input", "user_input", "marker:no_owner", "owner_change", "reply"}) ||
+		log[3].BasedOn != 2 || !slices.Equal(log[3].Steered, []uint64{1}) || !strings.Contains(log[3].Marker.Detail, "worker only runs background tasks") {
+		t.Fatalf("log = %+v", log)
+	}
+	if a := onlyActivation(t, cloud); a.Input != "third" {
+		t.Fatalf("input = %q", a.Input)
+	}
+	noActivations(t, worker, edge)
 }
 
 // TestRenderPeersBackgroundOnly: peers read that the participant only runs

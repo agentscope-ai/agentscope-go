@@ -246,6 +246,11 @@ func (c *Coordinator) recover(ctx context.Context) error {
 		c.resumeLocked(plan.resume, stored)
 	case plan.waiting != nil:
 		in := &inputRec{entry: cloneEntry(plan.waiting.root), q: recoveredQuery(plan.waiting.root)}
+		if c.backgroundOnly(c.owner) {
+			// Its own note: the run that takes it may be the one of a request
+			// queued above, or of a later Submit.
+			in.note = rerouteNote([]*reqChain{plan.waiting}, c.owner, c.cfg.RecoveryNote)
+		}
 		c.queueInputLocked(in)
 		c.parkLocked(in)
 	}

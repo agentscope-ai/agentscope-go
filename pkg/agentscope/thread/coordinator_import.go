@@ -336,6 +336,27 @@ func estimateText(s string) int {
 	return (utf8.RuneCountInString(s) + 3) / 4
 }
 
+// withNotesLocked returns entries with the note of each waiting input
+// (inputRec.note) ahead of its text. It leaves entries unchanged.
+func (c *Coordinator) withNotesLocked(entries []Entry) []Entry {
+	out := entries
+	for _, r := range c.inputs {
+		if r.note == "" {
+			continue
+		}
+		for i := range entries {
+			if entries[i].Seq != r.entry.Seq {
+				continue
+			}
+			if &out[0] == &entries[0] {
+				out = slices.Clone(entries)
+			}
+			out[i].Content = append(textContent(r.note), entries[i].Content...)
+		}
+	}
+	return out
+}
+
 // pending is Host.Pending: the projection of the entries up to the newest one
 // deliverable to the running participant, as a Sync. Deliverable are a
 // steering user input or a Notify report addressed to it while it holds the
@@ -379,6 +400,9 @@ func (c *Coordinator) pending(ctx context.Context, ps *partState, cursor uint64)
 		budget = max(a.budget, 1)
 	}
 	window := entries[:x+1]
+	if fgOwner {
+		window = c.withNotesLocked(window)
+	}
 	proj := Project(window, &ProjectionSpec{
 		Participant: ps.name,
 		After:       cursor,
