@@ -465,6 +465,33 @@ func TestPrepareOptionsSystemPromptSection(t *testing.T) {
 	}
 }
 
+// TestSystemPromptSectionBackgroundOnly: the section leaves the invitation
+// out when a transfer could only fail, and keeps it otherwise.
+func TestSystemPromptSectionBackgroundOnly(t *testing.T) {
+	worker := thread.Descriptor{Name: "worker", Zone: thread.ZoneCloud, Description: "writes reports", Window: 200000, BackgroundOnly: true}
+	for _, tc := range []struct {
+		name   string
+		self   thread.Descriptor
+		all    []thread.Descriptor
+		invite bool
+	}{
+		{"another peer can take over", cloudDesc, []thread.Descriptor{cloudDesc, worker, edgeDesc}, true},
+		{"every peer is background-only", cloudDesc, []thread.Descriptor{cloudDesc, worker}, false},
+		{"self is background-only", worker, []thread.Descriptor{cloudDesc, worker, edgeDesc}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, got := range []string{SystemPromptSection(tc.self, tc.all), (PrepareOptions{}).SystemPromptSection(tc.self, tc.all)} {
+				if strings.Contains(got, transferInvite) != tc.invite {
+					t.Fatalf("invites a transfer = %v, want %v:\n%s", !tc.invite, tc.invite, got)
+				}
+				if !strings.HasSuffix(got, "\n"+thread.RenderPeers(tc.self.Name, tc.all)) {
+					t.Fatalf("section = %q", got)
+				}
+			}
+		})
+	}
+}
+
 const (
 	cloudSection = "You are participant cloud (zone cloud) in a session shared through one thread log. " +
 		"Each participant has its own context and tools; only what it publishes reaches the others."

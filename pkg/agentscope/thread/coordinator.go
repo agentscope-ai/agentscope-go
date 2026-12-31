@@ -173,7 +173,8 @@ type Config struct {
 	Participants []Participant
 	// Router picks the owner of each query. Nil stays with the owner when it
 	// may take the query, else picks the first available participant that may
-	// (a participant the query names explicitly comes first).
+	// (a participant the query names explicitly comes first). A Router does
+	// not see the participants whose Descriptor sets BackgroundOnly.
 	Router Router
 	// Ledger defaults to NewLedger(nil).
 	Ledger *Ledger
@@ -356,6 +357,10 @@ type inputRec struct {
 	entry  Entry
 	q      Query
 	parked bool // waits for the next Submit (no owner, or recovered)
+	// note goes ahead of the input of the activation that takes it: recovery
+	// sets it when another participant may already have worked on the
+	// requests that activation answers.
+	note string
 }
 
 // cycleState holds the counters of the current query cycle.
@@ -448,6 +453,7 @@ func (cfg *Config) normalize() error {
 	}
 	names := make(map[string]Zone, len(cfg.Participants))
 	var edges []string
+	foreground := false // some participant may own the foreground
 	for i, p := range cfg.Participants {
 		if p == nil {
 			return fmt.Errorf("thread: participant %d is nil", i)
@@ -466,6 +472,10 @@ func (cfg *Config) normalize() error {
 		if d.Zone == ZoneEdge {
 			edges = append(edges, d.Name)
 		}
+		foreground = foreground || !d.BackgroundOnly
+	}
+	if !foreground {
+		return errors.New("thread: every participant is BackgroundOnly; at least one must be able to own the foreground")
 	}
 	s := &cfg.Summaries
 	switch {

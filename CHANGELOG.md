@@ -11,6 +11,18 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 
 ## [Unreleased]
 
+### Added — Main Thread participants for background tasks only
+
+- `thread.Descriptor.BackgroundOnly` keeps a participant out of the
+  foreground: it runs assigned tasks, but no query, transfer or failover makes
+  it the owner. The Coordinator enforces it, also when a router, a model or an
+  older log names the participant. It is off by default, and existing
+  participants behave as before (#337).
+- **BREAKING (source)** — Positional `thread.Descriptor` literals need
+  updating. Use keyed fields such as
+  `thread.Descriptor{Name: "edge", Zone: thread.ZoneEdge}`. Existing keyed
+  literals need no changes.
+
 ### Fixed — Queued workflow fan-out budget enforcement
 
 - `workflow`: `budgetAgent.Reply` now checks `BudgetTracker.Exceeded()` after
@@ -18,6 +30,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `AcquireAgent`, so queued fan-out agents fail with `ErrBudgetExceeded` once
   `MaxTokens` or `MaxDuration` is reached or exceeded instead of bypassing
   the limit.
+
+### Added — Durable local tool approvals
+
+- `agent.WithDurableApprovals` and `ResumeInterrupt` let a host answer a
+  saved approval by ID after a restart using `storage.NewInterruptFileSaver`.
+  See [durable local approvals](docs/reply-recovery.md#durable-local-approvals).
 
 ### Added — Embedded-JS workflows and model arena
 
