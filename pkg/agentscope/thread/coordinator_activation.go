@@ -107,7 +107,22 @@ func (c *Coordinator) newActivationLocked(ps *partState, kind actKind, trigger *
 }
 
 // startForegroundLocked makes a the foreground activation and queues it.
+// Callers never choose a BackgroundOnly participant. Should one do so, the
+// activation is refused here: its request and the inputs it took end with an
+// error event and a no_owner marker, and the inputs still waiting go on. An
+// owner change the caller wrote stays in the log until the next query is
+// routed.
 func (c *Coordinator) startForegroundLocked(a *activation) {
+	if name := a.part.name; c.backgroundOnly(name) {
+		a.cancel()
+		c.failLocked(name, fmt.Errorf("thread: refused to start %s in the foreground: it only runs background tasks", name))
+		mk := markerEntry(MarkerNoOwner, a.trigger.Seq,
+			fmt.Sprintf("no participant may take #%d: %s only runs background tasks", a.trigger.Seq, name))
+		mk.Steered = a.steeredSeqs()
+		c.commitLocked("", []Entry{mk}, nil)
+		c.maybeStartCycleLocked()
+		return
+	}
 	c.fg = a
 	c.fgCancel = a.cancel
 	c.enqueueActivationLocked(a)

@@ -300,7 +300,8 @@ type Entry struct {
 	// inputs delivered to it while it ran, inputs a recovery joined to the
 	// request it resumed, and a failed run's inputs its failover took over.
 	// The entry is the run's failed or interrupted marker, else its reply,
-	// else the owner change of its Transfer. After a reply or a Transfer
+	// else the owner change of its Transfer, or the no_owner marker of a run
+	// refused before it started. After a reply or a Transfer
 	// recovery takes none of them for an open request; after a failure or
 	// an interrupt they share the fate of the run's request. A failed wake
 	// queues them again; an interrupted one ends them.

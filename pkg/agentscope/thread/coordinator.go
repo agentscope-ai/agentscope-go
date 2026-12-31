@@ -357,9 +357,10 @@ type inputRec struct {
 	entry  Entry
 	q      Query
 	parked bool // waits for the next Submit (no owner, or recovered)
-	// note goes ahead of the input of the activation that takes it: recovery
-	// sets it when another participant may already have worked on the
-	// requests that activation answers.
+	// note goes ahead of the input of the activation that takes it, or of
+	// its own text when a running reply takes it: recovery sets it when
+	// another participant may already have worked on the requests answered
+	// there.
 	note string
 }
 
