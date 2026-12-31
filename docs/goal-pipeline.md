@@ -89,9 +89,10 @@ conversation. It does not execute tools, append to history, acquire a session
 lease, or change the old GenerateStructuredResponse method.
 
 Its private snapshot includes system prompt, state-awareness/skills text,
-summary, independent plan, and deep-copied message/block data, preserving
-tool pairs and provider metadata. Each compatibility request gets its own
-copy. Unsupported custom snapshot values return an error.
+summary, peer summary, facts retained by `agent.WithWorkingMemory`, independent
+plan, and deep-copied message/block data, preserving tool pairs and provider
+metadata. Each compatibility request gets its own copy. Unsupported custom
+snapshot values return an error.
 
 Each helper-visible model request passes through OnSystemPrompt and
 OnModelCall, preserving provider compatibility capabilities. Model-call

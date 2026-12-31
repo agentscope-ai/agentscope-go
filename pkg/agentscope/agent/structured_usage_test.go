@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/runctx"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/middleware"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/skill"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 )
 
@@ -368,5 +370,67 @@ func TestStructuredMiddleContextIsolation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestStructuredResponseMatchesReplyInput: a report is generated from the
+// same system prompt and messages a reply's model call sends, in the same
+// order.
+func TestStructuredResponseMatchesReplyInput(t *testing.T) {
+	const (
+		own   = "[Previous context summary]: own"
+		peer  = "[Summary from cloud/master, covering the shared thread through #3]:\npeer text"
+		facts = "[Working memory]:\n- target: /tmp/a.go"
+		plan  = "[Current plan]:\n"
+	)
+	memory := WithWorkingMemory(WorkingMemoryConfig{
+		Extractor: func(context.Context, []*message.Msg) ([]WorkingFact, error) { return nil, nil },
+	})
+	for _, tc := range []struct {
+		name string
+		opts []AgentOption
+		want []string // text prefixes, in order
+	}{
+		{"plan after the summary", nil, []string{"system", own, peer, facts, plan, "older", "answer", "newest"}},
+		{"state awareness and skills", []AgentOption{WithStateAwareness(true), WithSkills([]skill.Skill{{Name: "review", Description: "reviews code"}})}, []string{"system\n\n<agent_state>", own, peer, facts, plan, "older", "answer", "newest"}},
+		{"plan after the latest input", []AgentOption{WithPlanAfterLatestInput()}, []string{"system", own, peer, facts, "older", "answer", "newest", plan}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			texts := func(msgs []*message.Msg) []string {
+				out := make([]string, 0, len(msgs))
+				for _, m := range msgs {
+					out = append(out, msgText(m))
+				}
+				return out
+			}
+			var got []string
+			m := &structuredUsageModel{call: func(_ context.Context, msgs []*message.Msg, _ model.CallOptions) (*model.ChatResponse, error) {
+				got = texts(msgs)
+				return &model.ChatResponse{Content: []message.ContentBlock{message.ToolCallBlock{Type: "tool_call", Name: "generate_structured_output", Input: `{"report":"done"}`}}}, nil
+			}}
+			state := &AgentState{
+				SessionID:    "s",
+				Summary:      "own",
+				PeerSummary:  &PeerSummary{Text: "peer text", Origin: "cloud/master", Through: 3},
+				WorkingFacts: []WorkingFact{{Key: "target", Value: "/tmp/a.go"}},
+				Plan:         []tool.PlanItem{{Step: "verify", Status: "pending"}},
+				Context:      []*message.Msg{message.UserMsg("u", "older"), message.AssistantMsg("a", "answer"), message.UserMsg("u", "newest")},
+			}
+			a := NewUnifiedAgent("a", "system", m, append([]AgentOption{WithState(state), memory}, tc.opts...)...)
+			if _, err := a.GenerateStructuredResponseWithUsage(context.Background(), json.RawMessage(`{"type":"object"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("structured request = %q, want prefixes %q", got, tc.want)
+			}
+			for i, want := range tc.want {
+				if !strings.HasPrefix(got[i], want) {
+					t.Fatalf("message %d = %q, want prefix %q", i, got[i], want)
+				}
+			}
+			if reply := texts(a.prepareModelInput(context.Background())); !reflect.DeepEqual(got, reply) {
+				t.Fatalf("structured request = %q, reply input = %q", got, reply)
+			}
+		})
 	}
 }

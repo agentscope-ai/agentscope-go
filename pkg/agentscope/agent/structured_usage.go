@@ -59,12 +59,7 @@ func (a *UnifiedAgent) GenerateStructuredResponseWithUsage(ctx context.Context, 
 	if text := skill.FormatSkillInstructions(a.skills); text != "" {
 		suffix += "\n\n" + text
 	}
-	var msgs []*message.Msg
-	if a.state.Summary != "" {
-		msgs = append(msgs, message.UserMsg(a.name, "[Previous context summary]: "+a.state.Summary))
-	}
-	msgs = append(msgs, threadPromptMsgs(a.name, a.state.PeerSummary)...)
-	msgs = a.withPlan(msgs, a.state.Context)
+	msgs := a.appendStateLocked(nil)
 	copied, err := copyStructuredValue(reflect.ValueOf(msgs), 0)
 	replyID := a.state.ReplyID
 	a.mu.Unlock()

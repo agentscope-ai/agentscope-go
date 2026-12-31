@@ -185,3 +185,64 @@ func TestGoalAgentRejectsConflictingJSONText(t *testing.T) {
 		t.Fatalf("conflicting array accepted: %+v %v", out, err)
 	}
 }
+
+// goalSizedModel counts the text of the request, so the work phase can cross
+// the compression trigger.
+type goalSizedModel struct{ goalFixtureModel }
+
+func (*goalSizedModel) CountTokens(msgs []*message.Msg, _ []model.ToolSchema) int {
+	return len(goalRequestText(msgs))
+}
+
+func goalRequestText(msgs []*message.Msg) string {
+	var sb strings.Builder
+	for _, m := range msgs {
+		if text := m.GetTextContent("\n"); text != nil {
+			sb.WriteString(*text + "\n")
+		}
+	}
+	return sb.String()
+}
+
+// TestGoalAgentReportKeepsWorkingFacts: a fact extracted when the work phase
+// compacts the context reaches the report request, as it reaches the work's
+// own model calls.
+func TestGoalAgentReportKeepsWorkingFacts(t *testing.T) {
+	const fact = "- artifact: /tmp/a.go"
+	summaries, work, reports := 0, 0, 0
+	m := &goalSizedModel{goalFixtureModel{call: func(_ context.Context, msgs []*message.Msg, o model.CallOptions) (*model.ChatResponse, error) {
+		structured := len(o.Tools) == 1 && o.Tools[0].Function.Name == "generate_structured_output"
+		if structured && work == 0 {
+			summaries++
+			return goalJSON(`{"task_overview":"t","current_state":"c","important_discoveries":"d","next_steps":"n","context_to_preserve":"p"}`), nil
+		}
+		text := goalRequestText(msgs)
+		if !strings.Contains(text, "[Previous context summary]") || !strings.Contains(text, fact) {
+			t.Errorf("request (report %v) lacks the summary or the retained fact: %q", structured, text)
+		}
+		if structured {
+			reports++
+			return goalJSON(`{"report":"checked"}`), nil
+		}
+		work++
+		return &model.ChatResponse{Content: []message.ContentBlock{message.TextBlock{Type: "text", Text: "done"}}}, nil
+	}}}
+	var history []*message.Msg
+	for range 10 {
+		history = append(history, message.UserMsg("u", strings.Repeat("x", 200)))
+	}
+	a := agent.NewUnifiedAgent("worker", "work", m,
+		agent.WithState(&agent.AgentState{SessionID: "s", Context: history}),
+		agent.WithContextConfig(&agent.ContextConfig{ContextSize: 2000, TriggerRatio: 0.8, ReserveRatio: 0.3}),
+		agent.WithWorkingMemory(agent.WorkingMemoryConfig{Extractor: func(context.Context, []*message.Msg) ([]agent.WorkingFact, error) {
+			return []agent.WorkingFact{{Key: "artifact", Value: "/tmp/a.go"}}, nil
+		}}))
+	e, err := NewGoalExecutor(a, GoalAgentConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := e.Execute(context.Background(), "write an artifact", "")
+	if err != nil || report.Report != "checked" || summaries != 1 || work != 1 || reports != 1 {
+		t.Fatalf("%+v err=%v summaries=%d work=%d reports=%d", report, err, summaries, work, reports)
+	}
+}

@@ -23,6 +23,14 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
   `thread.Descriptor{Name: "edge", Zone: thread.ZoneEdge}`. Existing keyed
   literals need no changes.
 
+### Fixed — Structured reports carry the retained working-memory facts
+
+- `agent.UnifiedAgent.GenerateStructuredResponseWithUsage` now sends the facts
+  `agent.WithWorkingMemory` retained, in the same place as a reply's model
+  call (after the summaries). Reports and verdicts of the `UnifiedAgent`
+  `GoalPipeline` adapters no longer lose them after a compaction; such
+  requests grow by the retained facts. Requests without facts are unchanged.
+
 ### Fixed — Queued workflow fan-out budget enforcement
 
 - `workflow`: `budgetAgent.Reply` now checks `BudgetTracker.Exceeded()` after
