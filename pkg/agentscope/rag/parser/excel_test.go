@@ -162,3 +162,81 @@ func TestExcelParser_ColumnBounds(t *testing.T) {
 		t.Fatal("expected sequential fallback, a compact empty tail and a value in XFD")
 	}
 }
+
+func TestExcelParser_WorkbookOrder(t *testing.T) {
+	const (
+		ns        = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+		rel       = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+		strict    = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+		strictRel = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+		current   = `<sheet name="R&amp;D" sheetId="7" r:id="new" state="hidden"/>`
+		archive   = `<sheet name="Archive" sheetId="1" r:id="old"/>`
+		chart     = `<sheet name="Chart" sheetId="2" r:id="chart"/>`
+	)
+	for _, tc := range []struct {
+		name, namespace, relNS, tabs, target, wantName, wantText string
+	}{
+		{"reordered", ns, rel, current + archive, "worksheets/sheet7.xml", "R&D", "renew"},
+		{"namespace prefix", ns, rel, `<sheet name="R&amp;D" sheetId="7" xmlns:name="` + rel + `" name:id="new"/>`, "worksheets/sheet7.xml", "R&D", "renew"},
+		{"chart first", strict, strictRel, chart + current + archive, "/xl/worksheets/sheet7.xml", "R&D", "renew"},
+		{"renamed", ns, rel, archive + current, "worksheets/sheet7.xml", "Archive", "cancel"},
+		{"empty first", ns, rel, current + archive, "worksheets/empty.xml", "", ""},
+		{"only chart", ns, rel, chart, "worksheets/sheet7.xml", "", ""},
+		{"unknown namespace", "urn:other", rel, current, "worksheets/sheet7.xml", "Sheet1", "cancel"},
+		{"foreign id namespace", ns, "urn:other", current, "worksheets/sheet7.xml", "Sheet1", "cancel"},
+		{"external", ns, rel, `<sheet name="External" sheetId="8" r:id="outside"/>` + current, "worksheets/sheet7.xml", "Sheet1", "cancel"},
+		{"wrong type", ns, rel, `<sheet name="Other" sheetId="9" r:id="other"/>` + current, "worksheets/sheet7.xml", "Sheet1", "cancel"},
+		{"broken later", ns, rel, current + `<sheet name="Broken" sheetId="3"/>`, "worksheets/sheet7.xml", "R&D", "renew"},
+		{"missing part", ns, rel, current + archive, "worksheets/missing.xml", "Sheet1", "cancel"},
+		{"unresolved first", ns, rel, `<sheet name="Unknown" sheetId="3" r:id="missing"/>` + current, "worksheets/sheet7.xml", "Sheet1", "cancel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w := zip.NewWriter(&buf)
+			part := func(name, data string) {
+				f, err := w.Create(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.Write([]byte(data)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			part("xl/workbook.xml", `<workbook xmlns="`+tc.namespace+`" xmlns:r="`+tc.relNS+`"><sheets>`+tc.tabs+`</sheets></workbook>`)
+			part("xl/_rels/workbook.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+				<Relationship Id="outside" Type="`+tc.relNS+`/worksheet" Target="worksheets/sheet7.xml" TargetMode="External"/>
+				<Relationship Id="other" Type="`+tc.relNS+`/styles" Target="worksheets/sheet7.xml"/>
+				<Relationship Id="old" Type="`+tc.relNS+`/worksheet" Target="worksheets/sheet1.xml"/>
+				<Relationship Id="chart" Type="`+tc.relNS+`/chartsheet" Target="chartsheets/sheet1.xml"/>
+				<Target:Relationship Id="new" Type="`+tc.relNS+`/worksheet" Target="`+tc.target+`" xmlns:Target="http://schemas.openxmlformats.org/package/2006/relationships"/>
+			</Relationships>`)
+			part("xl/worksheets/sheet1.xml", `<worksheet><sheetData><row><c t="inlineStr"><is><t>cancel</t></is></c></row></sheetData></worksheet>`)
+			part("xl/worksheets/sheet7.xml", `<worksheet><sheetData><row><c t="inlineStr"><is><t>renew</t></is></c></row></sheetData></worksheet>`)
+			part("xl/worksheets/empty.xml", `<worksheet><sheetData/></worksheet>`)
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			docs, err := NewExcelParser(ChunkConfig{MaxChunkSize: 4}).Parse(context.Background(), &buf, "report.xlsx")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantText == "" {
+				if len(docs) != 0 {
+					t.Fatalf("want no chunks, got %v", docs)
+				}
+				return
+			}
+			var text strings.Builder
+			for i, doc := range docs {
+				if doc.Meta["sheet_name"] != tc.wantName || doc.Meta["chunk_index"] != i {
+					t.Fatalf("chunk %d: want sheet %q, got %v", i, tc.wantName, doc.Meta)
+				}
+				text.WriteString(doc.Content)
+			}
+			if got := strings.TrimSpace(text.String()); got != tc.wantText {
+				t.Fatalf("want %q from %q, got %q", tc.wantText, tc.wantName, got)
+			}
+		})
+	}
+}
