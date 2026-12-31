@@ -144,6 +144,9 @@ type Conversation struct {
 // direct use again. NewConversation fails while a reply is in flight or
 // another conversation is active.
 func (a *UnifiedAgent) NewConversation(ctx context.Context) (*Conversation, error) {
+	if a.durableApprovals {
+		return nil, fmt.Errorf("agent: use ReplyStream for durable approvals")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

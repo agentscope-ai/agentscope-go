@@ -30,6 +30,12 @@ type Descriptor struct {
 	// ToolGroups names the tool groups the participant holds, such as
 	// "device" or "files".
 	ToolGroups []string
+	// BackgroundOnly keeps the participant out of the foreground: it runs
+	// assigned tasks, but no query, transfer or failover ever makes it the
+	// owner. The Coordinator enforces it, whatever a Router, a model or an
+	// older log says: a Router does not see the participant, a query that
+	// names it ends with ErrNotAllowed, and a Transfer to it fails.
+	BackgroundOnly bool
 }
 
 // Validate checks the descriptor: a name without "/", zone edge or cloud,
@@ -57,10 +63,10 @@ func (d Descriptor) Validate() error { //nolint:gocritic // value receiver keeps
 }
 
 // RenderPeers returns the stable text an agent's system prompt carries about
-// the other participants: name, zone, window and description, sorted by
-// name, excluding self. It is byte-stable for the same input, whatever its
-// order, because it sits in a cached prompt prefix. It is empty when there
-// are no peers.
+// the other participants: name, zone, window, whether they only run
+// background tasks, and description, sorted by name, excluding self. It is
+// byte-stable for the same input, whatever its order, because it sits in a
+// cached prompt prefix. It is empty when there are no peers.
 func RenderPeers(self string, all []Descriptor) string {
 	peers := make([]*Descriptor, 0, len(all))
 	for i := range all {
@@ -77,6 +83,7 @@ func RenderPeers(self string, all []Descriptor) string {
 			cmp.Compare(a.Zone, b.Zone),
 			cmp.Compare(a.Window, b.Window),
 			cmp.Compare(a.Description, b.Description),
+			cmp.Compare(backgroundNote(a), backgroundNote(b)),
 		)
 	})
 	var sb strings.Builder
@@ -91,6 +98,7 @@ func RenderPeers(self string, all []Descriptor) string {
 		} else {
 			sb.WriteString(", window unknown")
 		}
+		sb.WriteString(backgroundNote(p))
 		sb.WriteString(")")
 		if desc := oneLine(p.Description); desc != "" {
 			sb.WriteString(": ")
@@ -98,4 +106,13 @@ func RenderPeers(self string, all []Descriptor) string {
 		}
 	}
 	return sb.String()
+}
+
+// backgroundNote is what RenderPeers adds about a participant that only runs
+// background tasks; it is empty for any other.
+func backgroundNote(d *Descriptor) string {
+	if d.BackgroundOnly {
+		return ", only runs background tasks"
+	}
+	return ""
 }

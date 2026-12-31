@@ -106,7 +106,9 @@ func (h *coordHost) checkTransferLocked(epoch uint64) (*activation, error) {
 // visible text is sealed as its reply in the same append as the owner
 // change, under the owner and epoch guard. The target's foreground
 // activation is queued; an edge target's import waits for the peer summary
-// the handoff calls for (ImportPolicy.SummaryWait).
+// the handoff calls for (ImportPolicy.SummaryWait). A BackgroundOnly target
+// is refused before anything is written, and the caller keeps the
+// foreground.
 func (h *coordHost) Transfer(ctx context.Context, req TransferRequest) (uint64, error) { //nolint:gocritic // the Host interface takes requests by value
 	c := h.c
 	ctx = orBackground(ctx)
@@ -116,6 +118,9 @@ func (h *coordHost) Transfer(ctx context.Context, req TransferRequest) (uint64, 
 	to, err := h.target(req.To)
 	if err != nil {
 		return 0, err
+	}
+	if c.backgroundOnly(to.name) {
+		return 0, fmt.Errorf("thread: %s only runs background tasks, so it cannot take the foreground", to.name)
 	}
 	if err := req.Brief.Validate(to.desc.BriefMaxRunes); err != nil {
 		return 0, err

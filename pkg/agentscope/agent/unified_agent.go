@@ -103,6 +103,8 @@ type UnifiedAgent struct {
 	offloader         Offloader
 	stateSaver        StateSaver
 	replyRecovery     bool
+	durableApprovals  bool
+	approvalTimeout   time.Duration
 	activeRecovery    *replyRecoveryRun
 	checkpointMu      sync.Mutex
 	historyGeneration uint64 // guarded by mu; any overlapping reply invalidates the older owner
@@ -517,7 +519,7 @@ func NewUnifiedAgent(name, systemPrompt string, m model.ChatModel, opts ...Agent
 	// and mode are NOT merged back: learned rules persist through the
 	// RuleStore/settings path, and the host's fresh configuration stays the
 	// authority on both.
-	if a.engine != nil && a.engine.Context != nil && a.state != nil && a.state.HistoryFork == nil &&
+	if !a.durableApprovals && a.engine != nil && a.engine.Context != nil && a.state != nil && a.state.HistoryFork == nil &&
 		a.state.PermissionCtx != nil && validateCheckpointSchema(a.state.SchemaVersion, a.state.HistoryFork) == nil {
 		a.engine.MergeWorkingDirectories(a.state.PermissionCtx.WorkingDirectories)
 	}
@@ -560,6 +562,9 @@ func (a *UnifiedAgent) Name() string { return a.name }
 // Calls an earlier reply left without a result are closed first, as
 // ReplyStream describes.
 func (a *UnifiedAgent) Reply(ctx context.Context, input string) (*message.Msg, error) {
+	if a.durableApprovals {
+		return nil, errors.New("agent: use ReplyStream for durable approvals")
+	}
 	ch, err := a.replyStream(ctx, input, nil, false, false)
 	if err != nil {
 		return nil, err
@@ -632,6 +637,13 @@ func (a *UnifiedAgent) ReplyStream(ctx context.Context, input string) (<-chan ev
 }
 
 func (a *UnifiedAgent) replyStream(ctx context.Context, input string, msg *message.Msg, resume, permissionHooks bool) (<-chan event.Event, error) {
+	return a.startReply(ctx, input, msg, resume, permissionHooks, nil)
+}
+
+func (a *UnifiedAgent) startReply(ctx context.Context, input string, msg *message.Msg, resume, permissionHooks bool, answer *interruptAnswer) (<-chan event.Event, error) {
+	if err := a.validateDurableConfig(); err != nil {
+		return nil, err
+	}
 	if input == "" && msg == nil && !resume {
 		return nil, fmt.Errorf("agent %s: empty input", a.name)
 	}
@@ -639,6 +651,10 @@ func (a *UnifiedAgent) replyStream(ctx context.Context, input string, msg *messa
 	// Conversation exclusivity: while a Conversation owns the agent, only
 	// its own turns (carrying the conversation handle) may run.
 	a.mu.Lock()
+	if a.durableApprovals && (a.state == nil || a.state.SessionID == "") {
+		a.mu.Unlock()
+		return nil, errors.New("agent: durable approvals require a session ID")
+	}
 	if a.activeConv != nil {
 		if th := conversationTurnFrom(ctx); th == nil || th.conv != a.activeConv {
 			a.mu.Unlock()
@@ -687,7 +703,7 @@ func (a *UnifiedAgent) replyStream(ctx context.Context, input string, msg *messa
 	var run *replyRecoveryRun
 	if a.replyRecovery {
 		var err error
-		ctx, run, err = a.beginRecovery(ctx, resume)
+		ctx, run, err = a.beginRecovery(ctx, resume, answer)
 		if err != nil {
 			a.replyDone()
 			return nil, err
@@ -749,6 +765,9 @@ func (a *UnifiedAgent) replyStream(ctx context.Context, input string, msg *messa
 	out := make(chan event.Event, 32)
 	go func() {
 		defer close(out)
+		if answer != nil {
+			defer answer.signal(ErrInterruptConflict)
+		}
 		defer a.sealRecovery(run)
 		defer a.replyDone()
 		// Conversation turns keep forwarding on the session context: after
@@ -838,6 +857,9 @@ func (a *UnifiedAgent) coreFinished() {
 // orphans the call. When a Conversation is active, use Conversation.Submit
 // instead — it injects only at the certified StateReason boundary.
 func (a *UnifiedAgent) Observe(ctx context.Context, msgs []*message.Msg) error {
+	if a.durableApprovals {
+		return errors.New("agent: use ReplyStream for durable input")
+	}
 	if a.retentionOwned != nil {
 		a.mu.Lock()
 		v, err := a.retentionCopyLocked(ctx, msgs)
@@ -884,6 +906,9 @@ func (a *UnifiedAgent) Observe(ctx context.Context, msgs []*message.Msg) error {
 // ResumeReplyStream asks again under the reply ID the checkpoint held. An
 // empty ReplyID matches the waiting reply, by tool-call ID only.
 func (a *UnifiedAgent) SubmitUserConfirm(result *event.UserConfirmResultEvent) {
+	if a.durableApprovals {
+		return
+	}
 	if a.confirmCh != nil {
 		a.confirmCh <- *result
 	}
@@ -917,6 +942,9 @@ func (a *UnifiedAgent) SubmitExternalResult(result *event.ExternalExecutionResul
 // an error when result or ctx is nil or the agent has no permission context
 // (WithPermissionContext), which is what creates the channel.
 func (a *UnifiedAgent) SubmitUserConfirmContext(ctx context.Context, result *event.UserConfirmResultEvent) error {
+	if a.durableApprovals {
+		return ErrInterruptConflict
+	}
 	if result == nil {
 		return fmt.Errorf("agent %s: submit confirmation: nil result", a.name)
 	}
@@ -1096,7 +1124,7 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 	a.mu.Unlock()
 	emitInterruptedCalls(ctx, ch, replyID, interrupted)
 
-	if run != nil {
+	if run != nil && !(a.durableApprovals && run.resume) {
 		if err := a.checkpointBoundary(ctx); err != nil {
 			a.emitTurnStats(endCtx, ch, replyID)
 			emit(endCtx, ch, event.NewReplyEndEventWithError(a.state.SessionID, replyID, types.ErrorInternal, checkpointError(err).Message))
@@ -1128,6 +1156,9 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 			madeProgress = true
 		}
 
+		if run != nil && run.durable != nil && reason == types.ReplyHandedOff {
+			run.durable.terminal.Store(true)
+		}
 		if reason == types.ReplyInterrupted || reason == types.ReplyHandedOff {
 			// Cannot be swallowed to continue the reply (Python parity). A
 			// handed-off end is final too: the foreground already moved to
@@ -1137,6 +1168,9 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 			return
 		}
 
+		if run != nil && run.durable != nil {
+			run.durable.terminal.Store(true)
+		}
 		if errInfo != nil {
 			emit(endCtx, ch, event.NewReplyEndEventWithError(a.state.SessionID, replyID, errInfo.Type, errInfo.Message))
 		} else {
@@ -1150,6 +1184,9 @@ func (a *UnifiedAgent) replyLoop(ctx context.Context, input string, msg *message
 		emit(ctx, ch, event.NewCustomEvent(replyID, roundBoundSentinel, nil))
 		select {
 		case delivered := <-verdict:
+			if run != nil && run.durable != nil {
+				run.durable.terminal.Store(false)
+			}
 			a.setHistoryCandidate(ctx, checkpointHistoryReply(ctx), nil)
 			if delivered {
 				// The end event escaped; stats follow it (a swallowed round
@@ -1228,6 +1265,10 @@ reactLoop:
 
 		switch nextState {
 		case protocol.StateWait:
+			if a.durableApprovals {
+				recoveryRun(ctx).fail(ErrCheckpointSchema)
+				return types.ReplyError, madeProgress, checkpointError(ErrCheckpointSchema)
+			}
 			// Crash-recovery re-prompt (HARNESS_DESIGN F1): under
 			// ResumeReplyStream, submitted calls have no blocked waiter, so
 			// their execution is requested again (a reply with new input has
@@ -1268,7 +1309,11 @@ reactLoop:
 			// WithExclusiveTools: a mixed step is answered with error results
 			// and nothing runs (toolCalls comes back empty).
 			toolCalls = a.enforceExclusiveTools(ctx, ch, replyID, toolCalls)
-			if a.toolConcurrencyLimit > 0 {
+			if a.durableApprovals {
+				if stop := a.durableStep(ctx, ch, replyID, toolCalls, hooks, iter); stop {
+					return types.ReplyInterrupted, true, nil
+				}
+			} else if a.toolConcurrencyLimit > 0 {
 				a.executeBoundedToolStep(ctx, ch, replyID, toolCalls, actingHandler, hooks, curState, iter, false)
 			} else {
 				a.recordToolCalls(len(toolCalls))
@@ -1497,7 +1542,11 @@ reactLoop:
 			// Execute tool calls (a mixed step with an exclusive tool is
 			// answered with error results instead; see WithExclusiveTools)
 			toolCalls = a.enforceExclusiveTools(ctx, ch, replyID, toolCalls)
-			if a.toolConcurrencyLimit > 0 {
+			if a.durableApprovals {
+				if stop := a.durableStep(ctx, ch, replyID, toolCalls, hooks, iter); stop {
+					return types.ReplyInterrupted, true, nil
+				}
+			} else if a.toolConcurrencyLimit > 0 {
 				a.executeBoundedToolStep(ctx, ch, replyID, toolCalls, actingHandler, hooks, curState, iter, permissionHooks)
 			} else {
 				a.recordToolCalls(len(toolCalls))
@@ -1979,6 +2028,10 @@ func (a *UnifiedAgent) executeTool(
 		return streamed
 	}
 
+	return a.executeSyncTool(ctx, ch, replyID, tc, actingHandler)
+}
+
+func (a *UnifiedAgent) executeSyncTool(ctx context.Context, ch chan<- event.Event, replyID string, tc *message.ToolCallBlock, actingHandler middleware.ActingHandler) toolOutcome {
 	toolResp, execErr := actingHandler(ctx, &middleware.ActingInput{
 		AgentName: a.name,
 		ToolCall:  *tc,

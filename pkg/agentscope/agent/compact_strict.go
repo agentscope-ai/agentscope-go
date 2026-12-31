@@ -23,12 +23,13 @@ type CompactStrictOptions struct {
 var errStrictStale = errors.New("agent: strict compaction: the context changed during summary generation")
 
 // CompactStrict compresses the conversation now, like Compact,
-// but never degrades: any failure (generation error, cancellation, an
-// unusable, unformattable or empty summary, or a context changed meanwhile)
-// returns the error and leaves the state exactly as before. There is no
-// truncation fallback and no retry that drops the oldest messages (contrast
-// Compact's fallbackTruncateKeepSummary and retryCompressWithFewer), and
-// images are not limited before the summary succeeds.
+// but never degrades: any failure before the new summary is committed
+// (generation error, cancellation, an unusable, unformattable or empty
+// summary, or a context changed meanwhile) returns the error and leaves the
+// state exactly as before. There is no truncation fallback and no retry that
+// drops the oldest messages (contrast Compact's fallbackTruncateKeepSummary
+// and retryCompressWithFewer), and images are not limited before the summary
+// succeeds.
 //
 // It requires WithContextConfig, runs through the OnCompressContext
 // middleware chain like Compact, and may only be called between replies: it
@@ -40,6 +41,15 @@ var errStrictStale = errors.New("agent: strict compaction: the context changed d
 // recorded as on the automatic path and reported by the next reply. A
 // still-valid background precompression result applies instantly unless
 // opts.Prompt asks for a different summary.
+//
+// With WithWorkingMemory, the extractor runs over the discarded messages
+// after the compaction is committed and before it is saved, so the saved
+// state holds the facts kept from it. An extraction error is only logged: the
+// compaction stands without new facts. If ctx is canceled between the commit
+// and the save, the extractor may be skipped but the compaction still stands:
+// CompactStrict returns the context error with changed true. A failed save is
+// then not reported, so with a StateSaver call SaveCheckpoint again with a
+// live context.
 func (a *UnifiedAgent) CompactStrict(ctx context.Context, opts CompactStrictOptions) (bool, error) {
 	finishRetentionWrite := a.beginRetentionWrite()
 	defer finishRetentionWrite()
