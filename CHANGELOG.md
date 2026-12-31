@@ -175,6 +175,12 @@ releases can be verified with `git log <prev-tag>..<tag> --oneline`.
 - OpenSandbox workspaces now read unprefixed JSON command events from execd
   and send upload metadata as a JSON file part.
 
+### Added — Stdio MCP tool progress
+
+- `mcp.WithStdioProgress()` lets `UnifiedAgent.ReplyStream` report
+  `mcp_progress` events during individual stdio tool calls. Progress stays
+  out of saved results. The option is off by default (#344).
+
 ### Added — Per-image detail in OpenAI Chat Completions
 
 - `message.DataBlock.Detail` survives message JSON round trips. The default

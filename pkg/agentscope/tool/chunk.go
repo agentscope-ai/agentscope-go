@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/mcpprogress"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
 
@@ -137,8 +138,8 @@ func CollectStream(ch <-chan ToolChunk) *ToolResponse {
 			}
 			allContent = append(allContent, block)
 		}
-		if chunk.Metadata != nil {
-			lastMeta = chunk.Metadata
+		if meta, _, _ := mcpprogress.Split(chunk.Metadata); meta != nil {
+			lastMeta = meta
 		}
 		if chunk.IsFinal {
 			// Preserve an ERROR state: a trailing INTERRUPTED/DENIED final

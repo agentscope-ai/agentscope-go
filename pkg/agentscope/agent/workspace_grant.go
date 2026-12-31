@@ -13,10 +13,10 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 )
 
-// escapeRetriedKey marks a tool-execution context as the single sanctioned
-// re-execution after a workspace-jail grant, so a pathological second escape
-// surfaces as a plain error instead of re-entering the grant prompt.
-type escapeRetriedKey struct{}
+// A workspaceGrantKey is present once a call has asked for a grant. Its bool
+// value records whether the result already started. The call pointer stays
+// the same across a retry and keeps nested calls on the same context separate.
+type workspaceGrantKey struct{ call *message.ToolCallBlock }
 
 // workspaceEscapeFromMeta extracts workspace-escape info from tool response
 // metadata (see tool.WorkspaceEscapeMetaKey).
@@ -86,9 +86,6 @@ func (a *UnifiedAgent) handleWorkspaceEscape(
 	// Echoed grant rules reach the same place via waitForConfirmation, and
 	// AddWorkingDirectory is idempotent per path.
 	a.engine.AddWorkingDirectory(permission.WorkingDirectory{Path: dir, Source: "granted"})
-	retryCtx := context.WithValue(
-		tool.WithWorkspaceGrants(ctx, a.engine.GrantedDirectories()),
-		escapeRetriedKey{}, true,
-	)
+	retryCtx := tool.WithWorkspaceGrants(ctx, a.engine.GrantedDirectories())
 	return a.executeTool(retryCtx, ch, replyID, tc, actingHandler)
 }

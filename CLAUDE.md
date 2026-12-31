@@ -550,6 +550,19 @@ answers unknown server requests with -32601 and runs the handler on the wire
 read loop (other calls block meanwhile); the bare-POST `HttpClient` has no
 inbound channel and does not support elicitation.
 
+`mcp.WithStdioProgress()` wraps discovered `*mcp.StdioClient` tools as
+`tool.StreamingTool` on initial load and refresh. For individual calls
+`UnifiedAgent` attaches a per-call listener through the normal acting handler
+so argument coercion, validation and middleware still run. The
+`participant.Leased` wrapper forwards this listener even when the tool also
+matches compound permission rules. If acting middleware requests a workspace
+grant, the tool emits a single result start across denial or retry.
+
+The stdio reader matches `notifications/progress` by token and bounds pending
+updates, reserving room for the final result. Only typed `internal/mcpprogress`
+updates become transient `mcp_progress` events. Concurrent batch workers
+have no listener.
+
 Bash/Shell rule matching is conjunctive across subcommands: a compound command
 is allowed only when EVERY subcommand matches an allow rule
 (`tool.MatchAllSubcommands`), while a deny rule fires when ANY subcommand

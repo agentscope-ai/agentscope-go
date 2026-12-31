@@ -378,6 +378,51 @@ accept/decline/cancel plus optional form content. Without a handler the
 capability stays undeclared and elicitation requests fail fast with -32601.
 The bare-POST `mcp.HttpClient` has no inbound channel and cannot elicit.
 
+### Stdio MCP progress
+
+To show progress before an individual tool returns, pass
+`mcp.WithStdioProgress()` to `mcp.NewMCPToolkit` or `mcp.NewToolkitRefresher`.
+The option applies only to a `*mcp.StdioClient` and survives tool refreshes.
+This example uses a connected `stdioClient` and a chat model `m`.
+
+```go
+tk, err := mcp.NewMCPToolkit(ctx, stdioClient, mcp.WithStdioProgress())
+if err != nil {
+    return err
+}
+a := agent.NewUnifiedAgent("exporter", "Use the export tool.", m, agent.WithToolkit(tk))
+events, err := a.ReplyStream(ctx, "Export the photos")
+if err != nil {
+    return err
+}
+for e := range events {
+    if ev, ok := e.(event.CustomEvent); ok && ev.Name == "mcp_progress" {
+        fmt.Println(ev.Value)
+    }
+}
+```
+
+When the server reports 3 of 10, the event's `Value` looks like this.
+
+```json
+{
+  "tool_call_id": "call_42",
+  "progress": 3,
+  "total": 10
+}
+```
+
+Match `tool_call_id` to the tool's start events. Both numbers can be
+fractional. An omitted `total` means the total is unknown. Zero is preserved.
+Updates follow both start events and precede `ToolResultEndEvent`. They stay
+out of the saved result. A slow consumer can miss older updates, and a server
+may send none. Always use the final result to determine completion.
+
+The default, HTTP clients, direct `CallTool` calls and concurrent batches
+remain final-only. Canceling a stream stops progress without terminating
+the shared subprocess. Stdio still serializes requests until the server
+replies. Use `Close` or `Reconnect` if the server is unresponsive.
+
 ## Document Parsers (RAG)
 
 The `rag/parser` package converts common file formats into `rag.Document` slices ready for indexing. Each parser supports configurable text chunking with overlap.

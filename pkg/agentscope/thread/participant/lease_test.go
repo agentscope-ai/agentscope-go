@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/agent"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/event"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/mcpprogress"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/thread"
@@ -221,6 +224,9 @@ func TestLeasedStreamingAndCompound(t *testing.T) {
 	if !ok {
 		t.Fatal("a streaming tool must stay streaming")
 	}
+	if _, ok := w.(mcpprogress.Source); ok {
+		t.Fatal("lease advertised progress on an ordinary streaming tool")
+	}
 	cm, ok := w.(permission.CompoundRuleMatcher)
 	if !ok {
 		t.Fatal("a compound matcher must stay one")
@@ -430,6 +436,80 @@ func TestLeasedNotesALostLease(t *testing.T) {
 	close(p.release)
 	if got := text(<-out); got != note {
 		t.Fatalf("a stream without a final chunk ends with one holding the note: %q", got)
+	}
+}
+
+// Like the stdio wrapper, this tool sends the text only in the final result.
+type progressProbe struct{ tool.BaseTool }
+
+func (p *progressProbe) WithMCPProgress(ctx context.Context, send func(mcpprogress.Update)) context.Context {
+	return context.WithValue(ctx, p, send)
+}
+
+func (p *progressProbe) Execute(ctx context.Context, _ map[string]any) (*tool.ToolResponse, error) {
+	if send, ok := ctx.Value(p).(func(mcpprogress.Update)); ok {
+		send(mcpprogress.Update{Progress: 1})
+	}
+	return tool.NewTextResponse("export.zip"), nil
+}
+
+func (p *progressProbe) ExecuteStream(ctx context.Context, in map[string]any) (<-chan tool.ToolChunk, error) {
+	return tool.WrapNonStreamingTool(p).ExecuteStream(ctx, in)
+}
+
+func TestLeasedMCPProgress(t *testing.T) {
+	p := &progressProbe{tool.BaseTool{
+		ToolName:   "archive",
+		ToolSchema: []byte(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`),
+	}}
+	compound := &struct {
+		*progressProbe
+		permission.CompoundRuleMatcher
+	}{p, &streamProbe{}}
+	for _, probe := range []tool.Tool{p, compound} {
+		w := Leased(probe, thread.NewLeases(nil), "cloud", time.Minute, pathOf)
+		matcher, ok := w.(permission.CompoundRuleMatcher)
+		if ok != (probe == compound) || (ok && (!matcher.MatchAllSubcommands(nil, nil) || matcher.MatchAnySubcommand(nil, nil))) {
+			t.Fatal("lease changed compound matching")
+		}
+		checkLeasedMCPProgress(t, w)
+	}
+}
+
+func checkLeasedMCPProgress(t *testing.T, w tool.Tool) {
+	t.Helper()
+	if !tool.IsStreamingTool(w) {
+		t.Fatal("lease hid streaming interface")
+	}
+	for _, tc := range []struct {
+		args    map[string]any
+		text    string
+		updates int
+	}{
+		{map[string]any{"path": "a.go"}, "export.zip", 1},
+		{map[string]any{}, "input validation", 0},
+	} {
+		m := &scriptModel{respond: steps(resp("", call("c", w.Name(), tc.args)), textResp("done"))}
+		a := agent.NewUnifiedAgent("a", "sys", m, agent.WithToolkit(tool.NewToolkit(w)))
+		events, err := a.ReplyStream(t.Context(), "export")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		updates := 0
+		for e := range events {
+			switch ev := e.(type) {
+			case event.CustomEvent:
+				if ev.Name == "mcp_progress" {
+					updates++
+				}
+			case event.ToolResultTextDeltaEvent:
+				got += ev.Delta
+			}
+		}
+		if !strings.Contains(got, tc.text) || updates != tc.updates {
+			t.Errorf("args=%v: text=%q, updates=%d, want %q and %d", tc.args, got, updates, tc.text, tc.updates)
+		}
 	}
 }
 

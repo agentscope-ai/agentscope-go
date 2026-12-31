@@ -211,7 +211,7 @@ func (a *UnifiedAgent) dispatchLocked(ctx context.Context, l LockedSession, run 
 		return tk.CallToolFromBlock(withPolicy(c), tc)
 	}
 	handler := middleware.BuildActingChain(a.middlewares, core)
-	return a.executeSyncTool(ctx, nil, run.id, tc, handler), nil
+	return a.executeSyncTool(ctx, nil, run.id, tc, handler, nil), nil
 }
 
 func (a *UnifiedAgent) durablePermission(ctx context.Context, tc *message.ToolCallBlock, fresh bool) (tool.Tool, permission.Decision, error) {
