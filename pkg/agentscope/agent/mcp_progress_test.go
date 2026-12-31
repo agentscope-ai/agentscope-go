@@ -16,6 +16,8 @@ import (
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/mcpprogress"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/mcp"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/middleware"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/permission"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/tool"
 )
 
@@ -164,6 +166,69 @@ func TestMCPStdioProgress(t *testing.T) {
 	}
 	if !strings.Contains(failure, "input validation") {
 		t.Fatalf("invalid call reached the server: %q", failure)
+	}
+}
+
+// Simulate middleware that must read a local file before calling the MCP
+// tool. Reading outside the workspace triggers the real grant prompt.
+type stageArchiveFile struct {
+	middleware.BaseMiddleware
+	path string
+}
+
+func (m *stageArchiveFile) OnActing(ctx context.Context, in *middleware.ActingInput, next middleware.ActingHandler) (*tool.ToolResponse, error) {
+	resp, err := tool.ReadTool().Execute(ctx, map[string]any{"file_path": m.path})
+	if err != nil || resp.State != message.ToolResultSuccess {
+		return resp, err
+	}
+	return next(ctx, in)
+}
+
+func TestMCPStdioProgressWorkspaceGrant(t *testing.T) {
+	for _, approve := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approve=%t", approve), func(t *testing.T) {
+			root, outside := writeOutsideFile(t, "archive input")
+			ctx, cancel := context.WithTimeout(tool.WithWorkspaceRoot(t.Context(), root), 10*time.Second)
+			defer cancel()
+			release := make(chan struct{})
+			close(release)
+			call := message.ToolCallBlock{Type: "tool_call", ID: "c1", Name: "archive", Input: `{"n":10}`, State: message.ToolCallPending}
+			a := NewUnifiedAgent("bot", "test", hookModel(call),
+				WithToolkit(progressToolkit(t, ctx, release)),
+				WithPermissionContext(permission.NewContext(permission.ModeBypass)),
+				WithMiddlewares(&stageArchiveFile{path: outside}))
+			events, err := a.ReplyStream(ctx, "archive")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var order []string
+			for e := range events {
+				switch ev := e.(type) {
+				case event.ToolResultStartEvent:
+					order = append(order, "start")
+				case event.RequireUserConfirmEvent:
+					order = append(order, "ask")
+					tc := ev.ToolCalls[0]
+					tc.State = message.ToolCallAllowed
+					a.SubmitUserConfirm(&event.UserConfirmResultEvent{
+						ConfirmResults: []event.ConfirmResult{{Confirmed: approve, ToolCall: tc}},
+					})
+				case event.CustomEvent:
+					if ev.Name == "mcp_progress" {
+						order = append(order, "progress")
+					}
+				case event.ToolResultEndEvent:
+					order = append(order, string(ev.State))
+				}
+			}
+			want := []string{"start", "ask", string(message.ToolResultError)}
+			if approve {
+				want = []string{"start", "ask", "progress", "progress", string(message.ToolResultSuccess)}
+			}
+			if !slices.Equal(order, want) {
+				t.Fatalf("events = %v, want %v", order, want)
+			}
+		})
 	}
 }
 

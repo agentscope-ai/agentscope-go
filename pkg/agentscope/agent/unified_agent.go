@@ -2042,7 +2042,7 @@ func (a *UnifiedAgent) executeSyncTool(
 	actingCtx := ctx
 	if source != nil && ch != nil {
 		callID := tc.ID
-		emit(ctx, ch, event.NewToolResultStartEvent(replyID, callID, tc.Name))
+		emitToolResultStart(ctx, ch, replyID, tc)
 		listenCtx, stop := context.WithCancel(ctx)
 		defer stop()
 		actingCtx = source.WithMCPProgress(listenCtx, func(p mcpprogress.Update) {
@@ -2087,17 +2087,15 @@ func (a *UnifiedAgent) executeSyncTool(
 		}
 	}
 	// A workspace-jail escape arrives as an error response carrying escape
-	// metadata. Intercept BEFORE emitting the result so the stream shows a
-	// single outcome for the call: prompt for a directory grant and retry,
-	// rather than a dead-end error the model can only report back.
-	// Concurrent batches (ch == nil) and grant retries (escapeRetriedKey)
-	// skip the prompt — see handleWorkspaceEscape.
+	// metadata. Prompt at most once, before finishing the result. MCP may
+	// have opened it already, so both refusal and retry must reuse that start.
 	if esc, ok := workspaceEscapeFromMeta(toolMeta); ok && resultState == message.ToolResultError &&
-		ch != nil && a.engine != nil && ctx.Value(escapeRetriedKey{}) == nil {
+		ch != nil && a.engine != nil && ctx.Value(workspaceGrantKey{tc}) == nil {
+		ctx = context.WithValue(ctx, workspaceGrantKey{tc}, source != nil)
 		return a.handleWorkspaceEscape(ctx, ch, replyID, tc, actingHandler, esc, outputText)
 	}
 	if source == nil {
-		emit(ctx, ch, event.NewToolResultStartEvent(replyID, tc.ID, tc.Name))
+		emitToolResultStart(ctx, ch, replyID, tc)
 	}
 	outcome := finishToolResult(ctx, ch, replyID, tc, resultState, outputText, extra, toolMeta)
 	// update_plan surfaces a plan_updated custom event so hosts can render
@@ -2137,7 +2135,7 @@ func (a *UnifiedAgent) executeStreamingTool(
 			fmt.Sprintf("start streaming tool: %v", startErr))
 	}
 
-	emit(ctx, ch, event.NewToolResultStartEvent(replyID, tc.ID, tc.Name))
+	emitToolResultStart(ctx, ch, replyID, tc)
 
 	var finalState message.ToolResultState
 	var finalText string
@@ -2202,6 +2200,12 @@ func (a *UnifiedAgent) truncateToolResult(ctx context.Context, outputText, toolC
 	return outputText
 }
 
+func emitToolResultStart(ctx context.Context, ch chan<- event.Event, replyID string, tc *message.ToolCallBlock) {
+	if started, _ := ctx.Value(workspaceGrantKey{tc}).(bool); !started {
+		emit(ctx, ch, event.NewToolResultStartEvent(replyID, tc.ID, tc.Name))
+	}
+}
+
 func (a *UnifiedAgent) emitToolResult(
 	ctx context.Context,
 	ch chan<- event.Event,
@@ -2230,7 +2234,7 @@ func (a *UnifiedAgent) emitToolResultWithExtra(
 	extra []message.ContentBlock,
 	metadata ...map[string]any,
 ) toolOutcome {
-	emit(ctx, ch, event.NewToolResultStartEvent(replyID, tc.ID, tc.Name))
+	emitToolResultStart(ctx, ch, replyID, tc)
 	return finishToolResult(ctx, ch, replyID, tc, state, text, extra, metadata...)
 }
 

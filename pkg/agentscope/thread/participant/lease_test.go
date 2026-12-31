@@ -224,6 +224,9 @@ func TestLeasedStreamingAndCompound(t *testing.T) {
 	if !ok {
 		t.Fatal("a streaming tool must stay streaming")
 	}
+	if _, ok := w.(mcpprogress.Source); ok {
+		t.Fatal("lease advertised progress on an ordinary streaming tool")
+	}
 	cm, ok := w.(permission.CompoundRuleMatcher)
 	if !ok {
 		t.Fatal("a compound matcher must stay one")
@@ -459,7 +462,22 @@ func TestLeasedMCPProgress(t *testing.T) {
 		ToolName:   "archive",
 		ToolSchema: []byte(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`),
 	}}
-	w := Leased(p, thread.NewLeases(nil), "cloud", time.Minute, pathOf)
+	compound := &struct {
+		*progressProbe
+		permission.CompoundRuleMatcher
+	}{p, &streamProbe{}}
+	for _, probe := range []tool.Tool{p, compound} {
+		w := Leased(probe, thread.NewLeases(nil), "cloud", time.Minute, pathOf)
+		matcher, ok := w.(permission.CompoundRuleMatcher)
+		if ok != (probe == compound) || (ok && (!matcher.MatchAllSubcommands(nil, nil) || matcher.MatchAnySubcommand(nil, nil))) {
+			t.Fatal("lease changed compound matching")
+		}
+		checkLeasedMCPProgress(t, w)
+	}
+}
+
+func checkLeasedMCPProgress(t *testing.T, w tool.Tool) {
+	t.Helper()
 	if !tool.IsStreamingTool(w) {
 		t.Fatal("lease hid streaming interface")
 	}

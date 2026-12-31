@@ -43,7 +43,14 @@ func Leased(t tool.Tool, leases *thread.Leases, holder string, ttl time.Duration
 	cm, compound := t.(permission.CompoundRuleMatcher)
 	switch {
 	case streaming && compound:
-		return &leasedStreamingCompound{leasedStreaming{base, st}, cm}
+		wrapped := &leasedStreamingCompound{leasedStreaming{base, st}, cm}
+		if source, ok := t.(mcpprogress.Source); ok {
+			return &struct {
+				*leasedStreamingCompound
+				mcpprogress.Source
+			}{wrapped, source}
+		}
+		return wrapped
 	case streaming:
 		wrapped := &leasedStreaming{base, st}
 		// Stdio progress tools need the validated Execute path so the
