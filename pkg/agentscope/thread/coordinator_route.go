@@ -190,6 +190,11 @@ func (c *Coordinator) finishRoutingLocked(ctx context.Context, in *inputRec, dec
 	a := c.newActivationLocked(ps, actUser, &in.entry, true, 0)
 	a.cycleInput = seq
 	a.steered = carried
+	for _, r := range append(slices.Clone(carried), in) {
+		if r.note != "" {
+			a.notes = append(a.notes, r.note)
+		}
+	}
 	c.startForegroundLocked(a)
 	return nil
 }
@@ -209,6 +214,11 @@ func (c *Coordinator) routeRequest(ctx context.Context, in *inputRec) (RouteRequ
 	c.mu.Lock()
 	owner, last := c.owner, c.lastSeq
 	c.mu.Unlock()
+	if c.backgroundOnly(owner) {
+		// An older log may name an owner that is BackgroundOnly now. The
+		// router sees neither the participant nor its ownership.
+		owner = ""
+	}
 	req := RouteRequest{
 		OperationID: in.q.OperationID,
 		Query:       in.entry.Text(),
@@ -218,6 +228,9 @@ func (c *Coordinator) routeRequest(ctx context.Context, in *inputRec) (RouteRequ
 	}
 	avail := make(map[string]bool, len(c.order))
 	for _, ps := range c.order {
+		if c.backgroundOnly(ps.name) {
+			continue
+		}
 		ok := c.available(ps.name)
 		avail[ps.name] = ok
 		lag, _ := c.countAfter(ctx, ps.p.State().Cursor, false)
@@ -280,10 +293,16 @@ func newestSummaryFor(entries []Entry, target string) *Entry {
 }
 
 // route asks the router and checks its answer. A router error other than
-// ErrNoCandidate or ErrNotAllowed, or a target that is unknown or
-// unavailable, falls back to the default rule. The error is non-nil only
-// when no participant may take the query or ctx ended.
+// ErrNoCandidate or ErrNotAllowed, or a target that is unknown, unavailable
+// or BackgroundOnly, falls back to the default rule. A query that names a
+// BackgroundOnly participant is refused before the router is asked: the
+// router does not see that participant and could send the query elsewhere.
+// The error is non-nil only when no participant may take the query or ctx
+// ended.
 func (c *Coordinator) route(ctx context.Context, req *RouteRequest, avail map[string]bool) (RouteDecision, error) {
+	if c.backgroundOnly(req.Explicit) {
+		return RouteDecision{}, fmt.Errorf("%w: %q only runs background tasks", ErrNotAllowed, req.Explicit)
+	}
 	if c.cfg.Router == nil {
 		return c.defaultRoute(req, avail)
 	}
@@ -293,7 +312,7 @@ func (c *Coordinator) route(ctx context.Context, req *RouteRequest, avail map[st
 		if c.validTarget(dec.Target, avail) {
 			return dec, nil
 		}
-		agentscope.Log().WithField("target", dec.Target).Warn("thread: router chose an unknown or unavailable participant; using the default rule")
+		agentscope.Log().WithField("target", dec.Target).Warn("thread: router chose a participant that is unknown, unavailable or background-only; using the default rule")
 	case errors.Is(err, ErrNoCandidate), errors.Is(err, ErrNotAllowed):
 		return dec, err
 	case ctx.Err() != nil:
@@ -306,10 +325,17 @@ func (c *Coordinator) route(ctx context.Context, req *RouteRequest, avail map[st
 	return fb, ferr
 }
 
-// validTarget reports whether name may own the query now: it is registered
-// and available.
+// validTarget reports whether name may own the query now: it is registered,
+// not BackgroundOnly, and available.
 func (c *Coordinator) validTarget(name string, avail map[string]bool) bool {
-	return c.parts[name] != nil && avail[name]
+	return c.parts[name] != nil && !c.backgroundOnly(name) && avail[name]
+}
+
+// backgroundOnly reports whether name is a registered participant that never
+// owns the foreground (Descriptor.BackgroundOnly).
+func (c *Coordinator) backgroundOnly(name string) bool {
+	ps := c.parts[name]
+	return ps != nil && ps.desc.BackgroundOnly
 }
 
 // defaultRoute is the rule without a router: the participant the user named
