@@ -53,6 +53,9 @@ func (a *UnifiedAgent) Checkpoint(ctx context.Context) {
 // recovery it includes synchronized counters; automatic safe points stop the
 // reply if persistence fails. Successful saving does not make tools exactly-once.
 func (a *UnifiedAgent) SaveCheckpoint(ctx context.Context) error {
+	if a.durableApprovals {
+		return fmt.Errorf("agent: durable checkpoints are saved by the reply owner")
+	}
 	return a.saveCheckpoint(ctx, nil, false)
 }
 
@@ -93,7 +96,10 @@ func (a *UnifiedAgent) saveCheckpoint(ctx context.Context, end *event.ReplyEndEv
 	if err = json.Unmarshal(raw, &own); err != nil {
 		return fmt.Errorf("agent: checkpoint snapshot: %w", err)
 	}
-	if history != nil {
+	if run != nil && run.durable != nil {
+		d := run.durable
+		err = d.saver.WithSessionLock(ctx, detached.SessionID, func(l LockedSession) error { return d.commit(l, raw) })
+	} else if history != nil {
 		var revision *CheckpointConversation
 		if capture {
 			value := checkpointConversation(&own)

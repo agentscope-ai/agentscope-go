@@ -28,7 +28,7 @@ type RouteCandidate struct {
 type RouteRequest struct {
 	OperationID  string // one per query; reused on retries
 	Query        string
-	Owner        string // current owner, "" at the start
+	Owner        string // current owner, "" at the start or when it is BackgroundOnly
 	Explicit     string // a participant the user named, "" if none
 	NeedsGroups  []string
 	Participants []RouteCandidate
