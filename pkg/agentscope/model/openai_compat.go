@@ -396,6 +396,11 @@ type openAIChatRequest struct {
 	Audio           *openAIAudioConfig `json:"audio,omitempty"`
 	Modalities      []string           `json:"modalities,omitempty"`
 	StreamOptions   *openAIStreamOpts  `json:"stream_options,omitempty"`
+
+	// Open-turn assistant-prefill fields (vLLM, SGLang, llama.cpp). Only set
+	// on a single open-turn continuation request; nil omits both keys.
+	ContinueFinalMessage *bool `json:"continue_final_message,omitempty"`
+	AddGenerationPrompt  *bool `json:"add_generation_prompt,omitempty"`
 }
 
 // openAIThinking is the OpenAI-compatible thinking configuration object

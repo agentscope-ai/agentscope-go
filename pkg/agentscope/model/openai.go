@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/formatter"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/httpx"
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/openturn"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 )
 
@@ -27,6 +29,12 @@ type OpenAIChatModel struct {
 	// Reasoning models need a formatter whose SupportsThinking is true so that
 	// reasoning_content is sent back on messages carrying tool calls.
 	formatter formatter.Formatter
+
+	// openTurnEligible reports whether this endpoint may receive open-turn
+	// assistant-prefill continuation requests. openTurnDisabled latches true
+	// for the rest of the session if the server rejects prefill with 400/422.
+	openTurnEligible bool
+	openTurnDisabled atomic.Bool
 }
 
 // OpenAIConfig configures OpenAIChatModel.
@@ -53,6 +61,15 @@ type OpenAIConfig struct {
 	// The default OpenAIFormatter has SupportsThinking=false and therefore never
 	// emits the field. Use formatter.NewDeepSeekFormatter() to enable it.
 	Formatter formatter.Formatter
+
+	// AllowOpenTurnContinuation explicitly enables open-turn assistant-prefill
+	// length continuation (sending continue_final_message=true and
+	// add_generation_prompt=false) even when BaseURL is not a local or private
+	// host, such as a reverse-proxied self-hosted vLLM, SGLang, or llama.cpp
+	// server. Verified local/private endpoints (excluding Ollama) enable it
+	// automatically. Enable this only for servers known to honor those fields
+	// rather than silently ignoring unknown JSON keys with HTTP 200.
+	AllowOpenTurnContinuation bool
 }
 
 // NewOpenAIChatModel creates a ChatModel backed by OpenAI.
@@ -84,7 +101,28 @@ func NewOpenAIChatModel(cfg OpenAIConfig) (*OpenAIChatModel, error) { //nolint:g
 		defaultHeaders:       defHeaders,
 		httpClient:           defaultHTTPClient(cfg.HTTPClient, cfg.ClientOptions),
 		formatter:            f,
+		openTurnEligible:     cfg.AllowOpenTurnContinuation || isOpenTurnEligibleBaseURL(base),
 	}, nil
+}
+
+// SupportsOpenTurnContinuation reports whether this model instance currently
+// uses open-turn assistant-prefill continuation (continue_final_message and
+// add_generation_prompt) instead of a synthetic user continuation prompt.
+func (m *OpenAIChatModel) SupportsOpenTurnContinuation() bool {
+	return m != nil && m.openTurnEligible && !m.openTurnDisabled.Load()
+}
+
+func (m *OpenAIChatModel) applyOpenTurnFlags(ctx context.Context, req *openAIChatRequest) bool {
+	if !openturn.IsPrefill(ctx) || !m.SupportsOpenTurnContinuation() {
+		return false
+	}
+	if len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Role != "assistant" {
+		return false
+	}
+	t, f := true, false
+	req.ContinueFinalMessage = &t
+	req.AddGenerationPrompt = &f
+	return true
 }
 
 // openAIRequestProfile is the OpenAI Chat Completions wire shape.
@@ -115,6 +153,7 @@ func (m *OpenAIChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ..
 	}
 
 	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, false, openAIRequestProfile())
+	openTurn := m.applyOpenTurnFlags(ctx, &reqBody)
 
 	// Retry loop
 	maxRetries := callOpts.MaxRetries
@@ -150,10 +189,13 @@ func (m *OpenAIChatModel) Chat(ctx context.Context, msgs []*message.Msg, opts ..
 			break
 		}
 		if !IsRetryableError(lastErr) {
-			return nil, fmt.Errorf("openai: %w", lastErr)
+			break
 		}
 	}
 	if lastErr != nil {
+		if openTurn && isOpenTurnRejection(lastErr) {
+			m.openTurnDisabled.Store(true)
+		}
 		return nil, fmt.Errorf("openai: %w", lastErr)
 	}
 
@@ -186,6 +228,7 @@ func (m *OpenAIChatModel) ChatStream(ctx context.Context, msgs []*message.Msg, o
 	}
 
 	reqBody := newOpenAIChatRequest(m.model, messages, callOpts, true, openAIRequestProfile())
+	openTurn := m.applyOpenTurnFlags(ctx, &reqBody)
 
 	streamCtx, cancel := context.WithCancel(ctx)
 	sseCh, err := httpx.DoSSERequest(
@@ -201,6 +244,9 @@ func (m *OpenAIChatModel) ChatStream(ctx context.Context, msgs []*message.Msg, o
 	)
 	if err != nil {
 		cancel()
+		if openTurn && isOpenTurnRejection(err) {
+			m.openTurnDisabled.Store(true)
+		}
 		return nil, fmt.Errorf("openai: %w", err)
 	}
 
