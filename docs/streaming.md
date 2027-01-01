@@ -94,12 +94,22 @@ continuation. A second `length` stop, a spent budget or a failed continuation
 ends the reply with an error. The provider must honor the limits and report
 usage; the agent cannot retract deltas already displayed.
 
-The second request includes the partial answer and asks for just the suffix.
-It sends no tools. The SDK appends new text to the same block and stores one
-assistant reply, without the temporary prompt. It does not guess whether the
-model itself repeated words. Both requests share one iteration and one model
-operation: `ModelCallEnd` reports combined usage, while `turn_stats` counts
-two calls. There is no compression, retry or fallback between the two.
+The second request includes the partial answer as an assistant message and
+sends no tools. On verified local or private OpenAI-compatible endpoints
+(excluding Ollama), or when `OpenAIConfig.AllowOpenTurnContinuation` is set,
+the SDK ends the continuation request with that trailing assistant message and
+sets `continue_final_message: true` and `add_generation_prompt: false` on that
+request only so the model continues the open turn directly without a synthetic
+user prompt. If the server rejects prefill with HTTP 400 or 422 (other than a
+context-window overflow error), the SDK disables open-turn prefill on that
+model instance for the rest of the session and retries once with a synthetic
+user continuation prompt, which is also the default for official OpenAI,
+hosted APIs, public URLs, and Ollama. The SDK appends new text to the same
+block and stores one assistant reply, without any temporary prompt. It does
+not guess whether the model itself repeated words. Both requests share one
+iteration and one model operation: `ModelCallEnd` reports combined usage,
+while `turn_stats` counts two calls. There is no compression, retry or
+fallback between the two.
 
 Structured output, forced final summaries and buffered paths keep their
 existing behavior. Tool calls, thinking and refusals are not continuable.

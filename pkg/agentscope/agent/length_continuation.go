@@ -6,6 +6,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sirupsen/logrus"
+
+	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/internal/openturn"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/message"
 	"github.com/agentscope-ai/agentscope-go/v2/pkg/agentscope/model"
 )
@@ -50,8 +53,22 @@ func (c lengthContinuation) eligible(resp *model.ChatResponse) bool {
 
 var errContinuation = errors.New("agent: length continuation failed")
 
+const continuationUserPrompt = "Continue from the exact cut-off point. Return only the remaining text without repeating the prefix."
+
+func isOpenTurnFallbackError(err error) bool {
+	if err == nil || model.IsContextLimitExceeded(err) {
+		return false
+	}
+	var policy *model.ContentPolicyError
+	if errors.As(err, &policy) {
+		return false
+	}
+	return openturn.IsHTTPPrefillRejection(err)
+}
+
 // Continue inside the current iteration, outside the retry and fallback loops.
-// Only the provider sees the temporary assistant prefix and user instruction.
+// Only the provider sees the temporary assistant prefix (and, when open-turn
+// prefill is unavailable or rejected, the temporary user instruction).
 func (a *UnifiedAgent) continueText(target model.ChatModel, msgs []*message.Msg, first *model.ChatResponse, s *replyContentStream, idle time.Duration) (*model.ChatResponse, error) {
 	if err := s.finish(first); err != nil {
 		return first, err
@@ -60,11 +77,27 @@ func (a *UnifiedAgent) continueText(target model.ChatModel, msgs []*message.Msg,
 		return first, err
 	}
 	s.prefix = first.GetTextContent()
-	msgs = append(slices.Clip(msgs), message.AssistantMsg(a.name, s.prefix),
-		message.UserMsg("user", "Continue from the exact cut-off point. Return only the remaining text without repeating the prefix."))
+	msgs = append(slices.Clip(msgs), message.AssistantMsg(a.name, s.prefix))
 	remaining := a.continuation.total - first.Usage.OutputTokens
 	opts := ApplyResponseFormat([]model.CallOption{model.WithMaxTokens(remaining)}, a.responseFormat)
-	next, _, err := streamModelAttempt(s.ctx, target, msgs, opts, s, idle)
+
+	var (
+		next        *model.ChatResponse
+		established bool
+		err         error
+	)
+	openAIModel, _ := target.(*model.OpenAIChatModel)
+	if openAIModel != nil && openAIModel.SupportsOpenTurnContinuation() {
+		next, established, err = streamModelAttempt(openturn.WithPrefill(s.ctx), target, msgs, opts, s, idle)
+		if err != nil && !established && s.ctx.Err() == nil && isOpenTurnFallbackError(err) {
+			logrus.WithError(err).Warn("agent: open-turn length continuation rejected; falling back to user prompt")
+			msgs = append(slices.Clip(msgs), message.UserMsg("user", continuationUserPrompt))
+			next, _, err = streamModelAttempt(s.ctx, target, msgs, opts, s, idle)
+		}
+	} else {
+		msgs = append(slices.Clip(msgs), message.UserMsg("user", continuationUserPrompt))
+		next, _, err = streamModelAttempt(s.ctx, target, msgs, opts, s, idle)
+	}
 	if next == nil {
 		next = &model.ChatResponse{}
 	}
